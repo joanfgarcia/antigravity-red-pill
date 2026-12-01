@@ -343,6 +343,12 @@ de 685k, el nocturno del 1-dic y una sesión con delta de 3k.
 
 ### 🔁 Trabajos y despertar
 
+- **[FIX] El despertar vuelve a ver al Operador en OpenCode V2.** El gate de
+  inactividad leía la tabla `session`, que la migración 2.4.x dejó congelada: una
+  sesión viva no contaba como presencia y el despertar se inyectaba en mitad de
+  la faena. Ahora lee `session_v2` (con `session` como legado) y un despertar
+  que trabajó reserva la hora siguiente aunque el run headless no toque el
+  fichero del handshake.
 - **[FIX] ETA por mediana de etapa** y **DAG fallido si no ejecuta ninguna**: un
   `job` que no corre nada ya no se corona.
 - **[FIX] El ciclo nocturno deja de mentir cuando el modelo no cabe.** Un
