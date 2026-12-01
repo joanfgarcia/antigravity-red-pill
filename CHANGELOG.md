@@ -525,6 +525,11 @@ petición (contexto de sistema, no persistido) y el turno se sella al responder.
 - **[FIX] El Sound of Silence vuelve a verde.** 50 líneas de docstrings en
   `scripts/` y `agentic/titles.py` usaban sangría de espacios; pasan a tabs sin
   tocar el contenido.
+- **[FIX] `mypy src/red_pill/` en verde.** 13 errores de tipos tumbaban la
+  puerta de CI: `json.loads` devolvía `Any` sin validar en cuatro sitios,
+  `stats` mezclaba contadores y texto, el stub de `_expand_fanout` no conocía
+  `job_prefix` y `short_id` no estaba declarado en el mixin. Sin cambios de
+  comportamiento.
 - **[NEW] `scripts/premerge_gate.py`**: estilo → suite → capacidades (dentro del
 	sandbox) → **hook vivo** → presupuesto, con veredicto único. Una puerta saltada
 	deja el merge **no certificado**, y se dice.

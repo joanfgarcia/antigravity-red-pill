@@ -316,7 +316,7 @@ def run_agentic(
 	use_annotate = bool(getattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", False))
 	if use_annotate:
 		from .annotate import annotate_session
-	stats = {"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0}
+	stats: Dict[str, Any] = {"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0}
 	# E-97e9d2 (2026-11-19): la fase de notas con el flag OFF no tenía material.
 	# `sections` solo existe si ESTA corrida destiló (`phase in (None, "distill")`),
 	# así que el camino legacy acababa en `refine_session(sections=[])`: refine

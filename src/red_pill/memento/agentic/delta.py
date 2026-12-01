@@ -34,14 +34,16 @@ POLAROID_UNCHANGED_UNITS = 5
 
 def _meta(root: Path, dir_rel: str) -> Dict[str, Any]:
 	try:
-		return json.loads((root / dir_rel / "annotate" / "_meta.json").read_text(encoding="utf-8"))
+		data = json.loads((root / dir_rel / "annotate" / "_meta.json").read_text(encoding="utf-8"))
+		return data if isinstance(data, dict) else {}
 	except (OSError, json.JSONDecodeError):
 		return {}
 
 
 def _mapa(root: Path, dir_rel: str) -> Optional[Dict[str, Any]]:
 	try:
-		return json.loads((root / dir_rel / "cycles.json").read_text(encoding="utf-8"))
+		data = json.loads((root / dir_rel / "cycles.json").read_text(encoding="utf-8"))
+		return data if isinstance(data, dict) else None
 	except (OSError, json.JSONDecodeError):
 		return None
 
@@ -103,7 +105,8 @@ def plan(root: Path, dir_rel: str) -> Dict[str, Any]:
 	total = int((mapa.get("source") or {}).get("turns_total") or 0)
 	old_turns = int(meta.get("turns_total") or total or 0)
 	units = work_units(root / dir_rel)
-	nuevas, extendidas = [], []
+	nuevas: List[Any] = []
+	extendidas: List[Any] = []
 	for u in units:
 		actual = "sha256:" + _sha(u.content)
 		if u.key not in old_hashes:
@@ -191,7 +194,7 @@ def append_part(root: Path, dir_rel: str, plan_info: Dict[str, Any]) -> str:
 		claves = [g[0].key for g in grupo]
 		turnos = [min(g[1] for g in grupo), max(g[2] for g in grupo)]
 		chars = sum(len(getattr(g[0], "content", "")) for g in grupo)
-		ciclo = {
+		ciclo: Dict[str, Any] = {
 			"id": next_cycle_id(mapa),
 			"level": "cycle",
 			"parent": None,

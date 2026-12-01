@@ -280,6 +280,8 @@ def to_json(mapa: Dict[str, Any]) -> str:
 
 def from_json(texto: str) -> Dict[str, Any]:
 	data = json.loads(texto)
+	if not isinstance(data, dict):
+		raise MapError("el mapa no es un objeto JSON")
 	errs = validate(data)
 	if errs:
 		raise MapError("; ".join(errs))

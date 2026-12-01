@@ -97,6 +97,7 @@ class DagExecMixin:
 
 		# Members provided by the sibling mixin / ResumableJobDriver at runtime.
 		job_id: str
+		short_id: str
 		step_timeout_s: int
 		_step_started: Optional[float]
 		# Telemetría F0 (NB-001): acumuladores por step, reseteados en `step()`.
