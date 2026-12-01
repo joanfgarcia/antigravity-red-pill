@@ -4567,3 +4567,12 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 **Alternatives**: (a) `COMPLETED` + warning en el log — invisible en el tablero; (b) `FRUSTRATED` — no es un fallo, y castigaba el trabajo bien hecho; (c) un cuarto estado «parcial» — `DEGRADED` ya dice exactamente eso sin ampliar la máquina de estados.
 **Rationale / Evidence**: el nocturno del 1-dic (`2599ac56`) pasó de `FRUSTRATED` a completar tras `4c3d635` (fan-out vacío anidado); el estado nuevo entra en `queue_worker`/`dag_schedule` con tests, y el nocturno del 1-dic lo estrena como primera pasada real.
 **Consequences**: un job verde ya no puede esconder trabajo pendiente; el precio es un estado más que los consumidores deben mapear (dashboard y señales lo hacen por nombre).
+
+## [AD-159] El gate de inactividad del despertar lee OpenCode V2
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO.
+**Context**: OpenCode 2.4.x movió las sesiones a `session_v2` y la migración dejó congelada la tabla `session`. `autonomous_cron.activity_state()` seguía consultando la vieja: con una sesión viva del Operador, la consulta devolvía cero filas frescas y el gate concluía `idle`, inyectando un despertar en mitad de la faena. El run headless, además, corre con el scribe desactivado y no toca `last_user_activity.txt`, así que el touch del handshake tampoco cubría el hueco.
+**Decision**: leer `session_v2` (con `session` como legado) y excluir las sesiones cuyo origen registrado es `awakening`; si la BD no es legible, el mtime de `opencode.db*` sigue siendo el fallback. El registro `last_awakening.json` pasa a ser señal propia: `worked`/`running`/`error` reservan la hora siguiente, `silence` no.
+**Alternatives**: (a) fiarse sólo del mtime de `opencode.db*` — cuenta también los runs headless y no distingue Operador; (b) tocar `last_user_activity.txt` desde el bridge — el scribe está desactivado a propósito en headless; (c) cadencia fija sin gate — quema cuota y puede interrumpir.
+**Rationale / Evidence**: medido en vivo el 1-dic: `activity_state(3600)` devolvía `{"idle": true}` con la sesión `ses_ddf62eb18ffe…` abierta; tras el fix devuelve `reason: operator`, `detail: opencode: sesión activa`, `age_s 2`. Seis tests nuevos (V2 fresca/rancia, origen `awakening`, tabla legacy, registro `worked`/`silence`) y los 19 del módulo verdes.
+**Consequences**: la cadencia efectiva vuelve a ~2 h (como el cron viejo) y el presupuesto de 8/día queda como tope duro; ninguna instalación con la tabla `session` sin migrar pierde la señal.
