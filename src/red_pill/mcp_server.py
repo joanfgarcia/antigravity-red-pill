@@ -3976,7 +3976,7 @@ def _queue() -> Any:
 	return CognitiveQueueManager()
 
 
-_ALL_JOB_STATUSES = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "REVIEW", "CANCELLED", "COMPLETED"]
+_ALL_JOB_STATUSES = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "DEGRADED", "REVIEW", "CANCELLED", "COMPLETED"]
 
 
 def _has_mission_lease(task_or_source: Any) -> bool:

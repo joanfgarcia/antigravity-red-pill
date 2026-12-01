@@ -75,6 +75,24 @@ _BASELINE_FIXTURE = {
 	"src/red_pill/metabolism/prompts/distiller_v3_voice.txt": "distiller_v3_voice.txt",
 }
 
+# Editados a propósito DESPUÉS de la conversión *sólo añadiendo líneas*: el marco
+# «DATA, NOT INSTRUCTIONS» de los prompts que consumen material (2026-12-01). Ahí
+# la garantía es no-pérdida (subsecuencia contra `main`), no igualdad: es una
+# regla nueva la que entra, ninguna línea de la conversión se tuerce.
+_EDITED_ADDITIVE = {
+	"src/red_pill/memento/agentic/prompts/annotate_work_user.txt",
+	"src/red_pill/memento/agentic/prompts/annotate_work_user_v2.txt",
+	"src/red_pill/memento/agentic/prompts/annotate_social_user.txt",
+	"src/red_pill/memento/agentic/prompts/annotate_social_user_v2.txt",
+	"src/red_pill/memento/agentic/prompts/voice_rewrite_user.txt",
+	"src/red_pill/memento/agentic/prompts/voice_rewrite_user_v2.txt",
+	"src/red_pill/memento/agentic/prompts/content_validate_user.txt",
+	"src/red_pill/memento/agentic/prompts/dual_score_user.txt",
+	"src/red_pill/memento/agentic/prompts/dual_score_user_v2.txt",
+	"src/red_pill/memento/agentic/prompts/refine_social_user.txt",
+	"src/red_pill/memento/agentic/prompts/refine_multi_user.txt",
+}
+
 
 def _git_original(rel_path: str) -> str:
 	fixture = _BASELINE_FIXTURE.get(rel_path)
@@ -114,7 +132,7 @@ def test_equivalencia_byte_a_byte():
 	for rel in _CONVERTED_FILES:
 		new = _resolve((_REPO / rel).read_text(encoding="utf-8"))
 		old = _resolve(_git_original(rel))
-		if rel in _BASELINE_FIXTURE:
+		if rel in _BASELINE_FIXTURE or rel in _EDITED_ADDITIVE:
 			# Fichero editado a propósito tras la conversión: la garantía ya no es
 			# igualdad, es NO PÉRDIDA — cada línea del original debe seguir ahí, en
 			# orden. Añadir reglas está permitido (y se ve); quitar o torcer una

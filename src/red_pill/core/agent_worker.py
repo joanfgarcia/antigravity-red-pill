@@ -1882,14 +1882,14 @@ class IDEWorker:
 		pendientes de entrega y los escribe al outbox (D18/D19).
 
 		- mission_id prefijo `telegram:` (D18).
-		- Solo COMPLETED/FRUSTRATED (no existe FAILED en la cola — v0.9).
+		- Solo COMPLETED/FRUSTRATED/DEGRADED (no existe FAILED en la cola — v0.9).
 		- Dedup: tras entregar, `set_checkpoint_key('telegram_delivered', True)`.
 		"""
 		from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
 		queue = CognitiveQueueManager()
 		try:
-			jobs = queue.list_tasks(statuses=["COMPLETED", "FRUSTRATED"], mission_prefix="telegram:", limit=50)
+			jobs = queue.list_tasks(statuses=["COMPLETED", "FRUSTRATED", "DEGRADED"], mission_prefix="telegram:", limit=50)
 		except Exception as e:
 			logger.error(f"[TelegramJobs] list_tasks failed: {e}")
 			return
@@ -1910,6 +1910,9 @@ class IDEWorker:
 			if detail.get("status") == "COMPLETED":
 				response = (checkpoint.get("response") or "").strip()
 				text = response or "✅ Misión completada (sin respuesta de texto)."
+			elif detail.get("status") == "DEGRADED":
+				response = (checkpoint.get("response") or "").strip()
+				text = response or "⚠️ Misión completada con incidencias (job DEGRADED: algo quedó degradado)."
 			else:  # FRUSTRATED
 				err = detail.get("error_log") or "fallo del driver tras 3 intentos"
 				text = f"⚠️ La misión falló tras los reintentos: {err}"

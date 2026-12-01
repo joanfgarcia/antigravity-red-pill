@@ -5,6 +5,7 @@ Split from annotate.py (SHARD-PS-04). Consumes the transport; no partial-state I
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -12,12 +13,16 @@ from typing import Any, Dict, List, Optional
 
 from . import prompts, runtime
 from .annotation_quality import _ALETH_OPENER, dedup_annotations, is_first_person, looks_english, quality_flags
-from .fragments import _as_list
+from .fragments import _as_list, balanced_chunks
 
 logger = logging.getLogger(__name__)
 
 
 _SCORE_BATCH = 20
+
+# Tamaño mínimo al que se baja troceando tras un corte (2026-11-28). Por debajo,
+# el corte se propaga: el pase aborta sin podar disco, como siempre.
+_MIN_TRUNCATED_CHARS = 1200
 
 
 def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
@@ -34,13 +39,89 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 	silencio (solo quedaba un warning).
 	"""
 	ideas = runtime._extract_json_array(raw)
-	if runtime.unclosed_json_array(raw) or runtime.last_truncated():
+	if runtime.unclosed_json_array(raw) or runtime.last_truncated() or _unclosed_json_object(raw):
 		raise runtime.TruncatedResponseError(
 			f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
 			f" — se aborta el pase sin podar notas."
 			f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking)."
 		)
-	return ideas or []
+	# 1-dic: `None` (sin array) NO es una lista vacía. Antes se devolvía `[]` y
+	# una respuesta ilegible o una negativa se sellaba como "0 notas", idéntica a
+	# "no había nada relevante". Un `[]` explícito sí es vacío legítimo.
+	if ideas is None:
+		# K2 a veces devuelve UNA idea como objeto suelto (`{"text": ...}`) en vez
+		# de `[{...}]`. Es una fila válida sin envolver: se acepta, no se pierde.
+		ideas = _object_as_ideas(raw)
+	if ideas is None:
+		snippet = " ".join(str(raw).split())[:200]
+		raise ValueError(
+			f"respuesta sin array de ideas en {prompt_id}: no se puede distinguir "
+			f"'nada relevante' de un fallo de parseo — se aborta sin tocar notas. "
+			f"Respuesta: {snippet!r}"
+		)
+	return ideas
+
+
+def _object_as_ideas(raw: str) -> Optional[List[Dict[str, Any]]]:
+	"""Una idea devuelta como objeto JSON suelto (sin `[]`)."""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start, end = text.find("{"), text.rfind("}")
+	if start < 0 or end <= start:
+		return None
+	try:
+		obj = json.loads(text[start : end + 1])
+	except Exception:
+		return None
+	if isinstance(obj, dict) and str(obj.get("text") or "").strip():
+		return [obj]
+	return None
+
+
+def _unclosed_json_object(raw: str) -> bool:
+	"""¿El modelo abrió un objeto y no lo cerró? (corte, no lista vacía)."""
+	text = runtime._strip_code_fence(str(raw))
+	start = text.find("{")
+	if start < 0:
+		return False
+	depth = 0
+	for ch in text[start:]:
+		if ch == "{":
+			depth += 1
+		elif ch == "}":
+			depth -= 1
+	return depth > 0
+
+
+def extract_resilient(transport: runtime.Transport, content: str, *, min_chars: int = _MIN_TRUNCATED_CHARS) -> List[Dict[str, Any]]:
+	"""Extrae ideas de un trozo; si el modelo se corta, lo reduce por la mitad.
+
+	2026-11-28: medido sobre la sesión que truncó (f7df55b2), el corte es VOLUMEN:
+	un trozo de 8.000 chars produce ~52 notas (≈3.500 tokens de salida), más de
+	lo que cabe en 3.072 — y el reintento a 0,3 tampoco cierra porque no hay
+	bucle, hay material. Subir más el presupuesto roza el watchdog de 180 s
+	(~31 t/s), así que se reduce el material: dos mitades semánticas
+	(`balanced_chunks`) que sí caben. La recursión para en `min_chars`; por
+	debajo, el corte se propaga y el pase aborta sin tocar disco (igual que
+	antes: nunca se poda con material truncado).
+	"""
+	try:
+		return _extract(transport, content)
+	except runtime.TruncatedResponseError:
+		if len(content) <= min_chars:
+			raise
+		parts = balanced_chunks(content, (len(content) + 1) // 2)
+		if len(parts) < 2 or any(len(part) >= len(content) for part in parts):
+			raise
+		logger.warning(
+			"annotate: respuesta truncada con %d chars; se reintenta en %d trozos (%s chars)",
+			len(content),
+			len(parts),
+			"+".join(str(len(part)) for part in parts),
+		)
+		ideas: List[Dict[str, Any]] = []
+		for part in parts:
+			ideas.extend(extract_resilient(transport, part, min_chars=min_chars))
+		return ideas
 
 
 def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]:

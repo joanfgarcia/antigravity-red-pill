@@ -572,7 +572,12 @@ class DagExecMixin:
 		if item is not None:
 			self._telemetry_item[stage_path] = elapsed
 
+		# Cada job escribe en SU carpeta: dos jobs con el mismo id de etapa
+		# (p. ej. `annotate`) se pisaban los informes y no quedaba evidencia
+		# (1-dic: al auditar el reintento se leían los del job anterior).
 		reports_dir = workdir / ".cell" / "reports"
+		if getattr(self, "job_id", None):
+			reports_dir = reports_dir / self.short_id
 		suffix = ".envelope.json" if stage.get("type") == _TYPE_AGENT else ".json"
 		report_path = reports_dir / f"{stage_path}{suffix}"
 		if not report_path.resolve().is_relative_to(reports_dir.resolve()):

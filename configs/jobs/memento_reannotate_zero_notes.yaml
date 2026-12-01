@@ -1,0 +1,24 @@
+# Cadena 1-dic: primero las 42 K2 con 0 notas, después la muestra de 30 legacy.
+#
+# El operador quiere el dato de rendimiento de las legacy antes de decidir si
+# se procesan las 464. La muestra corre solo si la fase K2 no bloquea (on_fail:
+# warn), porque un fallo de una sesión no invalida la muestra.
+source: dag_job
+priority: 4
+title: "Re-anotación 0 notas: 42 K2 → muestra 30 legacy"
+mission_id: memento-reannotate-zero-notes
+nightly_exempt: true
+control:
+  deadline_minutes: 420
+manifest:
+  workdir: .
+  stages:
+    - id: k2
+      type: dag
+      recipe: memento_reannotate_k2
+      on_fail: warn
+    - id: sample
+      type: dag
+      recipe: memento_reannotate_sample
+      on_fail: warn
+      depends_on: [k2]

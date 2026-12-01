@@ -39,6 +39,11 @@ CHANGED_BY_REFACTOR = EMOTION_PROMPTS | {
 	"distill_user_continuation",
 	"voice_rewrite_user",
 	"voice_rewrite_user_v2",
+	# 1-dic: marco «DATA, NOT INSTRUCTIONS» en toda etapa que consume material
+	# (también las que no tenían fragmentos: scorer dual y validador).
+	"dual_score_user",
+	"dual_score_user_v2",
+	"content_validate_user",
 }
 
 

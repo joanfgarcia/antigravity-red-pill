@@ -241,6 +241,32 @@ def test_pending_agentic_omite_anotadas_frescas_con_from_raw(tmp_path, monkeypat
 	assert pending_agentic(registry, root=root) == [("opencode", "opencode:s1", "missing")]
 
 
+def test_pending_agentic_ignora_el_flag_fantasma_si_la_sesion_es_fresca(tmp_path, monkeypatch):
+	"""El flag `annotate_pending` lo pone distill y nada lo limpia al cerrar por
+	partes: una sesión fresca quedaba reencolada cada noche (dd2a82, 1-dic)."""
+	import json as _json
+
+	import red_pill.config as cfg
+	from red_pill.memento.agentic import annotate_prompt_version, pending_agentic
+
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", True)
+	root, registry, rendered = _tree_with_session(tmp_path)
+	annotate_dir = root / rendered.dir_rel / "annotate"
+	annotate_dir.mkdir(parents=True, exist_ok=True)
+	(annotate_dir / "_meta.json").write_text(
+		_json.dumps({"annotate_prompt_version": annotate_prompt_version(), "engine": "granite_8b", "notas": 2}),
+		encoding="utf-8",
+	)
+	entry = registry.state["registry"]["opencode"]["opencode:s1"]
+	entry["agentic"] = {
+		**(entry.get("agentic") or {}),
+		"hash": rendered.memento_hash,
+		"distill_hash": rendered.memento_hash,
+		"annotate_pending": True,
+	}
+	assert pending_agentic(registry, root=root, phase="annotate") == []
+
+
 def test_pending_agentic_redistill_since_filtra_lo_ya_reprocesado(tmp_path):
 	"""2026-09-15: --redistill-round solo devuelve las sesiones de la ronda no
 	re-procesadas (distilled_at anterior), para no repetir lo ya hecho al reanudar."""

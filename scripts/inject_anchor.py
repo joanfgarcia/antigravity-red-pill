@@ -49,6 +49,7 @@ BLOCK_ANCHORS = (
 	"frontmatter_docs",
 	"job_dag_execution",
 	"identity_pact",
+	"plan_anchor",
 )
 
 BLOCK_VERSION = {
@@ -58,6 +59,7 @@ BLOCK_VERSION = {
 	"frontmatter_docs": 4,
 	"job_dag_execution": 3,
 	"identity_pact": 2,
+	"plan_anchor": 1,
 }
 
 
@@ -82,18 +84,17 @@ def resolve_profile(profile):
 	Pi y opencode leerán el mismo bundle y el rol no dependerá de por dónde entró
 	la siembra.
 	"""
-	spec = str(profile or "").strip()
-	if not spec or spec == "full":
-		return None
-	parts = spec.split(":")
-	if len(parts) != 3:
-		raise ValueError("--profile debe ser `rol:capacidad:egress` (p.ej. worker:local-9b:none) o `full`")
 	import sys as _sys
 
-	_sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-	from red_pill.harness.profile import resolve  # noqa: PLC0415 — import perezoso a propósito
+	_inject = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inject")
+	if _inject not in _sys.path:
+		_sys.path.insert(0, _inject)
+	# La resolución vive en `scripts/inject/_profiles.py`, que sí puede importar
+	# `red_pill`: este script es pre-seed y el guard de soberanía prohíbe que lo
+	# haga (`test_preseed_scripts_son_standalone`).
+	from _profiles import resolve_profile as _resolve_profile  # noqa: PLC0415
 
-	return resolve(parts[0], parts[1], parts[2])
+	return _resolve_profile(profile)
 
 
 def _version(anchor):

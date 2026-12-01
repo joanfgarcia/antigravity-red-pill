@@ -47,8 +47,41 @@ def _contract(voice_rewrite: bool) -> Dict[str, Any]:
 	return {"prompt_version": runtime.annotate_prompt_version(), "engine": runtime.served_engine(), "voice_rewrite": bool(voice_rewrite)}
 
 
+def _inherit_contract(annotate_dir: Path, contract: Dict[str, Any]) -> Dict[str, Any]:
+	"""Contrato del parcial vigente si la versión de prompt coincide.
+
+	Modo parte (SESSION-002): entre una parte y la siguiente puede correr un
+	`distill` y cambiar el modelo cargado. El contrato NO debe recalcularse desde
+	el daemon: dentro de una sesión manda el de su parcial (misma versión de
+	prompt). Si la versión cambió, se usa el nuevo (re-síntesis real).
+	"""
+	import os
+
+	# Si el job declara la task, el contrato sale de ella y es estable: no se
+	# hereda nada (MECH-001 a). Sin task (ejecución manual, cierre), el engine
+	# depende de lo que tenga cargado el daemon y no es fiable: manda el parcial.
+	if os.getenv("RP_LLM_TASK", "").strip():
+		return contract
+	path = annotate_dir / _PARTIAL
+	if not path.exists():
+		return contract
+	try:
+		prev = json.loads(path.read_text(encoding="utf-8")).get("contract") or {}
+	except (OSError, json.JSONDecodeError):
+		return contract
+	if prev.get("prompt_version") == contract.get("prompt_version"):
+		return prev
+	return contract
+
+
 def _empty_partial(contract: Dict[str, Any]) -> Dict[str, Any]:
-	return {"contract": contract, "splits": {}, "phases": {ph: "pending" for ph in PHASES}, "annotations": []}
+	return {
+		"contract": contract,
+		"splits": {},
+		"failed_splits": {},
+		"phases": {ph: "pending" for ph in PHASES},
+		"annotations": [],
+	}
 
 
 def _load_partial(annotate_dir: Path, contract: Dict[str, Any]) -> Dict[str, Any]:
@@ -66,6 +99,7 @@ def _load_partial(annotate_dir: Path, contract: Dict[str, Any]) -> Dict[str, Any
 		logger.warning("annotate: contrato del parcial distinto (%s ≠ %s) — reset", data.get("contract"), contract)
 		return empty
 	data.setdefault("splits", {})
+	data.setdefault("failed_splits", {})
 	data.setdefault("annotations", [])
 	data["phases"] = {ph: (data.get("phases") or {}).get(ph, "pending") for ph in PHASES}
 	return data

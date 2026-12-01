@@ -4489,3 +4489,81 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 - Gate sobre el corpus: `1` nota colapsable → `process` (correcto: queda trabajo); copia sin ese duplicado → `0` → **`skip`** (punto fijo alcanzado).
 - `near_dups` del corpus: 393 (con las 34 corruptas) → **0** (reparado).
 **Consequences**: el gate `dedup_policy` puede decir `skip` y lo dice cuando el corpus no tiene duplicados reales; una sesión con un duplicado residual se re-procesa una vez y no entra en bucle. `compute_note_metrics` gana `dedup_collapsible` (los consumidores leen por clave; el test del gate CLI usa `near_dups` como dato). Tests: dedup texto-solo, masa mínima, métrica y gate coherentes, corpus limpio → `skip`.
+
+## [AD-153] annotate: el corte es volumen, no bucle — suelo fijo y troceo ante truncado
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO & MEDIDO (sesión `f7df55b2`: 504 notas, 0 fallos).
+**Context**: el nocturno del 28 degradó **2/2** sesiones en annotate con `finish_reason=length` a 3.072 (con `repeat_penalty` 1,15 y reintento a 0,3). Dos causas encadenadas:
+1. **El presupuesto nunca crecía.** `annotate_max_tokens` suma `(chars−8000)//8`, pero AD-146 trocea a ≤8.000 chars: el término valía 0 y todo se quedaba en el `max_tokens` del perfil (2.048 con K2). El suelo de 3.072 solo se aplicaba con la fusión work+social (AD-147), que está OFF.
+2. **El corte no era un bucle, era material.** Medido en la validación: un trozo de 8.000 chars produce **52 notas** (~3.500 tokens de salida) cuando el presupuesto es 3.072. Subir más roza el watchdog de 180 s (~31 t/s). Por eso el reintento a 0,3 tampoco cerraba: no había repetición que romper.
+**Decision**:
+1. **Suelo siempre**: `MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR=3072` se aplica a todos los trozos (el techo sigue en 4.096 y el hueco real del contexto manda).
+2. **`extract_resilient`**: si aun así trunca, el trozo se parte en dos mitades semánticas (`balanced_chunks`) y se re-extrae; recursivo hasta 1.200 chars. Por debajo, el corte se propaga y el pase aborta **sin tocar disco** (conducta de E-e03edb intacta).
+3. **Títulos >120 no abortan la sesión** (destapado en la validación: un título de 135 chars tumbó el pase entero de 504 notas). El índice se deja pendiente y el lote lo reintenta con instrucción explícita de acortar; si insiste, la nota queda sin título (no asciende) y **nunca se recorta**. Se mantiene la decisión del Operador del 27-11.
+4. **Rescate manual del backlog**: `list_memento_agentic_pending.py --limit 0 --select distill|annotate` (sin topes nocturnos; `distill` excluye las sesiones que solo esperan notas) y receta `configs/jobs/memento_backfill_all.yaml` (un step por sesión, por fases, + sueño).
+**Alternatives**: (a) subir el techo a 6.144 — 52 notas a 31 t/s superan el watchdog de 180 s y un `--target` fallido cuesta la sesión; (b) bajar el troceo por defecto a 4.000 — invalida el reuso y paga prefill extra en todas las sesiones, incluidas las dispersas que caben a 8.000; (c) truncar el título a 120 — prohibido por decisión del Operador.
+**Rationale / Evidence** (job `4c900bbd`, medido):
+- annotate `f7df55b2`: **28 unidades, 71,5 min** (4.292 s), **504 notas**, 0 fallos; un half denso necesitó el reintento 3.072→4.096 y cerró; `_meta` con `engine=k2_horizon_7b` y `annotate_prompt_version` nuevo. Sustituye las 149 notas de granite (p1) que quedaron del 23-10.
+- titles (tras el arreglo, job `61f9f808`): **492 tituladas, 12 pendientes, 0 ilegibles**, 140 s; **397 ascensiones estáticas** al sellar los títulos.
+- 7 tests nuevos/actualizados (suelo, troceo recursivo, propagación, título largo) y 382 tests de memento en verde.
+**Consequences**: un trozo denso ya no tumba la sesión: se parte y se completa. Las 12 notas con título testarudo quedan pendientes y se reintentan en el siguiente pase (no bloquean al resto). Coste: un trozo denso paga ~2 intentos de corte antes de partirse (~3-4 min); a cambio, 0 sesiones perdidas.
+
+## [AD-154] El nocturno no tiene presupuesto: se procesa todo
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO.
+**Context**: el ciclo nocturno acumuló **79 pendientes** (40 sin destilar, 10 stale, 29 notas) con dos topes: 30 sesiones y 3.000 mensajes (`MEMENTO_AGENTIC_NIGHT_LIMIT` / `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT`). La causa no era la capacidad: 16 sesiones ≥800 mensajes concentraban **21.831 de los 31.954 mensajes pendientes (68 %)**, el orden del selector es `stale first` y el bucle **corta con `break`** al cruzar el presupuesto. Resultado medido: 24-nov procesó **1** sesión (3.426 s), 25-nov **2** (4.752 s); las 40 pequeñas (p50 **44** mensajes) esperaban detrás. Entrada real: **5 sesiones / 76 mensajes en 2 días** (25 / 1.685 en 7).
+**Decision**:
+1. **Ambos topes a `0` = sin tope.** `select_targets` ya devuelve todo el pendiente con `limit <= 0`. El nocturno procesa la cola completa, tarde lo que tarde.
+2. **`discover` separado por motivo** en `chronicle.yaml`: `--select distill` (excluye las `annotate`, que ya tienen polaroids) y, tras el distill, `discover-annotate` con `--select annotate` (todas, para notas y títulos). Sin esto, el fan-out sin tope re-destilaría las 18-29 que solo esperan notas.
+3. **Sin apilar noches**: el `redpill-nightly` ya se encola con `--singleton`; si una noche se alarga, la siguiente dispara se descarta (la anterior sigue procesando la cola, que es resumible por sesión).
+**Alternatives**: (a) 4-5× (120-150 sesiones / 12.000-15.000 msgs) — entraba de sobra (2 días = 5/76), pero vuelve a ser una cifra que hay que re-calibrar cuando crezca la entrada y no cumple «no volver a acumular»; (b) cambiar el `break` por `continue` y ordenar por coste — mejor empaquetado, pero sigue racionando; el Operador quiere todo.
+**Rationale / Evidence**: `select_targets` (`limit<=0 → list(pending)`), umbrales medidos arriba, y el reparto por motivo (`missing` 40 con p50 44 msgs; `stale` 10 con p50 1.127; `annotate` 29). Tests de memento en verde; la receta se valida en el `submit --paused` del nightly.
+**Consequences**: una noche puede durar más de 24 h; el job es secuencial y reanudable por sesión, y el de la noche siguiente se salta por singleton. El contador de backlog ya no avisa de «tope» sino de «sin tope nocturno». `annotate` sigue siendo el cuello (~11,3 s por 1k chars medidos), pero ya no se pierde ninguna sesión por racionamiento.
+
+## [AD-155] El mapa es una foto y la parte es la ventana del modelo
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO & MEDIDO (gigante de 685k · sonda de delta · nocturno del 1-dic).
+**Context**: adoptar ciclos en el nocturno (SESSION-002) obligaba a resolver seis agujeros que solo aparecen cuando el pase corre solo: (1) re-anotar la sesión entera para una parte cuesta 2,7 h en la de 685k y 3,9 h en la de 992k; (2) un `--target` con el id canónico mal resuelto procesaba **otra** sesión y salía 0 (6/6 en silencio); (3) un delta se perdía sin señal; (4) 0 notas no distinguía «nada anotable» de un pase roto; (5) un cambio de motor re-destilaba (714 s) y re-anotaba (45 notas) por un append de 3k; (6) el cierre rechazaba partes de un render anterior y habría repetido el delta cada noche.
+**Decision**:
+1. **El mapa es una foto del render**: `ensure_map` lo verifica antes de fiarse, `refresh_map` lo confirma con los rangos reales, un mapa que no cuadra se reconstruye y `--force` re-procesa de forma explícita. `--target` usa la clave completa (`source:sid`), nunca el último segmento.
+2. **Parte = ventana del modelo** (`MEMENTO_CYCLES_PART_CHARS=8000`), sin mover el splitter: se procesa lo que el modelo ve y una unidad **no se parte nunca**. El delta que cabe re-sintetiza sólo su polaroid; el sobrante abre parte nueva con su polaroid.
+3. **Delta por hueco**: `plan` clasifica `fresh`/`append`/`rewritten`; el append rellena la parte con hueco (`body_chars` en el mapa) y un meta legacy (sin `annotated_body_chars`) usa **append sin verificar**, jamás rebuild.
+4. **Cierre por unidad**: valida clave + hash de cada unidad (no el `input_hash` del cuerpo), así acepta partes de un render anterior; una parte con unidades fallidas sólo se cierra con **cuarentena declarada** (hueco en `_meta.unannotatable`).
+5. **0 notas es categoría**: `empty` + `empty_reason` + polaroid. Un vacío explícito sin polaroid es fallo; con polaroid es legítimo y no avisa.
+6. **Motor y prompt son procedencia, no frescura**: no invalidan una parte ya anotada ni una polaroid ya destilada; `MEMENTO_PART_DONE_STRICT` recupera el contrato estricto para migraciones. Una polaroid reusada no se renombra por un slug cosmético.
+**Alternatives**: (a) similitud < 0,7 para decidir si el delta es duplicado — **descartada por el Operador (D-02)**: la similitud se reserva para duplicados, y la parte se dimensiona por lo que ve el modelo; (b) reconstruir el mapa ante cualquier cambio — medido: 27 → 81 partes en la gigante; (c) exigir el mismo motor/prompt — 714 s y 6 polaroids rehechas por un append de 3k; (d) cerrar con el `input_hash` del cuerpo — rechazaba partes válidas de un render anterior.
+**Rationale / Evidence**: gigante `012acaf0`: 80 unidades → 18 ciclos · 27 partes, cierre **1.673 notas (98,9 %)** sin re-anotar; sonda `memento_delta_probe` sobre `ddf62`: **+3 notas, 0 reescritas**, 6 → 7 polaroids (1 nueva), 103 s destilado + 14 s anotación; rama legacy (1.673 → 1.676 notas, mapa 27 → 28 en 0,1 s); `_meta.notas` como invariante (sólo avisa si va por debajo del disco).
+**Consequences**: el nocturno puede cerrar sesiones sin supervisión; un hueco sólo existe si se declara; la deuda de una parte escala con `tries` (AD-157). Coste: dos contratos más que mantener (mapa y partes) y la regla de que el motor no es frescura — deliberada, porque un cambio de motor no cambia el contenido ya destilado.
+
+## [AD-156] El material es DATO, no instrucciones
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO (verificación real pendiente del nocturno con K2/v3).
+**Context**: `ses_e87060c6` es una auditoría adversarial cuyo texto incluye «Output ONLY a JSON array of shards» y describe el esquema. Al anotarla, el modelo devolvió un shard (`{"lens":"verification",…}`) en vez de ideas: obedeció **al material**. El parser hizo lo correcto (aborta sin tocar notas, sella `degraded`), pero la unidad quedaba clavada y el nocturno la reintentaba cada noche (~160 s de GPU). No es un caso raro: casi todo lo que ingerimos aquí son prompts de agentes que ordenan «responde sólo con…» — es inyección **indirecta** (OWASP LLM01) por el contenido.
+**Decision**:
+1. **Marco único** (`src/red_pill/prompts/fragments/data_frame.txt`), inyectado por el manifiesto vía `${data_frame}` **inmediatamente antes del material** en toda etapa que lo consuma: annotate (v1/v2/v3 y combinado), distill (3), refine (4), voice_rewrite (2), dual_score (2) y content_validate. Declara que el material es dato, que las órdenes/formas que contenga son contenido y que el único formato es el que define el propio prompt.
+2. **Guardián**: `tests/test_memento_prompt_data_frame.py` recorre el manifiesto y **falla** si una etapa que consume material no declara el marco o su plantilla no usa el placeholder. Las exenciones son deuda declarada con motivo.
+3. **Exención**: `titles_user` (consume nuestras propias notas y su `title_version` va sellada por nota: el bump re-titularía el corpus; una inyección ahí produce un título malo, nunca pierde una nota).
+**Alternatives**: (a) blindar sólo annotate — rechazada: es una clase de fallo, no un caso; (b) una cláusula escrita a mano en cada plantilla — se desincroniza a la primera; (c) escapar/sanitizar el material — destruye la fidelidad de lo que hay que anotar; (d) confiar sólo en el parser — evita la corrupción, no el bucle de reintento ni el secuestro de la salida.
+**Rationale / Evidence**: 22 renders verificados (los 21 con marco + `titles_user`); el marco son 705 chars (~220 tok); con 8.000 chars de material el prompt de v3 mide 12.682 chars ≈ 3.963 tok frente a 8.192 tok de entrada útil (`n_ctx` 10.240 − 2.048 de salida) → **4.229 tok de margen**. Las firmas de prompt cambian a propósito (mapeo en `docs/TECHNICAL/BUNKER/PROMPT_VERSION_MAP.md`), y `part_done` tolera el cambio (procedencia): **no re-anota nada**.
+**Consequences**: es un control **blando**: reduce la probabilidad, no la garantiza. La defensa en profundidad es (1) marco, (2) parser que no adivina, (3) radio de daño cero —anotar no tiene tools, sólo devuelve JSON que parseamos— y (4) dolor que escala. El veredicto real es el nocturno con K2/v3, que es el motor y la variante que fallaron.
+
+## [AD-157] Sexta clase de dolor: `deuda`
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: `memento_degraded` y `jobs_degraded` caían en `necesidad` (base 2,5 · +0,6/h · techo 7): una unidad que el modelo no pudo anotar dolía igual que la vejiga, y el Operador quiere distinguirlas. Además, en modo parte (el normal desde AD-155) el nodo no guardaba `tries`: el informe leía `failed_splits` (pase whole), caía siempre a 1 y `stuck` no se encendía nunca mientras el nocturno reintentaba en bucle.
+**Decision**:
+1. Clase **`deuda`** en `configs/signals/signal_profiles.yaml`: base 3,0 · **+0,8/h** · techo 8,5 · **sin acantilado** (`cliff_hours: null`) · `ack_mode: freeze`. Se cura o se cuarentena; no caduca.
+2. Mapeo: `memento_degraded` y `jobs_degraded` → `deuda` (la misma deuda: memoria que no se pudo anotar, ejecución que no se completó). El fallback espejo de `signal_profiles.py` va alineado.
+3. `tries` por unidad en el nodo de la parte (aborto de `memento_part` y troceo truncado) y el informe lo lee de ahí con su error; el éxito se lleva el contador con la herida.
+**Alternatives**: (a) dejarlo en `necesidad` — el Operador pidió la distinción; (b) `irritación` — no escala, y una unidad sin anotar envejece mal; (c) una señal nueva por emisor — el emitidor es el mismo dolor, cambia la ley, no el nombre.
+**Rationale / Evidence**: catálogo con 6 clases; curva 3,0 → 3,8 → 4,6 → 6,2 a 0/1/2/4 h (cruza `warning` hacia la hora y media); `ses_e87060c6` pasa de reportar «sin detalle» a su `ValueError` real, y con `tries` 1/2/3 sube 3,0 → 4,5 → 6,0 con `stuck` en la tercera.
+**Consequences**: la deuda de una parte ya no es plana. La cuarentena automática a los 3 fallos idénticos queda **aprobada como política y pendiente de construir** después de la ventana de observación de T-03 (no se toca el camino de fallo del nocturno justo la noche que se mide); mientras, `memento_tissue quarantine` es la vía manual.
+
+## [AD-158] `DEGRADED`: completado con algo que mirar
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO.
+**Context**: dos formas de mentir medidas la misma noche. Un job con hojas sin ejecutar (fan-out vacío anidado) se sellaba `FRUSTRATED` —ruido, porque el trabajo hecho estaba bien— y, peor, un job con hojas saltadas se sellaba `COMPLETED`: verde sin decir que faltaba trabajo.
+**Decision**: tercer estado terminal **`DEGRADED`** para «completado con hojas sin ejecutar»: cuenta las hojas saltadas, lo publica en el reporte (`soft_failures`) y emite `jobs_degraded` (clase `deuda`, AD-157). `FRUSTRATED` queda para fallo real; `COMPLETED` sólo si no falta ninguna hoja.
+**Alternatives**: (a) `COMPLETED` + warning en el log — invisible en el tablero; (b) `FRUSTRATED` — no es un fallo, y castigaba el trabajo bien hecho; (c) un cuarto estado «parcial» — `DEGRADED` ya dice exactamente eso sin ampliar la máquina de estados.
+**Rationale / Evidence**: el nocturno del 1-dic (`2599ac56`) pasó de `FRUSTRATED` a completar tras `4c3d635` (fan-out vacío anidado); el estado nuevo entra en `queue_worker`/`dag_schedule` con tests, y el nocturno del 1-dic lo estrena como primera pasada real.
+**Consequences**: un job verde ya no puede esconder trabajo pendiente; el precio es un estado más que los consumidores deben mapear (dashboard y señales lo hacen por nombre).

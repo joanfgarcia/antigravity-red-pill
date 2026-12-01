@@ -364,7 +364,14 @@ class DagScheduleMixin:
 		# cuyas fuentes ya completaron; las de lista vacía se marcan done sin
 		# ejecutar. El árbol resultante alimenta todo lo demás (frente, progreso,
 		# propagación) sin cambios en la mecánica de step.
-		stages, fanout_items, _skip_empty = self._expand_fanout(stages, completed, fanout_items, _id_path_map(stages), self._workdir(payload))
+		stages, fanout_items, _skip_empty = self._expand_fanout(
+			stages,
+			completed,
+			fanout_items,
+			_id_path_map(stages),
+			self._workdir(payload),
+			job_prefix=getattr(self, "short_id", ""),
+		)
 		completed = list(completed) + _skip_empty
 		total_leaves = _count_leaves(stages)
 		before_completed = set(completed)
@@ -474,6 +481,8 @@ class DagScheduleMixin:
 			return StepOutcome(
 				completed=True,
 				failed=all_degraded,
+				# Parcial: el job se cierra como DEGRADED, no como COMPLETED limpio.
+				degraded=bool(final_soft) and not all_degraded,
 				# el árbol ya no incluye las plantillas skipped (lista vacía):
 				# persistir el skip y la lista congelada en el checkpoint final
 				# para que el estado sea consistente con lo ejecutado.
@@ -818,6 +827,7 @@ class DagScheduleMixin:
 		return StepOutcome(
 			completed=done and not paused,
 			failed=all_degraded,
+			degraded=bool(done and not paused and new_soft) and not all_degraded,
 			new_checkpoint=checkpoint,
 			summary=("dag fallido: ninguna etapa se ejecutó — " + f"{len(new_soft)} degradada(s)" if all_degraded else f"dag {leaves_done}/{total_leaves}"
 			+ (f" · {deferred_budget} instancia(s) de fan-out diferida(s) por el techo" if deferred_ids and done else "")

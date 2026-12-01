@@ -95,7 +95,9 @@ def test_inject_despliega_anchor_pi(sandbox_home, adapter):
 	override = ws / "AGENTS.override.md"
 	assert override.exists()
 	text = override.read_text(encoding="utf-8")
-	assert text.count("<!-- REDPILL:BEGIN") == 6  # roster común, con identity_pact
+	# Roster común: sovereign_handshake, agent_core, knowledge_access,
+	# frontmatter_docs, job_dag_execution, identity_pact y plan_anchor (1-dic).
+	assert text.count("<!-- REDPILL:BEGIN") == 7
 	assert "bunker_search" in text
 	assert "AUTOMÁTICO en Pi" in text  # semilla pi gana sobre la genérica
 	assert "call the `sovereign_handshake`" not in text  # no hereda el ancla MCP de Claude

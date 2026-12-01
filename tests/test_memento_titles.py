@@ -132,10 +132,29 @@ def test_titulo_hasta_120_se_acepta_sin_truncar():
 	assert parsed.get(0) == t110
 
 
-def test_titulo_de_mas_de_120_es_fallo_duro():
-	""">120 no se trunca ni se descarta en silencio: error explícito."""
-	with pytest.raises(titles.TitleTooLongError):
-		titles._parse_titles(json.dumps([{"i": 0, "title": "y" * 121}]))
+def test_titulo_de_mas_de_120_no_aborta_la_sesion():
+	""">120 no se trunca ni se descarta: queda pendiente y el lote lo reintenta.
+
+	2026-11-28: un solo título de 135 chars abortaba el pase entero de 504 notas.
+	"""
+	parsed = titles._parse_titles(json.dumps([{"i": 0, "title": "y" * 121}, {"i": 1, "title": "Corto y válido"}]))
+	assert 0 not in parsed
+	assert parsed.get(1) == "Corto y válido"
+
+
+def test_batch_reintenta_el_titulo_largo_con_instruccion_de_acortar():
+	llamadas = []
+
+	def transport(system, user, max_tokens):
+		llamadas.append(user)
+		if len(llamadas) == 1:
+			return json.dumps([{"i": 0, "title": "z" * 130}])
+		return json.dumps([{"i": 0, "title": "Título corto"}])
+
+	out = titles._call_batch(transport, [{"text": "Nota sobre el presupuesto."}])
+	assert out == {0: "Título corto"}
+	assert len(llamadas) == 2
+	assert "120" in llamadas[1]
 
 
 def test_batches_concurrentes(tmp_path, monkeypatch):

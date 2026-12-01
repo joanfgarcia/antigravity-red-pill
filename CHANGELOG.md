@@ -18,6 +18,15 @@
 - **[FIX] La siembra poda sus restos y audita la convivencia** antes y después de
   escribir (el `AGENTS.override.md` de Pi entra en la foto y en la auditoría).
 
+- **[NEW] El ancla de plan se blinda en el arnés.** Un bloque `plan_anchor`
+  (`~/.config/opencode/AGENTS.md` + `seeds/anchors/plan_anchor.md` + roster del
+  inyector) fija la disciplina que se perdía en los spin-offs: intención y TODO
+  antes de tocar código de un plan vivo, `[x]` sólo con evidencia, rama `S-NN`
+  para lo que surge de paso y relectura punto por punto antes de cerrar. El seed
+  va por `${AGENT_CORE_DIR}` (ninguna ruta del puesto en el repo) y
+  `inject_anchor.py` delega la resolución de `--profile` en el paquete de
+  inyección (`scripts/inject/_profiles.py`) para seguir siendo pre-seed puro.
+
 ### 🪪 Identidad y roles — el rol deja de ser una ficción
 
 - **[NEW] Identidad mínima por rol** y fuera el rol Netrunner por defecto; `minimal`
@@ -40,6 +49,30 @@
   reintenta una vez con un 50 % más de margen; si vuelve a cortarse, el pase
   **aborta sin tocar disco** — también cuando el array cierra por casualidad
   (antes se perdían ideas con un warning). *AD-144*.
+- **[CHANGE] El nocturno deja de tener presupuesto: procesa todo lo pendiente,
+  tarde lo que tarde.** `MEMENTO_AGENTIC_NIGHT_LIMIT` y
+  `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT` pasan de `30`/`3000` a **`0`** (sin tope).
+  Las dos palancas estaban acumulando backlog: el orden stale-first ponía delante
+  los 16 monstruos (≥800 msgs = 68 % de los mensajes pendientes) y el `break` del
+  selector terminaba la noche con 1-2 sesiones (24-nov: 1; 25-nov: 2), dejando
+  fuera 40 sesiones pequeñas (p50 44 msgs). Para escala: la entrada normal son
+  **5 sesiones / 76 mensajes en 2 días** (25 / 1.685 en 7). El `discover` se
+  separa por motivo (`--select distill` no re-destila las que solo esperan notas;
+  `--select annotate`, tras el distill, las incluye todas) para que el fan-out
+  sin tope no gaste una pasada entera en las ya destiladas. El nightly sigue
+  `--singleton`: si una noche se alarga, la siguiente que dispara se salta en vez
+  de apilarse. *AD-154*.
+- **[FIX] El suelo del presupuesto de annotate se aplica siempre y el trozo se
+  parte si el modelo sigue cortándose.** El troceo de AD-146 deja cada trozo en
+  ≤8.000 chars, así que el crecimiento `(chars−8000)//8` valía 0 y el
+  presupuesto se quedaba en el `max_tokens` del perfil (2.048 con K2): el único
+  margen era el reintento ×1,5 (3.072). La noche del 28 truncaron las **2/2**
+  sesiones a 3.072 (con `repeat_penalty` 1,15 y reintento a 0,3), así que subir
+  el número no basta. Ahora el suelo de 3.072 es
+  `MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR` y se aplica a todos los trozos; si aun así
+  el modelo se corta, `extract_resilient` parte el trozo en dos mitades
+  semánticas (recursivo hasta 1.200 chars) y solo aborta cuando no puede
+  reducir más — siempre sin podar disco. *AD-153*.
 - **[FIX] annotate trocea en partes similares y deja de recortar en silencio.**
   El A/B con K2 (AD-146) midió que el p99 (24,1k chars) no cabe a 10.240 y que a
   16.384 no termina dentro del watchdog: **0 notas en ambos brazos**. Ahora cada
@@ -149,6 +182,153 @@
 - **[FIX] Un índice de días activos en 0 no firma un borrado** (D-16), y un proxy en
   frío con id vacío ya no pinta `yellow` en el doctor.
 - **[FIX] La traza de compactación dice qué campo compactó**, no sólo cuántas veces.
+- **[NEW] Censo y prototipo de segmentación multi-día** (`scripts/memento_segments.py`).
+  Una sesión que dura varios días es un libro por secciones: el censo mide las
+  1.525 sesiones con `index.md` (124.234 msgs, 59,5M chars) y encuentra que el
+  **8,5 % de las sesiones multi-día concentra el 36 % del corpus** (mediana 2
+  días, máx 18). `prototype` parte por huecos > 6 h (o por día) y cuadra chars y
+  notas con la sesión entera (−0,00 %): los 3 gigantes dan 20, 8 y 5 segmentos.
+  `ab` deja montado el A/B (entera vs segmentos vs segmentos con hilo) sobre
+  árboles `memento/` que `annotate_session` lee tal cual; solo ejecuta modelo con
+  `--run`, así que se puede preparar y validar con la GPU ocupada. *SESSION-001*.
+- **[NEW] `promote`: aprovechar un pase hecho sobre una copia.** Copia
+  `annotate/` (notas, `_parts`, `_meta`) y `cycles.json` al árbol real, actualiza
+  `_session.json` y el registry… **solo si el `input_hash` coincide** con el
+  index real y la copia no está `degraded`. Dry-run por defecto. Evita
+  re-procesar (2,7 h de 685k, 3,9 h de 992k) cuando la prueba salió bien.
+- **[NEW] Motor por partes: `annotate` de una parte, no de la sesión.** El pase
+  acepta `unit_keys` + `part_id`: anota solo esas unidades, sella
+  `annotate/_parts/<cycle>__<part>.json` y **no** escribe `_meta` ni poda (la
+  sesión no está completa). El parcial acumula entre partes y el contrato se
+  hereda del parcial si la versión de prompt coincide (un `distill` entre partes
+  ya no lo resetea). `scripts/memento_part.py` (list/part/all/finalize) escribe
+  `stats` en el nodo y guarda `cycles.json`; `--finalize` reconstruye todas las
+  notas desde los splits y cierra. 4 tests nuevos. 529 en la familia memento.
+- **[NEW] Cortes de parte en frontera de unidad (D-15).** Medido sobre la
+  gigante: partes por turno y unidades del render no coinciden (solape máximo por
+  unidad: mediana 0,82 · mínimo 0,38), así que anotar una parte habría exigido
+  partir o duplicar unidades. `build_map_from_units` agrupa unidades **enteras**
+  hasta el soft, asigna cada unidad al ciclo de su primer turno y proyecta los
+  rangos. Pendiente: 3 sesiones → 24 ciclos · 42 partes · 0 over_hard · 100 %
+  cobertura (80/80 unidades, ninguna partida ni duplicada).
+- **[NEW] Mapa `cycles.json` v2: esquema, validador y generador (SESSION-002).**
+  `red_pill/memento/cycles.py` define la forma (ciclos → partes, rangos, hashes,
+  stats, historia) sin contenido ni notas; valida cobertura exacta 1..N, seriales
+  contiguos, `children`↔`parts`, soft/hard e `indivisible`/`over_hard`; y expone
+  un hash canónico que ignora telemetría e historia. `memento_cycles.py map`
+  genera en seco (`/tmp`) o escribe con `--write`. Verificado contra el plan:
+  3 sesiones → 30 ciclos · 48 partes · 0 over_hard · 100 % cobertura, idéntico.
+  12 tests nuevos.
+- **[NEW] MECH-001 (f-g): auditoría sin falsos positivos e invariantes de cierre.**
+  Una fuga de bio es copia (n-grama de 10 palabras con la bio, o auto-presentación)
+  y no «mencionar el rol»; un sobre de coro solo cuenta si abre línea; `[CORO…`
+  ya no parece JSON. La auditoría del backfill pasa de FAIL a OK (bio 0 · coro 0).
+  Nuevo `scripts/memento_invariants.py` (read-only, sin GPU): cobertura por
+  `source_lines` vs index (ignorando cabecera), parciales huérfanos, notas sin
+  `_meta` y `degraded`. Step final en chronicle y backfill. 9 tests nuevos.
+  *MECH-001 (f) y (g)*.
+- **[NEW] MECH-001 (a-e): cierre mecánico de Memento.** El contrato del parcial
+  sale de la task (`RP_LLM_TASK`) y no de `/v1/models`; `--target` tiene guard de
+  frescura por contenido (y bloquea el delta de un append hasta SESSION-002); un
+  split hostil ya no tumba el pase (`failed_splits` + `degraded`, poda protegida,
+  reintento solo de ese split); presupuesto de pared por sesión
+  (`max(1800, chars×0,025)`) y techo holgado en los recipes. 20 tests nuevos.
+  *VEREDICTO-001 · MECH-001*.
+- **[NEW] Planificador de ciclos y partes (`scripts/memento_cycles.py`).**
+  Mide lo pendiente de sintetizar y prepara la hoja **antes** de tocarla: ciclos
+  (frontera de sueño o límites del agente), partes con tope **soft/hard**
+  (60k/90k, sin truncar nunca: un turno indivisible puede pasarse y se marca),
+  rangos de turno, notas y ETA. El plan es provisional (`planned`) y el pase lo
+  confirma con los rangos reales. Primera medida del pendiente: 53 sesiones ·
+  4,06M chars → 94 ciclos · 133 partes · 5.414 notas · 15,9 h. 12 tests.
+  *SESSION-002 §3.4*.
+- **[NEW] Frontera de sueño en la segmentación (`sleep`/`sleep+gap`).** El corte
+  de "día" no es la medianoche: es el **ciclo de sueño** (`--sleep-cut`, def.
+  03:00 local), que es cuando corre el pase. Una sesión 23:00 → 02:00 es una sola
+  pieza; 02:00 → 04:00 son dos. Con tope 60k el corpus da 2.199 piezas
+  (`sleep+gap`) frente a 2.254 (`day+gap`). *SESSION-001 §9, RFC SESSION-002*.
+- **[NEW] Segmentación en dos capas: día + tope por tamaño.** Decisión del
+  Operador (2026-11-29): partir por día y, si la pieza sigue siendo un gigante,
+  partir intra-día **en frontera de turno** (`segment_turns(..., max_chars=)`,
+  `prototype --max-chars`), tratando cada pieza como una sub-sesión
+  independiente. Medido: `day+gap` deja un día de hasta 291k chars (sigue siendo
+  gigante); con tope 60k el corpus pasa de 1.822 a 2.351 piezas y ninguna supera
+  60k. Un turno de 655k chars (`…XMJbsi62zUab`, 95 % de la sesión) se respeta
+  entero: es el único caso en que el tope es blando. *SESSION-001 §9*.
+- **[NEW] Auditoría de calidad de annotate para el vigilante del backfill.**
+  `scripts/memento_quality_audit.py` lee las notas de las sesiones que un job dio
+  por anotadas y emite una línea (o JSON): p50, % >600, notas/1k chars,
+  duplicados colapsables, `bio_leaks` y fugas (JSON/meta). Umbrales absolutos y
+  una única deriva (p50 > 30 % frente a la auditoría anterior, solo con ≥200
+  notas); código 1/2 para que el vigilante avise y detalle la sesión culpable.
+  Cuenta también `coro_leaks` (notas que citan un aviso de coro, hoy etiquetado
+  `Usuario` en el árbol). Read-only, sin GPU. *AD-153*.
+
+### 🧩 Memoria — el nocturno cierra por ciclos, y el material es dato
+
+Cierre operativo de SESSION-002 (MECH-001 a-g ya estaban; esto es lo que el pase
+necesitaba para poder correr solo). Todo medido sobre el corpus real: la gigante
+de 685k, el nocturno del 1-dic y una sesión con delta de 3k.
+
+- **[NEW] El nocturno anota por ciclos y hojas, no por sesión.**
+  `MEMENTO_CYCLES_ENABLED` enruta `annotate` a `annotate_by_parts`:
+  `discover --expand-parts` emite `sesión#ciclo/parte`, cada hoja es un step del
+  fan-out y el cierre se hace desde las partes **sin recargar el modelo**
+  (`--close-from-parts`). El mapa (`cycles.json` v2) es la **foto** del render:
+  `ensure_map` lo verifica antes de fiarse, un mapa que no cuadra se reconstruye
+  y `--force` re-procesa explícitamente. Medido en la gigante: 80 unidades → 18
+  ciclos · 27 partes, cierre con **1.673 notas (98,9 %)** sin re-anotar nada.
+  *AD-155*.
+- **[NEW] La parte es la ventana del modelo (D-02).** 8.000 chars por parte
+  (`MEMENTO_CYCLES_PART_CHARS`), sin mover el splitter: se procesa lo que el
+  modelo ve y **nunca se parte una unidad**. Un delta que cabe re-sintetiza sólo
+  su polaroid y añade lo nuevo; el sobrante abre parte nueva con su polaroid.
+  `delta.append_part` rellena el hueco (`body_chars` en el mapa) y el cierre
+  valida **por unidad** (clave + hash), así que acepta partes de un render
+  anterior. Sonda `scripts/memento_delta_probe.py` sobre una sesión real: **+3
+  notas, 0 reescritas, 1 polaroid nueva de 7**, 103 s de destilado + 14 s de
+  anotación, mapa 27 → 28 partes en 0,1 s. La rama legacy (meta sin
+  `annotated_body_chars`) usa append sin verificar, nunca rebuild. *AD-155*.
+- **[NEW] 0 notas es una categoría, no un veredicto.** `empty` + `empty_reason` +
+  polaroid distinguen «no había nada anotable» de un pase roto; el cierre acepta
+  el vacío explícito y los invariantes dejan de avisar por él (eran **16 avisos
+  benignos por noche**, y con el estado `DEGRADED` habrían sellado el nocturno
+  todas las noches). Un vacío **sin** polaroid sigue siendo fallo. *AD-155*.
+- **[FIX] El motor y el prompt son procedencia, no frescura.** Un cambio de motor
+  ya no re-destila la sesión ni re-anota una parte (medido: 714 s y 6 polaroids
+  rehechas por un append de 3k); `MEMENTO_PART_DONE_STRICT` recupera el contrato
+  estricto para migraciones deliberadas. Una polaroid reusada tampoco se renombra
+  por un título largo. *AD-155*.
+- **[NEW] Tejidos (TIS) con ledger y cuarentena declarada.**
+  `scripts/memento_tissue.py apply|history|quarantine`: cada tejido deja en
+  `annotate/_tis.jsonl` la foto de los parámetros y el resultado — cure o no,
+  porque sin la foto no se puede reproducir ni decidir el siguiente. Una unidad
+  que el modelo no puede anotar se declara en **cuarentena** y el cierre la sella
+  en `_meta.unannotatable`: hueco explícito, nunca silencioso.
+- **[NEW] Job de re-anotación de las sesiones con 0 notas.**
+  `configs/jobs/memento_legacy_backfill.yaml`: prioridad 1, un item = un step (se
+  puede pausar y reanudar), `nightly_exempt`. Primer pase medido: **88 notas
+  nuevas en 43 sesiones** (42 con K2 + muestra de 30) sin tocar las que ya tenían
+  notas; quedan 434 legacy (granite) + 1 fallo real.
+- **[FIX] `--target` y `ensure_map` dejan de mentir.** Seis `memory_queue` con el
+  mismo día en el id (`…:2026-10-23`) se canonicalizaban al último segmento y el
+  step «procesaba» otra sesión ya anotada: 6/6 en silencio, 0 notas. Ahora el id
+  es la clave completa y un id inexistente falla en vez de fingir. *MECH-001*.
+- **[NEW] El material es DATO, no instrucciones.** Una sesión de auditoría decía
+  «Output ONLY a JSON array of shards» **dentro del propio fragmento** y el
+  anotador obedeció al material (devolvió un shard en vez de ideas): es
+  **inyección indirecta** (OWASP LLM01) por el contenido que ingerimos. Un marco
+  único (`src/red_pill/prompts/fragments/data_frame.txt`) lo inyecta el manifiesto
+  en **las 21 plantillas que consumen material** (annotate v1/v2/v3 + combinado,
+  distill, refine, voice_rewrite, dual_score, content_validate), y un guardián
+  (`tests/test_memento_prompt_data_frame.py`) impide que una etapa nueva nazca sin
+  él; la única exención (`titles_user`) está escrita con su motivo. Es un control
+  **blando**: la garantía dura sigue siendo el parser que no adivina, el radio de
+  daño cero (anotar no ejecuta nada) y el dolor que escala. *AD-156*.
+- **[FIX] `tries` por unidad en modo parte.** El nodo de la parte guarda los
+  intentos y el informe de degradados los lee; antes caía siempre a 1, así que la
+  deuda dolía 3,0 cada noche, `stuck` nunca se encendía y el nocturno reintentaba
+  en bucle sin que se viera. *AD-157*.
 
 ### ⚙️ Inferencia — el perfil manda
 
@@ -181,6 +361,19 @@
 - **[FIX] `local_llm_offline` se evapora cuando la unit vuelve**, no sólo cuando el
   sueño corre.
 - **[FIX] El auditor firma el veredicto de un paso en la ronda**, no repo a repo.
+
+- **[NEW] Estado `DEGRADED`: completado con algo que mirar.** Un job cuyas hojas
+  no corrieron se sellaba `COMPLETED` —o `FRUSTRATED` si el fan-out quedaba
+  vacío—; los dos mienten. Ahora cuenta las hojas saltadas, sale `DEGRADED` y su
+  dolor (`jobs_degraded`) apunta a lo que falta por ejecutar. *AD-158*.
+- **[FIX] Un fan-out vacío dentro de un compuesto ya no rompe el job.** El
+  nocturno del 1-dic murió ahí tras destilar; ahora el compuesto sigue con las
+  etapas siguientes y deja constancia.
+- **[FIX] Los informes de etapa son del job.** `.cell/reports/<job>/<etapa>.json`
+  en vez de `<etapa>.json` compartido: dos jobs con `annotate` se pisaban el
+  informe y auditar el pasado exigía leer el `checkpoint_data`. El lector del
+  fan-out mira la carpeta del job y cae a la ruta plana para checkpoints y jobs
+  anteriores.
 
 ### 📊 Bench y modelos — la batería de techo y sus correcciones
 
@@ -572,6 +765,16 @@ despertares; era un defecto de la capa que les habla.
   reporte.
 - **[DOC] `docs/TECHNICAL/SIGNAL_LIFECYCLE.md`**: estado vs evento vs instantánea,
   el entierro por canal, el `else` que muerde y el límite conocido del guard.
+
+- **[NEW] Sexta clase de dolor: `deuda`.** Una unidad que el modelo no pudo
+  anotar no es la vejiga (`necesidad`) ni una picadura (`irritación`): es deuda de
+  memoria, y envejece mal. Clase propia en `signal_profiles.yaml` — base 3,0 ·
+  **+0,8/h** · techo 8,5 · **sin acantilado** (se cura o se cuarentena, no
+  caduca) — con `memento_degraded` y `jobs_degraded` apuntando ahí. El dolor de
+  degradados gana además `error_fp` (`diagnosis` estable, con reinicio de reloj si
+  el error cambia), `nights`/`stuck` desde el segundo intento y `tries` real
+  también en el pase por partes. `jobs_degraded` viaja en la misma clase: un job
+  terminado con hojas sin ejecutar es la misma deuda. *AD-157*.
 
 ### 🧠 Hubs — el maestro no pierde ideas, no las re-paga y la espera no es dolor
 

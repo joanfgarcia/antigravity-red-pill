@@ -726,15 +726,20 @@ class RedPillConfig(BaseSettings):
 	# Topes del ciclo nocturno (distill+annotate). El coste tiene DOS sumandos: uno
 	# fijo por sesión (una llamada de distill + una de annotate, ~2,6 min de
 	# mediana) y uno variable por mensaje (~2 s/msg medidos en el ciclo de 126).
-	# Se aplican los dos y gana el que se cruce primero:
-	# - `NIGHT_LIMIT` (sesiones) acota el fijo. Medido 2026-11-03 sobre 82 días:
-	#   mediana 8/día, media 10,8, p90 20, máx 59.
-	# - `NIGHT_MSG_LIMIT` (mensajes) acota el variable. 3.000 deja en una noche el
-	#   79/81 de los días; el peor (8.731 msgs, día de misión) cae en 3 noches.
-	# El orden es stale-first: el backlog viejo sale antes que lo de anoche.
-	# 0 = sin tope (solo para rescates manuales).
-	MEMENTO_AGENTIC_NIGHT_LIMIT: int = 30
-	MEMENTO_AGENTIC_NIGHT_MSG_LIMIT: int = 3000
+	# Se aplican los dos y gana el que se cruce primero.
+	#
+	# 2026-11-28 (Operador): SIN TOPE. El tope de 30 sesiones / 3.000 mensajes
+	# acumuló 79 pendientes en dos meses: el orden stale-first ponía delante los
+	# monstruos (16 sesiones ≥800 msgs = 68 % de los mensajes pendientes) y el
+	# `break` del selector dejaba el resto de la noche sin usar (24-nov: 1 sesión;
+	# 25-nov: 2). Medido ese día: una entrada normal son 5 sesiones / 76 mensajes
+	# en 2 días (25 / 1.685 en 7), así que un tope de 12.000-15.000 (4-5×) dejaba
+	# margen de sobra — pero el Operador prefiere no volver a acumular: se procesa
+	# TODO lo pendiente, tarde lo que tarde. El runner es secuencial y el job es
+	# reanudable, y el nightly es `--singleton` (no se apilan noches).
+	# 0 = sin tope. Ya no es "solo rescates manuales": es la política.
+	MEMENTO_AGENTIC_NIGHT_LIMIT: int = 0
+	MEMENTO_AGENTIC_NIGHT_MSG_LIMIT: int = 0
 	# Fase 4 (§3.2/§5.4): ascensos diferidos, refuerzo temporal y distill fragmentado.
 	# Ajustados por el experimento de calibración 2026-09-14 (§6.9): GAIN=1.0 y
 	# gate=5.0 saturaban (~95% ascenderían en el corpus real); GAIN=0.5+gate=7.0
@@ -891,8 +896,11 @@ class RedPillConfig(BaseSettings):
 	# cola de notas, no decide qué ideas entran). 800 ≈ 100 unidades × 8 notas/un.
 	MEMENTO_NIGHT_ANNOTATE_NOTE_LIMIT: int = 800
 	# Heurística de predicción de notas por unidad (calibrada con la evidencia:
-	# 519 notas / 65 splits ≈ 8). Alimenta la predicción expuesta (P8.4).
-	MEMENTO_NIGHT_ANNOTATE_NOTES_PER_UNIT: int = 8
+	# 519 notas / 65 splits ≈ 8 con el pipeline de refine). 2026-11-28: el
+	# annotate desde RAW produce notas por IDEA, no un resumen por split; medido
+	# en la sesión f7df55b2: 504 notas / 28 unidades de 13,5k chars = **18**. Con
+	# 8 el predictor subestimaba el coste 2,25×. Alimenta la predicción (P8.4).
+	MEMENTO_NIGHT_ANNOTATE_NOTES_PER_UNIT: int = 18
 	# Los engramas ascendidos (origin=memento) erodan MUCHO más lento que el ruido:
 	# importance = significance × factor → el motor bayesiano (α=max(1,importance))
 	# les da una utility inicial alta que tarda años en erodar, frente a ~19 días
@@ -906,6 +914,9 @@ class RedPillConfig(BaseSettings):
 	# compresión) con Bio de identidad, dedup P1-A y gate de calidad; routing por
 	# ejes work/social con zona muerta. OFF → refine legacy (desde summaries).
 	MEMENTO_ANNOTATE_FROM_RAW: bool = False
+	# T-01 (1-dic-2026): el pase de notas adopta ciclos/partes. OFF = pase whole
+	# idéntico al histórico. ON = cada sesión se anota por hojas (mapa D-15).
+	MEMENTO_CYCLES_ENABLED: bool = False
 	# Gating previo de rebuilds (MEM-010 F2, RULE 4 default OFF): con ON, el
 	# `--list` del rebuild evalúa por sesión (manifest estructurado + predicados),
 	# sella la decisión en `_session.json` (`stages.gate`) y emite solo lo que
@@ -959,12 +970,37 @@ class RedPillConfig(BaseSettings):
 	# fijo: crece con el tamaño del split (p50 12,2k chars, p99 24,1k) y se recorta
 	# al hueco real del contexto del modelo juez. Este es el máximo duro.
 	MEMENTO_ANNOTATE_MAX_TOKENS_CEILING: int = 4096
+	# Suelo del presupuesto de salida de annotate (2026-11-28). El tope crecía
+	# solo por encima de 8.000 chars, y el troceo nuevo (AD-146) deja cada trozo
+	# en ≤8.000: el presupuesto se quedaba bloqueado en el `max_tokens` del perfil
+	# (2.048 con K2) y el único margen era el reintento ×1,5 (3.072). Medido la
+	# noche del 28: 2/2 sesiones truncadas a 3.072. El suelo de 3.072 es el que
+	# AD-147 midió estable para K2; ahora se aplica siempre, no solo con la fusión
+	# work+social. Medido el 28 por la mañana: un trozo de 8.000 chars produce
+	# ~52 notas (≈3.500 tokens de salida), así que el corte es VOLUMEN, no bucle;
+	# `extract_resilient` lo parte por la mitad cuando aun así no cabe.
+	MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR: int = 3072
 	# Troceo de annotate (2026-11-27). Sus unidades son los splits de `memento/`
 	# (p50 12,2k chars, p90 14,3k, p99 24,1k): con 8000 el modelo cabe holgado y
 	# la fórmula deja de depender del contexto del titular. Los trozos son de
 	# tamaño SIMILAR (ceil(chars/8000)), no 8000 + residual. 0 = desactivado
 	# (split entero; solo válido con n_ctx ≥ 12.800 y calidad medida).
 	MEMENTO_ANNOTATE_CHUNK_CHARS: int = 8000
+	# Tamaño de la PARTE del mapa (D-02, 1-dic): la parte se dimensiona por lo
+	# que ve el modelo, no por el soft de 60k. Una unidad nunca se parte; si una
+	# unidad supera este tope, va sola en su parte (`indivisible`). El `hard` del
+	# ciclo (90k) sigue siendo el techo que abre ciclo nuevo.
+	MEMENTO_CYCLES_PART_CHARS: int = 8000
+	# Reutilizar la sección destilada aunque el motor haya cambiado (1-dic). El
+	# contenido manda; re-sintetizar una sesión entera por un cambio de motor es
+	# el fallo que destapó la sonda: 6 polaroids y 49 notas rehechas en un append.
+	# La sección NUEVA sí se destila con el motor vigente.
+	MEMENTO_DISTILL_REUSE_ON_ENGINE_CHANGE: bool = True
+	# ¿Una parte anotada con OTRO motor cuenta como hecha? Por defecto sí (el
+	# motor es procedencia, no frescura): un delta no puede re-anotar la sesión
+	# entera porque el pase use otro motor (medido 1-dic: 45 notas rehechas). La
+	# diferencia se registra como aviso. `true` = contrato estricto para
+	# migraciones deliberadas (la guarda de MECH-001).
 	# Penalización de repetición para annotate (2026-11-27, AD-147). En contenido
 	# denso K2 entra en bucle repitiendo la misma idea hasta agotar el presupuesto
 	# (`finish_reason=length`). Con 1.1 casi todo se cierra, pero un trozo de 6,6k

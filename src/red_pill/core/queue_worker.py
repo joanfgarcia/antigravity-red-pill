@@ -66,7 +66,7 @@ def _report_job(job_id: str, task: dict, status: str, content: str) -> None:
 
 		identity = job_identity(task)
 		result_path = ""
-		if status in ("success", "failed", "killed"):
+		if status in ("success", "failed", "killed", "degraded"):
 			result = write_job_result(task, status=status, summary=content, error="" if status == "success" else content)
 			result_path = str((result.get("paths") or {}).get("state_json") or "")
 		title = task.get("payload", {}).get("title") or task.get("source", "job")
@@ -92,7 +92,7 @@ def _report_job(job_id: str, task: dict, status: str, content: str) -> None:
 		# duplicada, pausa) no es un desenlace: interrumpir a alguien para decirle
 		# "sigo intentándolo" es ruido, y despertar cuesta un turno. Esos se leen
 		# por pull del inbox.
-		terminal = status in ("success", "failed", "killed")
+		terminal = status in ("success", "failed", "killed", "degraded")
 		continuity = identity.get("continuity_id") or None
 		if terminal and continuity:
 			try:
@@ -347,6 +347,27 @@ def _process_driver_jobs_locked(cog_queue: CognitiveQueueManager, sources: list,
 						detail = outcome.summary or "todas las etapas degradadas"
 						cog_queue.mark_failed(job_id, detail)
 						_report_job(job_id, task, "failed", detail)
+						break
+					if getattr(outcome, "degraded", False):
+						# Terminó y el resultado sirve, pero alguna etapa degradó:
+						# DEGRADED, no COMPLETED (D-01, 1-dic). Terminal, desbloquea
+						# hijos, se entrega y cuenta como dolor.
+						detail = outcome.summary or "etapas degradadas"
+						cog_queue.mark_degraded(job_id)
+						final = cog_queue.get_task(job_id)
+						if final and str(final.get("status") or "") != "DEGRADED":
+							try:
+								driver.on_terminal(task["payload"], checkpoint, "killed", "operator_kill")
+							except Exception as term_err:
+								logger.warning(f"Job {job_id} on_terminal failed after degraded race: {term_err}")
+							_report_job(job_id, task, "killed", "interrumpido por el Operador")
+							break
+						try:
+							driver.on_terminal(task["payload"], checkpoint, "degraded", detail)
+						except Exception as term_err:
+							logger.warning(f"Job {job_id} on_terminal failed: {term_err}")
+						_report_job(job_id, task, "degraded", detail)
+						completed_jobs += 1
 						break
 					cog_queue.mark_completed(job_id)
 					final = cog_queue.get_task(job_id)

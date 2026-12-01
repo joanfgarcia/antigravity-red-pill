@@ -1,0 +1,128 @@
+# Rescate total del backlog de Memento (2026-11-28, operador).
+#
+# Procesa TODAS las sesiones pendientes (79: 61 por destilar + 18 que solo
+# esperan notas) con el arreglo de AD-153 ya en el árbol: suelo de 3.072 en
+# annotate y troceo recursivo cuando K2 sigue cortándose.
+#
+# Por qué no vale el `chronicle` normal: su `discover` aplica el tope nocturno
+# (30 sesiones / 3.000 mensajes) y solo dejaba pasar 2 por noche. Aquí los
+# discovers van con `--limit 0` (sin topes, rescate manual) y separados por
+# motivo: `--select distill` excluye las 18 que ya tienen polaroids al día.
+#
+# Granularidad (job_dag_execution §2): el fan-out es UN step por sesión, primero
+# por fases (distill / annotate / titles) para no cambiar de modelo dos veces
+# por sesión. Cada hoja es reanudable por el checkpoint intra-pase del satélite.
+#
+# Sueño al final: mismo orden que el nocturno (crónica → sueño) para que la
+# consolidación vea las notas nuevas. on_fail warn en todo: una sesión rota no
+# frena las demás; el conteo final va en `memento-backlog`.
+source: dag_job
+priority: 7
+title: "Rescate total de Memento: todas las sesiones pendientes (AD-153)"
+mission_id: memento-backfill-all
+# Anti-deadlock: no se difiere cuando llegue la ventana nocturna; si el ciclo de
+# las 03:00 entra en cola, espera a que este termine (el runner es secuencial).
+nightly_exempt: true
+gpu_desk_preempt: true
+gpu_desk_idle_s: 600
+control:
+  max_step_minutes: 600
+manifest:
+  workdir: .
+  stages:
+    - id: memento
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_migrate.py --backfill-raw
+      on_fail: warn
+
+    # ── Destilado: solo las que no lo tienen al día (61) ──────────────────
+    - id: discover-distill
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/list_memento_agentic_pending.py --limit 0 --select distill
+      on_fail: warn
+      depends_on: [memento]
+    - id: memento-distill
+      type: command
+      minion: command_runner
+      fan_out_from: discover-distill
+      fanout_stepwise: true
+      fanout_label: polaroids
+      progress_file: true
+      command: .venv/bin/python scripts/memento_agentic.py --phase distill --target {{item}}
+      llm: {task: distill}
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 5400
+      on_fail: warn
+      depends_on: [discover-distill]
+
+    # ── Notas: TODAS las pendientes (las recién destiladas + las 18 al día) ─
+    - id: discover-annotate
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/list_memento_agentic_pending.py --limit 0 --select annotate
+      on_fail: warn
+      depends_on: [memento-distill]
+    - id: memento-annotate
+      type: command
+      minion: command_runner
+      fan_out_from: discover-annotate
+      fanout_stepwise: true
+      fanout_label: notas
+      progress_file: true
+      command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target {{item}}
+      llm: {task: annotate}
+      requires_gpu: true
+      defer_exit_code: 77
+      # MECH-001 (e): techo holgado. El pase se autolimita con
+      # `annotate_time_budget` (max(1800, chars×0,025)) y sella `degraded`; este
+      # valor solo evita que el driver corte antes que el propio pase.
+      timeout: 28800
+      on_fail: warn
+      depends_on: [discover-annotate]
+    - id: memento-titles
+      type: command
+      minion: command_runner
+      fan_out_from: discover-annotate
+      fanout_stepwise: true
+      fanout_label: títulos
+      progress_file: true
+      command: .venv/bin/python scripts/memento_agentic.py --phase titles --target {{item}}
+      llm: {task: titles}
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 1800
+      on_fail: warn
+      depends_on: [memento-annotate]
+
+    - id: memento-reconcile
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ascend.py --reconcile-only
+      timeout: 1800
+      on_fail: warn
+      depends_on: [memento-titles]
+    - id: memento-backlog
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/report_memento_backlog.py
+      on_fail: warn
+      depends_on: [memento-reconcile]
+
+    # MECH-001 (g): el job cuenta steps, no cobertura. Read-only, sin GPU.
+    - id: memento-invariants
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_invariants.py --recent 2
+      timeout: 1800
+      on_fail: warn
+      depends_on: [memento-backlog]
+
+    # ── Sueño: consolida y refuerza lo recién anotado ─────────────────────
+    - id: sleep
+      type: dag
+      recipe: sleep
+      on_fail: warn
+      depends_on: [memento-backlog]

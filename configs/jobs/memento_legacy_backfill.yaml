@@ -1,0 +1,45 @@
+# Re-anotación del banco legacy (0 notas sin marcar) — job de baja prioridad,
+# PAUSABLE y REANUDABLE.
+#
+# Son las ~434 sesiones `granite` que quedaron con 0 notas sin marca `empty`
+# (las que no eran vacíos legítimos: la muestra de 30 recuperó el 93 %). No
+# corre solo: se lanza cuando el Operador quiera y se puede pausar a mitad.
+#
+# Un item = un step (`fanout_stepwise`): `job pause` deja el job entre sesiones
+# (la que está en vuelo termina) y `job resume` continúa desde el checkpoint.
+# `priority: 1` para que no compita con el nocturno; `nightly_exempt` para que
+# el sueño no lo toque.
+#
+#   red-pill job submit --recipe memento_legacy_backfill
+#   red-pill job pause  <id>     # a ratos
+#   red-pill job resume <id>
+#
+source: dag_job
+priority: 1
+title: Re-anotación legacy (0 notas sin marcar) — pausable
+mission_id: memento-legacy-backfill
+nightly_exempt: true
+control:
+  deadline_minutes: 1080
+manifest:
+  workdir: .
+  stages:
+    - id: discover
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/list_memento_zero_note.py --engine granite --unmarked
+      on_fail: stop
+    - id: annotate
+      type: command
+      minion: command_runner
+      fan_out_from: discover
+      fanout_stepwise: true
+      fanout_label: sesiones
+      command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target {{item}} --force
+      llm:
+        task: annotate
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 2400
+      on_fail: warn
+      depends_on: [discover]

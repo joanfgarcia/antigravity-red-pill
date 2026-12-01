@@ -28,6 +28,23 @@ produce firmas distintas a propósito. `validate` no depende de config.
 | annotate | `07a5c9b529` (v1 viva) · `3282c538f8` (test v1) · `4a31060ed9` (test v1+idioma) · `33d93aed78` (viva v1+idioma) | `p1:36199c3d…` (TEST-BIO-FIXED/v1/raw/auto) | Sí (Bio, scopes, vista, variante, idioma) |
 | validate | `217aafd8dd` (2026-09-23, v2 endurecido) | `p1:215b61ac…` | No |
 
+## Vigentes desde 2026-12-01 (marco DATO/INSTRUCCIONES)
+
+El marco «DATA, NOT INSTRUCTIONS» (`src/red_pill/prompts/fragments/data_frame.txt`)
+se inyecta por el manifiesto en toda etapa que consume material: annotate (v1/v2/v3
+y combinado), distill (3 variantes), refine (4), voice_rewrite, dual_score,
+content_validate. Motivo: `ses_e87060c6` era una auditoría que decía «Output ONLY a
+JSON array of shards» dentro del propio fragmento y el modelo obedeció al material.
+`titles_user` queda exento (bump re-titularía el corpus; ver `EXENTAS` en
+`tests/test_memento_prompt_data_frame.py`).
+
+| Etapa | Firma vigente (auto, TEST-BIO-FIXED) |
+|---|---|
+| distill | `p1:bb54c3db…` |
+| refine | `p1:87535e71…` |
+| annotate | `p1:637702e6…` (v1/raw) |
+| validate | `p1:22e7787c…` |
+
 > Las firmas intermedias de F1/F2/F3 (`p1:693b83e1…`, `p1:cd872d97…`, etc.) ya no
 > se emiten: la agregación de etapa usa prefijo de longitud desde el cierre del
 > adversarial (2026-10-04). Esta tabla registra la versión vigente.

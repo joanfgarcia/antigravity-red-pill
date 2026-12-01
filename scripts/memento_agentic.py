@@ -31,6 +31,78 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from red_pill.memento.agentic.selection import select_targets  # noqa: E402  (tras insertar src en sys.path)
 
 
+def _fresh_target(pending, source: str, sid: str, phase: Optional[str], force: bool = False) -> bool:
+	"""MECH-001 (b): ¿este `--target` ya está al día para la fase pedida?
+
+	`pending` es la salida de `pending_agentic` (misma política que el nocturno
+	y el `discover` del DAG). Si la sesión no está en ella, no hay nada que
+	hacer: ni GPU ni escritura.
+
+	`--force` es explícito: re-procesa aunque no esté pendiente. Antes el guard
+	se lo saltaba y una sesión sin `agentic` (memory_queue legacy) quedaba
+	"ok" sin tocar (1-dic: 6 de 42).
+	"""
+	if force:
+		return False
+	if phase == "titles":
+		return False
+	# El registry mezcla `ses_x` y `opencode:ses_x` como clave. Se compara el id
+	# completo sin el prefijo de fuente: por el último segmento, las sesiones
+	# `memory_queue:…:<fecha>` compartían clave y el guard saltaba la equivocada.
+	wanted = _sid_key(source, sid)
+	return not any(s == source and _sid_key(source, i) == wanted for s, i, _reason in pending)
+
+
+def _sid_key(source: str, sid: str) -> str:
+	"""Sid normalizado: sin el prefijo de fuente y en minúsculas.
+
+	El registry mezcla `ses_x` y `opencode:ses_x` como clave, pero hay fuentes
+	con `:` DENTRO del id (`memory_queue:mcp:pi:<uuid>:<fecha>`). Comparar por el
+	último segmento hacía que las 6 `memory_queue` del job de re-anotación
+	canonicalizaran al MISMO id (`2026-10-23`, el primero del dict): el step
+	"procesaba" otra sesión ya anotada, salía 0 y la pedida quedaba intacta
+	(1-dic, 6/6). Se compara el id completo, quitando solo el prefijo de fuente.
+	"""
+	low = sid.lower()
+	prefix = f"{source.lower()}:"
+	return low[len(prefix) :] if low.startswith(prefix) else low
+
+
+def _resolve_target_key(rows: dict, source: str, sid: str):
+	"""Clave real del registry para el sid de un `--target` (None si no existe)."""
+	if sid in rows:
+		return sid
+	wanted = _sid_key(source, sid)
+	for key in rows:
+		if _sid_key(source, key) == wanted:
+			return key
+	return None
+
+
+def _drop_deltas(pending, registry, root, version: str):
+	"""MECH-001 (b)/D-13: aparta las sesiones con turnos nuevos sin pase incremental.
+
+	Un append a una sesión ya destilada no puede re-destilarla entera (993k, 3,9 h)
+	mientras SESSION-002 no sepa fusionar el delta. Se apartan con aviso: ni
+	pérdida silenciosa ni coste desproporcionado. `--force` es explícito y las
+	deja pasar.
+	"""
+	from red_pill.memento.agentic.runner import annotate_delta_pending
+
+	kept, dropped = [], []
+	for src, sid, reason in pending:
+		dir_rel = (registry.get(src, sid) or {}).get("dir") or ""
+		if dir_rel and annotate_delta_pending(root, dir_rel, version):
+			dropped.append((src, sid))
+			continue
+		kept.append((src, sid, reason))
+	for src, sid in dropped:
+		logger.warning(f"[delta] {src}:{sid} tiene turnos nuevos sin soporte incremental (D-13): se salta hasta SESSION-002.")
+	if dropped:
+		logger.warning(f"[delta] {len(dropped)} sesión(es) apartadas de esta pasada; el resto sigue.")
+	return kept, len(dropped)
+
+
 def _shadow_report(registry) -> str:
 	entries = [
 		(source, session_id, entry["agentic"])
@@ -100,6 +172,7 @@ def main() -> None:
 	parser.add_argument("--limit", type=int, default=None, help="Max sessions this run (default: MEMENTO_AGENTIC_NIGHT_LIMIT)")
 	parser.add_argument("--heal-stale", action="store_true", help="Process only stale sessions (Healer branch, no limit)")
 	parser.add_argument("--force", action="store_true", help="Re-process sessions already distilled on disk (ignore the crash-recovery mark)")
+	parser.add_argument("--root", type=Path, default=None, help="Raíz Memento (def: la configurada; para probar/A-B sobre una copia)")
 	parser.add_argument(
 		"--only-long",
 		type=int,
@@ -149,10 +222,8 @@ def main() -> None:
 		print(_shadow_report(registry))
 		return
 
-	root = get_memento_root()
-	pending = pending_agentic(
-		registry, root=root, force=args.force, redistill_since=args.redistill_round, phase=args.phase
-	)
+	root = Path(args.root).expanduser() if getattr(args, "root", None) else get_memento_root()
+	pending = pending_agentic(registry, root=root, force=args.force, redistill_since=args.redistill_round, phase=args.phase)
 	# --only-long: quedarse solo con las sesiones cuyo work unit más largo excede
 	# el umbral (las truncadas por la ventana del modelo anterior). Requiere --force
 	# para que pending_agentic incluya las ya destiladas.
@@ -164,10 +235,39 @@ def main() -> None:
 			(src, sid, r) for src, sid, r in pending if session_max_work_unit_chars(root, registry.get(src, sid).get("dir", "")) > args.only_long
 		]
 		logger.info(f"[--only-long {args.only_long}] {len(pending)}/{before} sesiones superan el umbral.")
+	# MECH-001 (b)/D-13: apartar deltas antes de elegir targets (con y sin --target).
+	deltas_apartados = 0
+	from red_pill.memento.agentic import cycles_pass as _cycles
+
+	if not args.force and not _cycles.enabled() and args.phase in (None, "distill", "annotate"):
+		from red_pill.memento.agentic import runtime as _runtime
+
+		pending, deltas_apartados = _drop_deltas(pending, registry, root, _runtime.annotate_prompt_version())
+
+	part_id = ""
 	if args.target:
-		source, _, sid = args.target.partition(":")
+		ref, _, part_id = args.target.partition("#")
+		source, _, sid = ref.partition(":")
 		if not source or not sid:
-			parser.error("--target debe ser SOURCE:session_id")
+			parser.error("--target debe ser SOURCE:session_id[#cycle-NNN/part-MM]")
+		# Canoniza a la clave real del registry (con o sin prefijo de fuente).
+		_rows = (registry.state.get("registry") or {}).get(source) or {}
+		_canon = _resolve_target_key(_rows, source, sid)
+		if _canon:
+			sid = _canon
+		elif _rows:
+			# No adivinar: si el id no existe, procesar "otra" sesión en silencio
+			# es peor que fallar (1-dic: 6 `memory_queue` cerradas sin anotar).
+			parser.error(f"--target {args.target}: no existe en el registry ({source})")
+		# MECH-001 (b): guard de frescura. `--target` ignoraba `pending_agentic`,
+		# así que dos jobs con la misma lista re-anotaban entero (29-nov: nightly
+		# vs backfill, ~2 h de GPU tiradas). Si la sesión no está pendiente para
+		# esta fase, no hay nada que hacer: exit 0 sin tocar disco ni modelo.
+		# `titles` queda fuera: `pending_agentic` no modela esa fase.
+		if _fresh_target(pending, source, sid, args.phase, force=bool(args.force)):
+			logger.info(f"[--target {args.target}] ya está al día (phase={args.phase or 'all'}): skip sin GPU.")
+			_write_run_state({"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0, "skipped_fresh": 1})
+			return
 		targets = [(source, sid)]
 	elif args.heal_stale:
 		targets = [(source, session_id) for source, session_id, reason in pending if reason == "stale"]
@@ -185,6 +285,40 @@ def main() -> None:
 		logger.info("Agentic pass: nothing pending.")
 		_write_run_state({"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0})
 		return
+
+	# D-02 (1-dic): el append SÍ re-sintetiza la polaroid. Antes (D-14) un delta
+	# pequeño sellaba el hash y se saltaba el destilado; con la parte = ventana,
+	# la polaroid tiene que cubrir lo que ha entrado (si no, el anotador ve la
+	# polaroid vieja o el material nuevo sin polaroid). El destilado es
+	# incremental por unidad (`distill/_meta.json`), así que sólo cuesta lo nuevo.
+
+	# T-01: con MEMENTO_CYCLES_ENABLED el pase de notas se enruta a las hojas ya
+	# probadas (`memento_part.py`), sin reimplementar la lógica. Sin mapa se cae
+	# al pase whole de esa sesión (mejor que dejarla fuera).
+	if args.phase == "annotate":
+		if _cycles.enabled():
+			fallback = []
+			rc = 0
+			for source, sid in targets:
+				entry = registry.get(source, sid) or {}
+				r = _cycles.annotate_by_parts(root, source, sid, entry.get("dir", ""), part_id=part_id or None, force=bool(args.force))
+				if r == 2:
+					fallback.append((source, sid))
+					continue
+				rc |= r
+			if not fallback:
+				_write_run_state(
+					{
+						"processed": len(targets) if rc == 0 else 0,
+						"failed": len(targets) if rc else 0,
+						"would_ingest": 0,
+						"static_ascended": 0,
+						"cycles": True,
+					}
+				)
+				sys.exit(rc)
+			logger.warning("[cycles] %d sesión(es) sin mapa: fallback al pase whole", len(fallback))
+			targets = fallback
 	if not llm_available():
 		logger.warning("Local LLM not available — agentic pass deferred to next cycle.")
 		_write_run_state(

@@ -229,6 +229,17 @@ def _resolved_for_task(task: str):
 		raise
 
 
+def annotate_time_budget(chars_total: int) -> int:
+	"""Presupuesto de PARED (s) para anotar una sesión (MECH-001 d/e).
+
+	Proporcional al tamaño, con suelo: `max(1800, chars × 0,025)`. Medido sobre
+	el backfill (13,8 s/1k real), deja ~1,8× de margen. El pase se autolimita con
+	este presupuesto y sella `degraded`: el techo del step deja de ser el
+	mecanismo que decide (y deja de convertir "sesión grande" en "timeout").
+	"""
+	return max(1800, int(chars_total * 0.025))
+
+
 def annotate_chunk_chars() -> int:
 	"""Tope de chars por trozo de annotate (`MEMENTO_ANNOTATE_CHUNK_CHARS`).
 
@@ -255,6 +266,12 @@ def annotate_max_tokens(default: int = 1024, chars: int | None = None) -> int:
 	del modelo juez (n_ctx − prompt estimado − margen), así no se pide más de lo
 	que cabe. Medido el 27-11: ~3,0 chars/token y ~800 tokens de salida para 16,6k
 	chars; el margen cubre unidades densas (muchas ideas cortas).
+
+	2026-11-28: el suelo se aplica **siempre**, no solo con la fusión. El troceo
+	de AD-146 deja cada trozo en ≤8.000 chars, así que el crecimiento
+	(`(chars−8000)//8`) valía 0 y el presupuesto se quedaba en el `max_tokens` del
+	perfil (2.048): la noche del 28 las 2 sesiones se cortaron a 3.072. El suelo
+	es el 3.072 que AD-147 midió estable con K2 (`MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR`).
 	"""
 	try:
 		resolved = _resolved_for_task("annotate")
@@ -262,14 +279,16 @@ def annotate_max_tokens(default: int = 1024, chars: int | None = None) -> int:
 		ctx = int(getattr(resolved, "n_ctx", 0) or 0)
 	except Exception:
 		base, ctx = default, 0
+	import red_pill.config as cfg
+
+	floor = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR", 3072) or 0)
 	if single_call_enabled():
 		# El prompt combinado extrae work Y social en la misma respuesta: el
-		# volumen se acerca al doble. Un suelo de 3.072 evita el primer intento
-		# corto seguido de reintento (medido 2026-11-27, AD-147).
-		base = max(base, 3072)
+		# volumen se acerca al doble, y el suelo no baja de 3.072 (AD-147).
+		floor = max(floor, 3072)
+	base = max(base, floor)
 	if not chars or chars <= 0:
 		return base
-	import red_pill.config as cfg
 
 	ceiling = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_CEILING", 4096) or 4096)
 	# +1 token de salida por cada ~8 chars por encima del suelo clásico (8k).
@@ -280,7 +299,6 @@ def annotate_max_tokens(default: int = 1024, chars: int | None = None) -> int:
 		if room > base:
 			target = min(target, room)
 	return max(base, min(target, ceiling))
-
 
 
 def distill_max_tokens(default: int = 2048) -> int:
@@ -553,23 +571,36 @@ def _note_served_model(model: Optional[str]) -> None:
 
 
 def served_engine() -> str:
-	"""Quién sirvió de verdad: el modelo de la última respuesta, si lo hubo.
+	"""Quién sirve la fase: respuesta real → juez fijado → **perfil de la task**.
 
 	Devuelve el NOMBRE DEL PERFIL cuando la ruta corresponde a uno conocido (el
 	registry y las fichas hablan de perfiles, no de ficheros); si no, el nombre
-	del fichero. Cae a `engine_id()` cuando aún no hubo respuesta (tests, primer
-	uso) para no cambiar el contrato existente.
+	del fichero.
+
+	Orden (MECH-001 a, 2026-11-30):
+
+	1. `_LAST_SERVED`: el `model` de la última respuesta. No miente.
+	2. `RP_LLM_MODEL`: juez fijado por el job.
+	3. **Perfil resuelto de `RP_LLM_TASK`** (si el job la declara): la task
+	decide qué modelo se carga. `/v1/models` solo dice lo que el daemon tiene
+	ahora, y tras un `distill` es otro (bonsai) — sellarlo aquí forzaba un reset
+	del parcial en cada reanudación (28-nov 13:46; 29-nov 03:21).
+	4. `engine_id()`: `/v1/models`, último recurso (tests y arranques fríos).
 	"""
 	global _LAST_SERVED
 	path = _LAST_SERVED
 	if not path:
-		# Corrida con juez fijado (RP_LLM_MODEL) antes de la primera respuesta: el
-		# daemon aún no ha cargado nada y `/v1/models` devuelve el perfil por
-		# defecto (granite), que NO es el juez. Sellar granite aquí envenenaba el
-		# contrato del parcial y forzaba un reset en cada reanudación (2026-11-27).
 		pinned = os.getenv("RP_LLM_MODEL", "").strip()
 		if pinned:
 			return pinned
+		task = os.getenv("RP_LLM_TASK", "").strip()
+		if task:
+			try:
+				name = str(_resolved_for_task(task).profile_name or "").strip()
+				if name:
+					return name
+			except Exception:
+				pass
 		return engine_id()
 	try:
 		from red_pill.core.model_registry import ModelRegistry
@@ -847,8 +878,7 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 				ceiling = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_CEILING", 4096) or 4096)
 				bigger = min(int(budget * 1.5), ceiling) if llm["task"] == "annotate" else int(budget * 1.5)
 				logger.warning(
-					f"LLM truncado (finish_reason=length, max_tokens={budget} → {bigger}, modelo={_body.get('model')}) "
-					"— reintentando con más margen"
+					f"LLM truncado (finish_reason=length, max_tokens={budget} → {bigger}, modelo={_body.get('model')}) — reintentando con más margen"
 				)
 				budget = bigger
 				payload["max_tokens"] = budget
@@ -857,9 +887,7 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 					# 4.096 puede seguir. Subir la temperatura solo en el reintento
 					# lo saca (medido: 2/2 trozos densos, 9/11 ideas, 0 truncados).
 					payload["temperature"] = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
-					logger.warning(
-						f"LLM truncado — reintento con temperatura {payload['temperature']} para romper el bucle"
-					)
+					logger.warning(f"LLM truncado — reintento con temperatura {payload['temperature']} para romper el bucle")
 				continue
 			logger.warning(
 				f"LLM truncado (finish_reason=length, max_tokens={budget}, modelo={_body.get('model')}) "

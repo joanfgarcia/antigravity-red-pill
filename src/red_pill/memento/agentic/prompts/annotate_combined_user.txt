@@ -18,6 +18,8 @@ VOICE EXAMPLES (rewrite these patterns — MANDATORY, every "text"):
 - "${agent_name} creó un branch." → "Creé un branch."
 - "${operator_name} implementó X." → "${operator_name} me pidió X y lo implementé."
 
+${data_frame}
+
 Raw fragment:
 ${fragment}
 

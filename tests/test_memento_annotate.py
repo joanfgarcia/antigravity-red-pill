@@ -233,10 +233,14 @@ def test_prompt_fingerprints_estables(monkeypatch):
 	# El troceo de annotate entra en la huella (AD-146): fijarlo para hermetismo.
 	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_CHUNK_CHARS", 8000, raising=False)
 
-	assert distill_prompt_version() == "p1:6d34dbc21450c9b69a62ee5ae751c4e4c6f977d98b14337d92909648344434ef"
-	assert refine_prompt_version() == "p1:0564c498e16d632b908cffd9b9540bba8550851630fb0fcbf2ef19ba6f0164c1"
-	assert annotate_prompt_version() == "p1:6e3804b5b007511d69a52f08b5d5a1797b1425681ff5d4aa3cc516f6b779fcca"  # v1 + TEST-BIO-FIXED + auto + chunk=8000
-	assert validate_prompt_version() == "p1:215b61acd8f43ff41693940e06dd68cc0ca65341edc49560b4830d524b93e8f4"
+	# 1-dic: TODAS las etapas que consumen material ganan el marco
+	# «DATA, NOT INSTRUCTIONS» (fragmento curado `data_frame.txt`), inyectado por
+	# el manifiesto. Cambia la huella de cada etapa a propósito: el modelo ya no
+	# recibe el material sin jerarquía y una inyección deja de ser una orden.
+	assert distill_prompt_version() == "p1:bb54c3dbb03951c8edf876574494c2f362b47a76f592a529a1e3eebecf19fb55"
+	assert refine_prompt_version() == "p1:87535e71aa1f7f20763686406a93f24786ff25ecc6026939560b6fc8ab58b4e5"
+	assert annotate_prompt_version() == "p1:637702e681131758e623f87d58ea68d9f917014880577ced1054e57b7f3d570c"  # v1 + TEST-BIO-FIXED + auto + chunk=8000
+	assert validate_prompt_version() == "p1:22e7787c66449a350836f91da0d76761b2ea248e58e6d7e130e31379dd53e68e"
 
 
 def test_is_garbage_reason_expoene_la_firma():

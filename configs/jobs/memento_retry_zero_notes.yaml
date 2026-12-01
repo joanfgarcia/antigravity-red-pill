@@ -1,0 +1,41 @@
+# Reintento corto de las sesiones que quedaron sin notas tras la re-anotación
+# del 1-dic (1-dic, tras los fixes `ensure_map` + `--force`).
+#
+# Solo las NO marcadas: 6 `memory_queue` que el guard de frescura saltaba,
+# 1 `legacy` + 3 `pi` que morían en `memento_part` por falta de mapa, 4
+# `opencode` con respuesta truncada y los 2 fallos de la muestra legacy.
+# Las 16 `empty` explícitas de K2 quedan fuera: ya están clasificadas.
+#
+# Un item = un step (reanudable). `on_fail: warn`: un fallo no corta el resto;
+# el nodo queda degradado con `failed_units` y T-06 lo ve.
+source: dag_job
+priority: 4
+title: Reintento corto · 0 notas sin marcar
+mission_id: memento-retry-zero-notes
+nightly_exempt: true
+control:
+  deadline_minutes: 120
+manifest:
+  workdir: .
+  stages:
+    - id: discover
+      type: command
+      minion: command_runner
+      command: >-
+        .venv/bin/python scripts/list_memento_zero_note.py --engine k2 --unmarked
+        --add antigravity:ebeaebce-a47c-460f-9fa7-60224103b1a3_decrypted
+      on_fail: stop
+    - id: annotate
+      type: command
+      minion: command_runner
+      fan_out_from: discover
+      fanout_stepwise: true
+      fanout_label: sesiones
+      command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target {{item}} --force
+      llm:
+        task: annotate
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 2400
+      on_fail: warn
+      depends_on: [discover]

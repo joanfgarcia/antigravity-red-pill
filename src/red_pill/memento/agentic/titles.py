@@ -182,10 +182,21 @@ def _parse_titles(raw: str) -> Dict[int, str]:
 		title = str(row.get("title") or "").strip()
 		title = re.sub(r"\s+", " ", title)
 		# Sin truncamientos (decisión del Operador, 2026-11-27): ≤80 es la
-		# instrucción; hasta 120 se acepta tal cual; >120 es un fallo duro, no un
-		# recorte ni un descarte silencioso.
+		# instrucción; hasta 120 se acepta tal cual; >120 NO se recorta.
+		# 2026-11-28: un solo título largo abortaba el pase entero de la sesión
+		# (TitleTooLongError: 135 chars, sesión f7df55b2 con 504 notas). Se deja
+		# el índice fuera del mapa → `_call_batch` lo reintenta con el lote de
+		# faltantes; si insiste, la nota queda pendiente (no asciende) y visible
+		# en el contador, que es lo que pide la decisión: nunca recortar, nunca
+		# perder el resto por una nota.
 		if len(title) > max_title_chars():
-			raise TitleTooLongError(f"título de {len(title)} chars (máx {max_title_chars()}): {title[:160]}")
+			logger.warning(
+				"títulos: título de %d chars (máx %d) en la nota %s — se deja pendiente, no se recorta",
+				len(title),
+				max_title_chars(),
+				i,
+			)
+			continue
 		if _valid_title(title):
 			out[i] = title
 	return out
@@ -202,7 +213,9 @@ def _call_batch(transport: runtime.Transport, batch: Sequence[Dict[str, Any]]) -
 	if missing:
 		retry = [batch[i] for i in missing]
 		rows = "\n\n".join(f"[{j}] {n['text'][:600]}" for j, n in enumerate(retry))
-		prompt = prompts.render("titles_user", notes=rows)
+		# Un título >120 llega como faltante: el reintento pide explícitamente
+		# acortar (el prompt normal pide ≤80, pero el modelo a veces lo ignora).
+		prompt = prompts.render("titles_user", notes=rows) + "\n\nIMPORTANTE: cada título debe tener 80 caracteres o menos, máximo 120. Acorta los que no quepan."
 		raw = transport(prompts.system("titles_user") or "", prompt, max(512, len(retry) * 48 + 96))
 		for j, title in _parse_titles(raw).items():
 			if j < len(missing):

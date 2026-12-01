@@ -10,5 +10,7 @@ Rules:
 
 ${voice}
 
+${data_frame}
+
 Fragment (opening):
 ${content}

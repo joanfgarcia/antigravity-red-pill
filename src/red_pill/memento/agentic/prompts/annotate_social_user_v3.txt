@@ -23,6 +23,8 @@ VOICE EXAMPLES (rewrite these patterns — MANDATORY, every "text"):
 - "${operator_name} implementó X." → "${operator_name} implementó X." (${operator_name} acted: ${operator_name} stays the subject)
 - "${operator_name} me dijo que el daemon perdía VRAM." → "El daemon perdía VRAM; ${operator_name} lo detectó." (straight to the fact)
 
+${data_frame}
+
 Raw fragment:
 ${fragment}
 

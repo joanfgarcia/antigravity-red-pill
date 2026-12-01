@@ -436,7 +436,7 @@ def test_job_health_reports_stuck_and_frustrated_scoped(queue, clean_registry):
 
 	health = queue.job_health(["test_counting"], stuck_after_seconds=1800)
 
-	assert health == {"stuck": 1, "frustrated": 0}  # the cognitive lane never counts
+	assert health == {"stuck": 1, "frustrated": 0, "degraded": 0}  # the cognitive lane never counts
 
 
 def test_runner_flock_second_runner_yields(queue, clean_registry, tmp_path, monkeypatch):

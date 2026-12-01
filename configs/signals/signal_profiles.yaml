@@ -35,6 +35,16 @@ classes:
     ceiling: 7.0
     cliff_hours: null
     ack_mode: freeze
+  deuda:
+    # Deuda de memoria o de ejecución: no duele al minuto, pero envejece mal.
+    # Una unidad que el modelo no pudo anotar es una pérdida silenciosa; un job
+    # DEGRADED puede esconder trabajo a medias. Sin acantilado: se cura o se
+    # cuarentena, no caduca. (D-03, 1-dic.)
+    base: 3.0
+    slope_per_hour: 0.8
+    ceiling: 8.5
+    cliff_hours: null
+    ack_mode: freeze
   sed:
     # Hambre, sed: escala despacio y tiene un punto de no retorno. Cruzarlo es
     # SYSTEM-FAILURE (p. ej. el buffer de interacción purga a los 30 días).
@@ -91,6 +101,12 @@ signals:
     # Backlog de sesiones sin destilar: escala con el tiempo y su acantilado son
     # los 30 d del tope duro del buffer (cuando cruza, SYSTEM-FAILURE).
     class: sed
+  memento_degraded:
+    # Unidad que el modelo no pudo anotar: deuda de memoria, no ruido de cola.
+    class: deuda
+  jobs_degraded:
+    # Job DEGRADED: terminó, pero hay hojas sin ejecutar (algo que mirar).
+    class: deuda
   jobs_frustrated:
     class: necesidad
   korsakoff_amnesia:

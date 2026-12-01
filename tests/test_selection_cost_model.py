@@ -239,3 +239,23 @@ def test_p84_predict_devuelve_vacio_sin_arbol_o_sin_fase():
 	"""Sin root/dir o con fase desconocida la predicción es vacía, nunca revienta."""
 	assert predict_session_cost(None, "d", "distill") == {}
 	assert predict_session_cost(None, "", "annotate") == {}
+
+
+def test_eta_modelo_medido_2026_11_28():
+	"""P8.4 + AD-153: ETA desde chars con el modelo medido (14,1 s/1k chars).
+
+	Validación del modelo: la sesión f7df55b2 (379.309 chars, 504 notas) tardó
+	1.037 s de distill + 4.292 de annotate + 140 de títulos = 5.469 s (91,2 min).
+	El predictor da 5.348 s (89,1 min): error < 3 %.
+	"""
+	from red_pill.memento.agentic.selection import predict_session_seconds
+
+	eta = predict_session_seconds(379309, notes=504)
+	assert abs(eta["seconds"] - 5469) / 5469 < 0.05
+	assert eta["polaroids"] == 62  # ceil(379.309 / 6.157)
+	assert eta["notes"] == 504
+	# Sin notas explícitas usa la densidad medida (1,33/1k chars) ≈ 504.
+	assert abs(predict_session_seconds(379309)["notes"] - 504) <= 2
+	# Escalas: 100k chars ≈ 23 min; 0 no explota.
+	assert 1300 < predict_session_seconds(100000)["seconds"] < 1500
+	assert predict_session_seconds(0)["seconds"] == 0

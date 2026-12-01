@@ -66,6 +66,10 @@ class StepOutcome:
 	# El step terminó su recorrido pero NO hizo el trabajo: ninguna etapa ejecutada
 	# (todas degradadas por on_fail=warn). El runner lo sella como fallo, no éxito.
 	failed: bool = False
+	# Terminó y el resultado sirve, pero ALGUNA etapa degradó (on_fail=warn). El
+	# runner lo sella como DEGRADED (terminal, desbloquea hijos, se entrega y
+	# cuenta como dolor): «completado con algo que mirar» (D-01, 1-dic).
+	degraded: bool = False
 
 
 class JobDeferred(Exception):

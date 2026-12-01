@@ -38,6 +38,53 @@ _BIO_LEAK_PATTERNS = (
 	re.compile(r"\bel (?:operador|ingeniero) catal[áa]n\b", re.I),
 )
 
+# MECH-001 (f), 2026-11-30: los patrones solos daban falsos positivos con prosa
+# legítima («Joan, el operador catalán, me explicó…»; «como narradora del Búnker,
+# compartí…»). Una FUGA es una copia del bloque de identidad del prompt, así que
+# se exige una de dos señales fuertes:
+#   1. la nota ABRE con el patrón (copia literal), o
+#   2. comparte un n-grama largo con la bio vigente (copia troceada).
+_BIO_NGRAM = 10
+_BIO_OPEN_CHARS = 160
+_BIO_NGRAMS_CACHE: Dict[str, set] = {}
+
+
+def _words(text: str) -> List[str]:
+	return re.findall(r"[0-9a-záéíóúüñ]+", text.lower())
+
+
+def _bio_ngrams(bio: str) -> set:
+	key = hashlib.sha256(bio.encode("utf-8")).hexdigest()
+	if key not in _BIO_NGRAMS_CACHE:
+		ws = _words(bio)
+		_BIO_NGRAMS_CACHE[key] = {tuple(ws[i : i + _BIO_NGRAM]) for i in range(max(0, len(ws) - _BIO_NGRAM + 1))}
+	return _BIO_NGRAMS_CACHE[key]
+
+
+_SELF_INTRO = re.compile(r"^\s*(?:soy|yo soy|me llamo)\s+aleth\b", re.I)
+
+
+def is_bio_leak(text: str, bio: str = "") -> bool:
+	"""¿La nota copia el bloque de identidad? (no: mencionar el rol es legítimo).
+
+	Señales fuertes, no palabras sueltas: la nota se presenta («Soy Aleth…»),
+	**empieza** con un patrón de la bio, o comparte un n-grama de 10 palabras con
+	ella. «Joan, el operador catalán, me explicó…» no es ninguna de las tres.
+	"""
+	body = text.strip()
+	if not body:
+		return False
+	if _SELF_INTRO.match(body):
+		return True
+	head = body.lstrip(" \n\t*•-")
+	if any(p.match(head) for p in _BIO_LEAK_PATTERNS):
+		return True
+	if not bio:
+		return False
+	ws = _words(body)
+	grams = _bio_ngrams(bio)
+	return any(tuple(ws[i : i + _BIO_NGRAM]) in grams for i in range(max(0, len(ws) - _BIO_NGRAM + 1)))
+
 
 def looks_english(text: str) -> bool:
 	"""¿La nota está en inglés? Recuento de palabras vacías EN vs ES (determinista)."""
@@ -130,6 +177,16 @@ def _rank(a: Dict[str, Any]) -> Tuple[int, float, int]:
 	return (voice_ok, sig, len(str(a.get("text") or "")))
 
 
+def _current_bio() -> str:
+	"""Bio de identidad vigente (config). Vacía → solo cuenta el arranque."""
+	try:
+		from . import prompts
+
+		return str(prompts.IDENTITY_BIO or "")
+	except Exception:
+		return ""
+
+
 def compute_note_metrics(annotations: List[Dict[str, Any]], *, dedup_threshold: float) -> Dict[str, Any]:
 	"""Métricas de calidad de una sesión anotada (deterministas, sin IO).
 
@@ -153,7 +210,7 @@ def compute_note_metrics(annotations: List[Dict[str, Any]], *, dedup_threshold: 
 		"dedup_collapsible": collapsible_notes([{"text": t} for t in texts], dedup_threshold),
 		"dedup_threshold": float(dedup_threshold),
 		"min_margin": round(min(margins), 3) if margins else None,
-		"bio_leaks": sum(1 for t in texts if any(p.search(t) for p in _BIO_LEAK_PATTERNS)),
+		"bio_leaks": sum(1 for t in texts if is_bio_leak(t, _current_bio())),
 	}
 
 

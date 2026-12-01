@@ -1817,6 +1817,8 @@ class MemoryManager:
 		restore_first_seen_at: Optional[str] = None,
 		restore_acked_at: Optional[str] = None,
 		restore_acked_intensity: Optional[float] = None,
+		meta: Optional[Dict[str, Any]] = None,
+		reset_age_on_new_diagnosis: bool = False,
 	) -> None:
 		"""
 		Injects a biological/somatic signal into the immune dashboard.
@@ -1825,6 +1827,10 @@ class MemoryManager:
 		`diagnosis` es la huella ESTABLE del problema (p. ej. los ids de los jobs que
 		sostienen el dolor, AD-108): si cambia, se re-arma el acuse. El `message`
 		no sirve para eso — lleva edades y rutas que cambian solas.
+
+		`reset_age_on_new_diagnosis`: si la huella cambia, el reloj vuelve a cero
+		(el fallo es NUEVO, no hereda la gravedad del anterior). `meta`: campos
+		extra del payload (unidad, `error_fp`, `nights`…), sin pisar los canónicos.
 		"""
 		try:
 			from red_pill.core.inbox import MinionInbox
@@ -1862,17 +1868,29 @@ class MemoryManager:
 				previous = {}
 
 			now = datetime.now(timezone.utc)
+			diagnosis_hash = hashlib.sha256(diagnosis.encode("utf-8")).hexdigest() if diagnosis else None
+			# Un diagnóstico NUEVO no hereda la edad del anterior: si el error
+			# cambió, el reloj vuelve a cero (D-03, 1-dic).
+			fp_changed = bool(
+				reset_age_on_new_diagnosis
+				and diagnosis_hash
+				and previous.get("diagnosis_hash")
+				and diagnosis_hash != previous.get("diagnosis_hash")
+			)
 			# `restore_*`: una señal que vuelve dentro de la ventana de gracia
 			# (RFC-OBS-005 §4.4) recupera su edad y su acuse; sin esto, evaporar y
 			# reinyectar la reinicia el reloj y borra lo que el Operador ya vio.
-			first_seen_iso = previous.get("first_seen_at") or previous.get("created_at") or restore_first_seen_at or now.isoformat()
+			first_seen_iso = (
+				now.isoformat()
+				if fp_changed
+				else previous.get("first_seen_at") or previous.get("created_at") or restore_first_seen_at or now.isoformat()
+			)
 			try:
 				first_seen_ts = datetime.fromisoformat(str(first_seen_iso).replace("Z", "+00:00")).timestamp()
 			except ValueError:
 				first_seen_ts = now.timestamp()
 			age_hours = max(0.0, (now.timestamp() - first_seen_ts) / 3600.0)
 
-			diagnosis_hash = hashlib.sha256(diagnosis.encode("utf-8")).hexdigest() if diagnosis else None
 			acked_at = previous.get("acked_at") or restore_acked_at
 			# Diagnóstico nuevo ⇒ se re-arma el acuse: lo reconocido era el ruido anterior.
 			if acked_at and diagnosis_hash and previous.get("diagnosis_hash") and diagnosis_hash != previous.get("diagnosis_hash"):
@@ -1922,6 +1940,11 @@ class MemoryManager:
 				"age_hours": round(age_hours, 2),
 				"originator": originator or "Legacy (Pre-Audit)",
 			}
+			if meta:
+				# Campos declarativos del emisor (unidad, error_fp, nights…). Los
+				# canónicos del payload no se pisan: `intensity`/`stage` mandan.
+				for _k, _v in meta.items():
+					payload.setdefault(_k, _v)
 			if signal_class:
 				payload["signal_class"] = signal_class
 			if diagnosis_hash:
