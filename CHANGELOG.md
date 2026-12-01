@@ -366,6 +366,11 @@ de 685k, el nocturno del 1-dic y una sesión con delta de 3k.
   un 27B con 3,2 GB libres.
 - **[FIX] `local_llm_offline` se evapora cuando la unit vuelve**, no sólo cuando el
   sueño corre.
+- **[FIX] El dolor `local_llm_offline` dice por qué y no se borra solo.** El
+  finalizador lo evaporaba al cerrar el ciclo —incluido el ciclo que acababa de
+  levantarlo—, así que los hubs diferidos por falta de LLM quedaban invisibles
+  para el Operador. Ahora viaja con motivo y diagnóstico (UDS, estado de
+  `redpill-llm`) y solo se entierra si el ciclo **no** fue quien lo produjo.
 - **[FIX] El auditor firma el veredicto de un paso en la ronda**, no repo a repo.
 
 - **[NEW] Estado `DEGRADED`: completado con algo que mirar.** Un job cuyas hojas
@@ -513,6 +518,13 @@ petición (contexto de sistema, no persistido) y el turno se sella al responder.
 
 ### ✅ Puerta previa al merge
 
+- **[FIX] El gate de versión acepta `[Unreleased]` como cabecera.** `next`
+  acumula el trabajo bajo esa sección y el número y la fecha se fijan en el
+  merge `next → main`; el test exige ahora que la primera versión **publicada**
+  coincida con `pyproject`, no que lo haga la primera cabecera.
+- **[FIX] El Sound of Silence vuelve a verde.** 50 líneas de docstrings en
+  `scripts/` y `agentic/titles.py` usaban sangría de espacios; pasan a tabs sin
+  tocar el contenido.
 - **[NEW] `scripts/premerge_gate.py`**: estilo → suite → capacidades (dentro del
 	sandbox) → **hook vivo** → presupuesto, con veredicto único. Una puerta saltada
 	deja el merge **no certificado**, y se dice.

@@ -33,12 +33,20 @@ def test_version_consistency():
 
 
 def test_changelog_is_latest():
-	"""Ensures the version in pyproject is the most recent entry in CHANGELOG.md."""
+	"""The latest *released* entry matches pyproject; `[Unreleased]` may lead.
+
+	`next` accumula el trabajo bajo `## [Unreleased]` y el número/fecha se fijan
+	en el merge `next → main` (lo dice la cabecera del propio CHANGELOG). El gate
+	debe aceptar esa sección sin dejar que una versión *publicada* se adelante a
+	`pyproject.toml`.
+	"""
 	version = get_version_from_pyproject()
 	changelog = (ROOT_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
-	match = re.search("## \\[([^\\]]+)\\]", changelog)
-	assert match is not None, "No version entries found in CHANGELOG.md"
-	assert match.group(1) == version, f"CHANGELOG.md latest version ({match.group(1)}) does not match pyproject.toml ({version})"
+	headings = re.findall("## \\[([^\\]]+)\\]", changelog)
+	assert headings, "No version entries found in CHANGELOG.md"
+	released = [h for h in headings if h.lower() != "unreleased"]
+	assert released, "No released version entries found in CHANGELOG.md"
+	assert released[0] == version, f"CHANGELOG.md latest release ({released[0]}) does not match pyproject.toml ({version})"
 
 
 def test_python_runtime_sync():
