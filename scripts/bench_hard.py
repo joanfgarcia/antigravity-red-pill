@@ -6,30 +6,30 @@ Esto mide el techo, no el suelo. El diseño no copia ningún benchmark; toma
 prestadas sus **decisiones de medición**:
 
 - **BFCL v3** → se gradúa el *estado final* del fixture, no la prosa; los pasos
-  de más no fallan (se miden como coste); perturbaciones `miss_func`/`miss_param`.
+	de más no fallan (se miden como coste); perturbaciones `miss_func`/`miss_param`.
 - **τ-bench** → `pass^k` (los k intentos pasan) y un **brazo nulo** que no hace
-  nada: si puntúa, la tarea está mal diseñada.
+	nada: si puntúa, la tarea está mal diseñada.
 - **IFEval / M-IFEval** → nivel prompt vs nivel instrucción, y estricto vs laxo
-  (sin vallas de markdown, sin primera/última línea).
+	(sin vallas de markdown, sin primera/última línea).
 - **RULER** → longitud útil con seguimiento de variables y agregación, no needle.
 - **LongMemEval** → taxonomía de memoria: multi-sesión, actualización, abstención.
 
 Cinco familias, 12 tareas, todo verificable por código:
 
-    cadena         a1 base · a2 miss_func · a3 miss_param
-    restricciones  b1 prosa acotada · b2 JSON estricto · b3 negación
-    memoria        c1 multi-sesión · c2 actualización · c3 abstención
-    ventana        d1 seguimiento de variables · d2 agregación
-    recuperacion   e1 comando que falla: diagnosticar y reparar
+		cadena         a1 base · a2 miss_func · a3 miss_param
+		restricciones  b1 prosa acotada · b2 JSON estricto · b3 negación
+		memoria        c1 multi-sesión · c2 actualización · c3 abstención
+		ventana        d1 seguimiento de variables · d2 agregación
+		recuperacion   e1 comando que falla: diagnosticar y reparar
 
 Regla del brazo nulo: una respuesta vacía y un estado intacto tienen que sacar
 **0** en nivel prompt. Si no, la tarea se marca inválida.
 
 Uso:
-    python scripts/bench_hard.py --list
-    python scripts/bench_hard.py --dry-run                # valida tareas y nulo, sin caja
-    python scripts/bench_hard.py --model bonsai25 --arms dokime,null --trials 1
-    python scripts/bench_hard.py --merge f1.jsonl,f2.jsonl
+		python scripts/bench_hard.py --list
+		python scripts/bench_hard.py --dry-run                # valida tareas y nulo, sin caja
+		python scripts/bench_hard.py --model bonsai25 --arms dokime,null --trials 1
+		python scripts/bench_hard.py --merge f1.jsonl,f2.jsonl
 """
 
 from __future__ import annotations

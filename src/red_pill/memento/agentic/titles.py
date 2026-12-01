@@ -7,11 +7,11 @@ medido el 2026-11-27 (31-34 notas de la sesión f839399b).
 
 Reanudable e idempotente:
 - `annotate/_titles.json` guarda los títulos ya generados por batch, con el
-  `text_hash` de la nota. Si el proceso muere, no se vuelve a llamar al modelo.
+	`text_hash` de la nota. Si el proceso muere, no se vuelve a llamar al modelo.
 - El frontmatter de la nota lleva `title_version` (prompt+modelo+batch). Una
-  nota titulada con otra versión, o cuyo texto cambió, se re-titula.
+	nota titulada con otra versión, o cuyo texto cambió, se re-titula.
 - Los renombrados se aplican en bloque al final; una nota sin título no se
-  asciende (la regla vive en `ascension.py`).
+	asciende (la regla vive en `ascension.py`).
 """
 
 from __future__ import annotations

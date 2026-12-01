@@ -6,12 +6,12 @@ real:
 
 1. copia la sesión a un `--work-root` (misma ruta relativa);
 2. opcionalmente fija la regla del mapa (`--soft`); por defecto usa la del mapa:
-   las partes viejas conservan su id y su `_parts/`, así que no se re-anotan;
+		las partes viejas conservan su id y su `_parts/`, así que no se re-anotan;
 3. añade turnos sintéticos al render (`index.md` + su split);
 4. `refresh_map` = el mismo camino que el nocturno: reparte el delta;
 5. destila (incremental por unidad) y anota **solo** las partes pendientes;
 6. compara: notas viejas y polaroids viejas intactas, notas nuevas sólo del
-   delta, y el coste (segundos por fase).
+		delta, y el coste (segundos por fase).
 
 Uso:
 	uv run python scripts/memento_delta_probe.py --session opencode:ses_x

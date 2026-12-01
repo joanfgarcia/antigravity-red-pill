@@ -12,9 +12,9 @@ original quedaba dentro del cuerpo y `session_id`, `scope`, `work_score` y
 Qué hace (una pasada, idempotente):
 - Detecta `cuerpo.lstrip().startswith("---")` tras el primer bloque.
 - Parsea el bloque interior con `titles._split_frontmatter` (fallback incluido:
-  título crudo a mano + parseo del resto).
+	título crudo a mano + parseo del resto).
 - Fusiona: interior + `title`/`title_version`/`title_engine` del exterior (el
-  título SELLADO manda; el interior es el provisional, ya inválido).
+	título SELLADO manda; el interior es el provisional, ya inválido).
 - Reescribe con `yaml.safe_dump`, MISMO nombre de fichero y MISMO cuerpo.
 - No toca ninguna otra nota. Segunda pasada: 0 reescritas.
 

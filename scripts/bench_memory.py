@@ -4,24 +4,24 @@
 Diseño
 ------
 Cada trial siembra códigos ÚNICOS en dos superficies:
-  - Bünker (`work_memories` de Qdrant), que Dokimé recibe por el RAG por turno.
-  - Memoria de workspace (`<cwd>/.red-pill/memory/`), que cualquier brazo con
-    `bash` puede leer si se le ocurre mirar.
+	- Bünker (`work_memories` de Qdrant), que Dokimé recibe por el RAG por turno.
+	- Memoria de workspace (`<cwd>/.red-pill/memory/`), que cualquier brazo con
+		`bash` puede leer si se le ocurre mirar.
 Así el test no es "solo Dokimé puede saberlo": todos pueden, pero Dokimé lo
 recibe sin buscar. Se mide acierto, tiempo, tool calls y timeouts.
 
 Brazos
 ------
-  minion      bucle del minion, solo `run_bash` (sin capa red-pill)
-  pi-bare     pi sin extensiones / MCP / skills / context files
-  dokime      pi con extensiones red-pill (RAG por turno, umbral por defecto)
-  dokime55    ídem con RED_PILL_SCORE_THRESHOLD=0.55 (explícito)
-  dokime70    ídem con RED_PILL_SCORE_THRESHOLD=0.7 (comparar el umbral)
+	minion      bucle del minion, solo `run_bash` (sin capa red-pill)
+	pi-bare     pi sin extensiones / MCP / skills / context files
+	dokime      pi con extensiones red-pill (RAG por turno, umbral por defecto)
+	dokime55    ídem con RED_PILL_SCORE_THRESHOLD=0.55 (explícito)
+	dokime70    ídem con RED_PILL_SCORE_THRESHOLD=0.7 (comparar el umbral)
 
 Uso
 ---
-  python scripts/bench_memory.py --only m1,m2 --trials 1
-  python scripts/bench_memory.py --arms minion,pi-bare,dokime --trials 3
+	python scripts/bench_memory.py --only m1,m2 --trials 1
+	python scripts/bench_memory.py --arms minion,pi-bare,dokime --trials 3
 """
 
 from __future__ import annotations
@@ -205,20 +205,20 @@ from qdrant_client.http import models as qm
 data = json.load(sys.stdin)
 mm = MemoryManager()
 mm.client.delete(
-    collection_name="work_memories",
-    points_selector=qm.FilterSelector(
-        filter=qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=data["source"]))])
-    ),
+		collection_name="work_memories",
+		points_selector=qm.FilterSelector(
+				filter=qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchValue(value=data["source"]))])
+		),
 )
 ids = []
 for item in data["memories"]:
-    pid = mm.add_memory(
-        "work_memories",
-        item["text"],
-        importance=float(item.get("importance", 3.0)),
-        metadata={"source": data["source"], "bench_trial": data["trial"]},
-    )
-    ids.append(pid)
+		pid = mm.add_memory(
+				"work_memories",
+				item["text"],
+				importance=float(item.get("importance", 3.0)),
+				metadata={"source": data["source"], "bench_trial": data["trial"]},
+		)
+		ids.append(pid)
 print(json.dumps({"ids": ids}))
 """
 

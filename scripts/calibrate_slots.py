@@ -8,20 +8,20 @@ o de contexto**; el resultado se aplica al perfil (`hardware_affinity.num_parall
 y a la concurrencia de la tarea (`MEMENTO_TITLES_CONCURRENCY` en títulos).
 
 Qué mide:
-  levanta el servidor del perfil con `-np 1,2,4,6,8` (los que quepan) y lanza
-  N batches sintéticos de títulos EN CONCURRENTE; mide tiempo total, tokens/s y
-  VRAM. Compara con `-np 1` (mismo número de peticiones en vuelo) y elige el
-  primer slot donde la ganancia marginal cae por debajo del umbral.
+	levanta el servidor del perfil con `-np 1,2,4,6,8` (los que quepan) y lanza
+	N batches sintéticos de títulos EN CONCURRENTE; mide tiempo total, tokens/s y
+	VRAM. Compara con `-np 1` (mismo número de peticiones en vuelo) y elige el
+	primer slot donde la ganancia marginal cae por debajo del umbral.
 
 Requisitos:
-  - GPU libre: descarga el modelo del daemon (`unload_daemon`) y, si el desk
-    (Dokimé) está usando VRAM, pausarlo antes (`red_pill.core.gpu_desk.pause`).
-  - Sin datos privados: usa notas sintéticas.
+	- GPU libre: descarga el modelo del daemon (`unload_daemon`) y, si el desk
+		(Dokimé) está usando VRAM, pausarlo antes (`red_pill.core.gpu_desk.pause`).
+	- Sin datos privados: usa notas sintéticas.
 
 Uso:
-  PYTHONPATH=src .venv/bin/python scripts/calibrate_slots.py --profile bonsai_2_9b --ctx 32768
-  PYTHONPATH=src .venv/bin/python scripts/calibrate_slots.py --dry-run
-  ... --apply     # escribe num_parallel en el perfil (con backup)
+	PYTHONPATH=src .venv/bin/python scripts/calibrate_slots.py --profile bonsai_2_9b --ctx 32768
+	PYTHONPATH=src .venv/bin/python scripts/calibrate_slots.py --dry-run
+	... --apply     # escribe num_parallel en el perfil (con backup)
 
 Salida: tabla por stdout + JSON en --json-out (default /tmp/calibrate_slots.json).
 """
