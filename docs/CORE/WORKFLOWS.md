@@ -223,20 +223,21 @@ Run **before every `git push`** — no exceptions. CI only runs on Pull Requests
 the only gate `next` gets.
 
 ```
-[ ] 1. CHANGELOG.md updated for this version
-[ ] 2. ruff check src/ tests/     → All checks passed
-[ ] 3. pytest tests/ -q --tb=short → No unexpected failures
-[ ] 4. Coverage gate met          → value in pyproject.toml
-[ ] 5. git commit with correct type prefix
-[ ] 6. git push
+[ ] 1. CHANGELOG.md updated under `[Unreleased]` (versión y fecha se fijan al publicar)
+[ ] 2. ruff check src/ scripts/ tests/ → All checks passed
+[ ] 3. mypy src/red_pill/               → Success
+[ ] 4. pytest tests/ -q --tb=short      → No unexpected failures
+[ ] 5. Coverage gate met                → value in pyproject.toml
+[ ] 6. git commit with correct type prefix
+[ ] 7. git push
 ```
 
 ### Quick command
 
 ```bash
-uv run ruff check src/ tests/ && \
-uv run pytest tests/ -q --tb=no --cov=src/red_pill \
-  --ignore=tests/test_sound_of_silence.py
+uv run ruff check src/ scripts/ tests/ && \
+uv run mypy src/red_pill/ && \
+uv run pytest tests/ -q --tb=no --cov=src/red_pill
 ```
 
 **CHANGELOG first.** If you push without updating the CHANGELOG, the next agent working on
