@@ -44,8 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from red_pill.core.llm_endpoint import llm_chat_url  # noqa: E402
 from red_pill.inference.runtime_server import RuntimeServer  # noqa: E402
+from red_pill.memento.agentic.prompts import render as prender  # noqa: E402
 from red_pill.memento.agentic.prompts import render as render_prompt  # noqa: E402
-from red_pill.memento.agentic.prompts import render as prender, system as psystem  # noqa: E402
+from red_pill.memento.agentic.prompts import system as psystem
 from red_pill.memento.agentic.prompts import system as system_prompt  # noqa: E402
 
 MIN_SLOT_CTX = 4096
@@ -134,7 +135,7 @@ def _write_num_parallel(profile: str, slots: int) -> Path:
 	backup = p.with_suffix(f".yaml.bak-calibration-{datetime.now():%Y%m%d-%H%M%S}")
 	backup.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
 	lines = p.read_text(encoding="utf-8").splitlines()
-	start = next((i for i, l in enumerate(lines) if l.startswith(f"  {profile}:")), None)
+	start = next((i for i, ln in enumerate(lines) if ln.startswith(f"  {profile}:")), None)
 	if start is None:
 		raise SystemExit(f"perfil {profile} no encontrado en {p}")
 	end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("  ") and not lines[i].startswith("   ")), len(lines))

@@ -12,8 +12,8 @@ BRAZOS
 	--profile-a   contexto vigente (p. ej. k2_horizon_7b, n_ctx 10.240)
 	--profile-b   contexto candidato (p. ej. k2_horizon_7b_ctx16, n_ctx 16.384)
 	--chunk-chars N  añade un tercer brazo `C`: las mismas unidades troceadas en
-	                 partes de tamaño SIMILAR (ceil(chars/N) trozos), con el perfil
-	                 A. Sirve para medir la alternativa de trocear annotate.
+	partes de tamaño SIMILAR (ceil(chars/N) trozos), con el perfil A. Sirve para
+	medir la alternativa de trocear annotate.
 
 UNIDADES
 	--unit PATH (repetible) o --auto-quantiles para elegir del árbol real las
@@ -39,9 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
-import re
 import statistics
 import sys
 import time
@@ -49,9 +47,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
-from red_pill.memento.agentic.fragments import balanced_chunks
-
 from red_pill.memento import get_memento_root
+from red_pill.memento.agentic.fragments import balanced_chunks
 
 DEFAULT_MEMENTO = ""  # se resuelve con get_memento_root() (core/paths.py)
 EDGE = "http://127.0.0.1:8760"
@@ -214,7 +211,6 @@ def main() -> int:
 	from red_pill.memento.agentic import annotation_quality as aq
 	from red_pill.memento.agentic import prompts, runtime
 
-	profiles = [args.profile_a] + ([args.profile_b] if args.profile_b else [])
 	jsonl = (out / "ab_calls.jsonl").open("w", encoding="utf-8")
 	records: List[Dict[str, Any]] = []
 
@@ -284,7 +280,7 @@ def _write_report(path: Path, units, records: List[Dict[str, Any]], args) -> Non
 		"# annotate — A/B de contexto",
 		"",
 		f"- reps: {args.reps} · unidades: {', '.join(n for n, _ in units)}",
-		f"- brazos: " + " · ".join(f"{a}={next(r['profile'] for r in records if r['arm']==a)}" for a in arms),
+		"- brazos: " + " · ".join(f"{a}={next(r['profile'] for r in records if r['arm']==a)}" for a in arms),
 		"",
 		"`notas/unidad` suma los dos prompts y todos los trozos de una repetición (la mediana es sobre reps).",
 		"",
