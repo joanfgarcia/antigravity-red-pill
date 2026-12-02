@@ -183,10 +183,43 @@ class SentinelAuditor:
 			self.logger.warning(f"Failed to update auditor cache: {e}")
 
 	def _record_step(self, repo_path: str, step: str, verdict: str) -> None:
-		"""Anota el veredicto de un paso en un repo para la ronda en curso."""
+		"""Anota el veredicto de un paso en un repo para la ronda en curso.
+
+		2-dic-2026: además se **persiste** como último veredicto del par
+		(repo, paso). Sin eso, un repo cuyo código no cambió se salta (auditoría
+		diferencial) y su «paso limpio» no existía para el cierre de ronda:
+		`close_round` no podía enterrar nada porque «sin medida no hay borrado»,
+		y una señal ya curada vivía para siempre (medido: `ruff` desde el 24-nov y
+		`mypy` desde el 27, con los dos repos en verde hoy).
+		"""
 		self._round_verdicts.setdefault(step, {})[repo_path] = verdict
 		if repo_path not in self._round_repos:
 			self._round_repos.append(repo_path)
+		self._save_last_verdict(repo_path, step, verdict)
+
+	# Clave reservada en el cache: los repos reales son rutas absolutas, así que
+	# no colisiona con el mapa {repo: {paso: fingerprint}}.
+	_VERDICTS_KEY = "__last_verdicts__"
+
+	def _load_last_verdicts(self) -> Dict[str, Dict[str, str]]:
+		entry = self._load_cache().get(self._VERDICTS_KEY)
+		return entry if isinstance(entry, dict) else {}
+
+	def _save_last_verdict(self, repo_path: str, step: str, verdict: str) -> None:
+		if verdict not in ("pass", "fail", "error"):
+			return  # `skipped` no es un veredicto nuevo: conserva el anterior
+		cache = self._load_cache()
+		por_repo = cache.get(self._VERDICTS_KEY)
+		if not isinstance(por_repo, dict):
+			por_repo = {}
+		por_repo.setdefault(repo_path, {})[step] = verdict
+		cache[self._VERDICTS_KEY] = por_repo
+		try:
+			tmp = self.cache_file.with_suffix(".tmp")
+			tmp.write_text(json.dumps(cache, indent=4), encoding="utf-8")
+			os.replace(tmp, self.cache_file)
+		except Exception as e:
+			self.logger.warning(f"Failed to persist auditor verdict: {e}")
 
 	def _maybe_close_round(self, repo_path: str) -> None:
 		"""Cierra la ronda al auditar el último repo declarado (o cada repo suelto)."""
@@ -196,18 +229,40 @@ class SentinelAuditor:
 	def close_round(self, repos: Optional[List[str]] = None) -> None:
 		"""Entierra cada señal de paso solo si el paso pasó en TODOS los repos.
 
-		`repos` es el alcance de la ronda (los que debían auditarse). Un repo sin
-		veredicto —saltado, caído o inexistente— bloquea la evaporación: sin
-		medida no hay borrado (RFC-OBS-005 §4.5).
+		`repos` es el alcance de la ronda (los que debían auditarse). Un repo
+		auditado en esta ronda aporta su veredicto de hoy; uno **saltado** (código
+		sin cambios, auditoría diferencial) aporta su **último** veredicto: el
+		fingerprint dice que su código es el mismo, así que aquel resultado sigue
+		valiendo. Sigue sin haber borrado sin medida: si el paso no se midió en
+		ningún repo de la ronda, o el último veredicto conocido de alguno no es
+		`pass`, la señal se queda (RFC-OBS-005 §4.5).
+
+		2-dic-2026: sin el último veredicto, un repo que no cambia nunca bloqueaba
+		para siempre el entierro de las señales del otro (medido: `ruff` desde el
+		24-nov y `mypy` desde el 27, con los dos repos en verde).
 		"""
 		scope = list(repos) if repos is not None else list(self._round_repos)
 		verdicts_by_step = self._round_verdicts
 		if not verdicts_by_step and not self._round_repos:
 			return  # nada medido en esta ronda: no se toca ninguna señal
 		if verdicts_by_step and scope:
+			ultimo = self._load_last_verdicts()
+
+			def _veredicto(step: str, repo: str) -> Optional[str]:
+				medido = verdicts_by_step.get(step, {}).get(repo)
+				if medido in ("pass", "fail", "error"):
+					return medido
+				# Saltado en esta ronda: vale su último veredicto real (el
+				# fingerprint dice que el código es el mismo).
+				return (ultimo.get(repo) or {}).get(step)
+
 			for step, signal_name in REPO_STEP_SIGNAL_NAMES.items():
-				verdicts = verdicts_by_step.get(step, {})
-				if all(verdicts.get(repo) == "pass" for repo in scope):
+				medidos = verdicts_by_step.get(step, {})
+				if not medidos:
+					continue  # este paso no se ha medido en la ronda: sin evidencia nueva
+				if not any(v == "pass" for v in medidos.values()):
+					continue  # nada limpio medido hoy: no hay nada que enterrar
+				if all(_veredicto(step, repo) == "pass" for repo in scope):
 					self.memory_mgr.evaporate_signals(signal_name)
 
 		# La suite no corre en el latido horario: el dolor de tests de una etapa

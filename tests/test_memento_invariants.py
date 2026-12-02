@@ -48,7 +48,34 @@ def test_huecos_pequenos_no_avisan(tmp_path):
 	(base / "annotate" / "002-n.md").write_text("---\nsource_lines: memento/index.md#l52-100\n---\n\nn\n", encoding="utf-8")
 	(base / "annotate" / "_meta.json").write_text(json.dumps({"notas": 2}), encoding="utf-8")
 	rep = audit_session(tmp_path, "opencode:s1", dir_rel)
-	assert 97.0 <= rep.coverage < 100
+	# 2-dic: el cociente cuenta material; esos huecos de 2 líneas son
+	# separadores, así que la cobertura es 100 % (antes bajaba al 98 %).
+	assert rep.coverage == 100.0
+	assert rep.gaps == []
+	assert judge([rep])[0] == "ok"
+
+
+def test_tramo_corto_no_hunde_la_cobertura(tmp_path):
+	"""2-dic: un tramo de 9 líneas daba 55 % y el nocturno salía DEGRADED por él.
+
+	Era el WARN de `06c9bdff` (índice cifrado) y el de `pi:…2026-10-23` (94,2 %).
+	El tramo ya se descartaba como hueco corto; ahora tampoco cuenta como
+	material. Un hueco de verdad (≥ 10 líneas) sigue bajando el número.
+	"""
+	dir_rel = "2026-05/antigravity/s1"
+	base = tmp_path / dir_rel
+	(base / "memento").mkdir(parents=True)
+	(base / "annotate").mkdir()
+	frontmatter = [f"campo{i}: x" for i in range(10)]  # 12 líneas con los dos ---
+	cuerpo = [f"linea {i}" for i in range(13, 33)]  # 20 líneas anotables
+	(base / "memento" / "index.md").write_text("\n".join(["---", *frontmatter, "---", *cuerpo]) + "\n", encoding="utf-8")
+	# Nota que cubre 13-23; la cola 24-32 (9 líneas) queda fuera: tramo corto.
+	(base / "annotate" / "001-n.md").write_text("---\nsource_lines: memento/index.md#l13-23\n---\n\nn\n", encoding="utf-8")
+	(base / "annotate" / "_meta.json").write_text(json.dumps({"notas": 1}), encoding="utf-8")
+
+	rep = audit_session(tmp_path, "antigravity:s1", dir_rel)
+
+	assert rep.coverage == 100.0
 	assert rep.gaps == []
 	assert judge([rep])[0] == "ok"
 

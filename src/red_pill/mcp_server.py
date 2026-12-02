@@ -1173,6 +1173,9 @@ async def handle_set_inbound(arguments: Dict[str, Any]):
 	return [types.TextContent(type="text", text=f"[INBOUND] {continuity[:8]}/{originator} → {state}")]
 
 
+# Tope de señales que enseña el lector oficial; por encima, se avisa del recorte.
+_MAX_VISIBLE_SIGNALS = 20
+
 @registry.register_action(
 	parent="metabolism_health_api",
 	action="fetch_signal_memories",
@@ -1185,12 +1188,19 @@ async def handle_fetch_signal_memories(arguments: Dict[str, Any]):
 
 		mgr = MemoryManager()
 		mgr.storage.ensure_collection("signal_memories")
-		points, _ = mgr.client.scroll(collection_name="signal_memories", limit=10, with_payload=True)
+		points, _ = mgr.client.scroll(collection_name="signal_memories", limit=200, with_payload=True)
 		if not points:
 			return [types.TextContent(type="text", text="[SYSTEM_SIGNAL] No signals detected. System optimal.")]
 
+		# 2-dic-2026: el lector pedía 10 puntos SIN orden, así que podía esconder un
+		# WARNING activo (se comió el `jobs_degraded` recién inyectado). Ahora manda
+		# la intensidad y, si se recorta, se dice: una lista corta no puede fingir
+		# que el tablón está vacío.
+		points = sorted(points, key=lambda _p: float((_p.payload or {}).get("intensity") or 0.0), reverse=True)
+		mostradas = points[:_MAX_VISIBLE_SIGNALS]
+
 		out = []
-		for p in points:
+		for p in mostradas:
 			if p.payload:
 				content = p.payload.get("content", "Unknown Signal")
 				intensity = p.payload.get("intensity", 1.0)
@@ -1199,6 +1209,8 @@ async def handle_fetch_signal_memories(arguments: Dict[str, Any]):
 				originator = p.payload.get("originator", "Legacy (Pre-Audit)")
 				out.append(f"- [{criticality}] [Int {intensity}] {content} | Origin: {originator} | Since: {created_at}")
 
+		if len(points) > len(mostradas):
+			out.append(f"- … y {len(points) - len(mostradas)} señal(es) más, de intensidad igual o menor")
 		return [types.TextContent(type="text", text="[SYSTEM_SIGNAL] Bünker Alerts:\n" + "\n".join(out))]
 	except Exception as e:
 		return [types.TextContent(type="text", text=f"[SYSTEM_SIGNAL] Failed to fetch signals: {e}")]

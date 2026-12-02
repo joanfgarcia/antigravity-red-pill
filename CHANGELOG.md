@@ -49,6 +49,12 @@
   reintenta una vez con un 50 % más de margen; si vuelve a cortarse, el pase
   **aborta sin tocar disco** — también cuando el array cierra por casualidad
   (antes se perdían ideas con un warning). *AD-144*.
+- **[FIX] La cobertura de Memento cuenta material, no cabeceras.** Dos sesiones
+  al 55,0 % y 94,2 % mantenían el nocturno en `DEGRADED`: sus huecos eran tramos
+  de 9 líneas que el propio invariante ya descartaba como cabecera/separador,
+  pero seguían en el denominador. Ahora el cociente es
+  `cubiertas / (cubiertas + tramos ≥ 10 líneas)`: `OK` (99,4 % mín, 100 %
+  mediana) sin bajar el listón — un hueco de material sigue avisando. *AD-162*.
 - **[NEW] `memento_diagnose.py`: el diagnóstico de una hoja es una herramienta,
   no un script por noche.** Estado sin GPU (notas vs `_meta`, parcial huérfano,
   heridas con `tries`, motores/prompts) y **qué bloquea el cierre** con la misma
@@ -58,6 +64,13 @@
   (array / objeto suelto / corte / forma inválida), etiquetar qué prompt la
   produjo y guardar los crudos. En vivo destapó que K2 devuelve formas distintas
   con el mismo trozo (`objeto-suelto`, `array(7)`, `objeto-suelto`). *AD-161*.
+- **[FIX] El tablón de señales deja de esconder y de mentir.** El lector
+  oficial pedía 10 puntos a Qdrant sin orden y no mostró el `jobs_degraded`
+  recién inyectado: ahora ordena por intensidad, enseña hasta 20 y dice cuántas
+  deja fuera. Y `close_round` entierra una señal con el **último veredicto** del
+  repo que se saltó por no haber cambiado (antes «sin medida no hay borrado» era
+  «nunca hay borrado»: `ruff` y `mypy` seguían vivos con ambos repos en verde).
+  *AD-162*.
 - **[FIX] El parser no tira ideas buenas y la forma inválida también se media.**
   El contador de llaves miraba dentro de las cadenas: un array **completo** de 9
   ideas se descartaba como «truncado» porque una nota citaba un `{` suelto

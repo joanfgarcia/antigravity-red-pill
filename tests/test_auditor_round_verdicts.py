@@ -158,3 +158,63 @@ def test_repo_inexistente_bloquea_el_borrado(mock_run, tmp_path, no_tests):
 	auditor.audit_repo(missing)
 
 	assert "signal_formatting_failure" not in _evaporated(auditor)
+
+
+@patch("subprocess.run")
+def test_paso_saltado_con_ultimo_veredicto_limpio_no_bloquea(mock_run, tmp_path, no_tests):
+	"""2-dic: un repo que no cambia no puede bloquear el entierro para siempre.
+
+	Si su código es el mismo (fingerprint), su último veredicto sigue valiendo:
+	`ruff` llevaba desde el 24-nov vivo con los dos repos en verde, solo porque
+	`pure-mls` no había cambiado y su paso se saltaba.
+	"""
+	repo_a, repo_b = str(tmp_path / "a"), str(tmp_path / "b")
+	(tmp_path / "a").mkdir()
+	(tmp_path / "b").mkdir()
+	mock_run.side_effect = _checks({})
+
+	auditor = _auditor(tmp_path, [repo_a, repo_b], force=False)
+	auditor._save_last_verdict(repo_b, "ruff", "pass")
+	auditor._save_last_verdict(repo_b, "mypy", "pass")
+	auditor.audit_repo(repo_a)
+	with patch.object(auditor, "_step_is_current", return_value=True):
+		auditor.audit_repo(repo_b)  # B saltado: aporta su último pass
+
+	assert "signal_formatting_failure" in _evaporated(auditor)
+	assert "signal_typing_failure" in _evaporated(auditor)
+
+
+@patch("subprocess.run")
+def test_ultimo_veredicto_sucio_no_entierra(mock_run, tmp_path, no_tests):
+	repo_a, repo_b = str(tmp_path / "a"), str(tmp_path / "b")
+	(tmp_path / "a").mkdir()
+	(tmp_path / "b").mkdir()
+	mock_run.side_effect = _checks({})
+
+	auditor = _auditor(tmp_path, [repo_a, repo_b], force=False)
+	auditor._save_last_verdict(repo_b, "ruff", "fail")
+	auditor._save_last_verdict(repo_b, "mypy", "pass")
+	auditor.audit_repo(repo_a)
+	with patch.object(auditor, "_step_is_current", return_value=True):
+		auditor.audit_repo(repo_b)
+
+	assert "signal_formatting_failure" not in _evaporated(auditor)
+	assert "signal_typing_failure" in _evaporated(auditor)
+
+
+@patch("subprocess.run")
+def test_ronda_sin_medir_el_paso_no_entierra(mock_run, tmp_path, no_tests):
+	"""Sin medida nueva no hay borrado, aunque el último veredicto sea limpio."""
+	repo_a, repo_b = str(tmp_path / "a"), str(tmp_path / "b")
+	(tmp_path / "a").mkdir()
+	(tmp_path / "b").mkdir()
+	mock_run.side_effect = _checks({})
+
+	auditor = _auditor(tmp_path, [repo_a, repo_b], force=False)
+	for repo in (repo_a, repo_b):
+		auditor._save_last_verdict(repo, "ruff", "pass")
+	with patch.object(auditor, "_step_is_current", return_value=True):
+		auditor.audit_repo(repo_a)
+		auditor.audit_repo(repo_b)
+
+	assert "signal_formatting_failure" not in _evaporated(auditor)

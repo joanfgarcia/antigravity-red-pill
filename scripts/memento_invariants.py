@@ -141,12 +141,12 @@ def audit_session(root: Path, session_id: str, dir_rel: str) -> SessionReport:
 	anotables = total - cabecera
 	if anotables > 0:
 		cubiertas = {n for n in cubiertas if n > cabecera}
-		rep.coverage = round(100 * len(cubiertas) / anotables, 1)
 		faltan = sorted(set(range(cabecera + 1, total + 1)) - cubiertas)
+		# Agrupa en rangos y descarta los cortos: un hueco de 7 líneas al
+		# principio es la cabecera del cuerpo, no material sin anotar.
+		tramos: List[str] = []
+		material = 0
 		if faltan:
-			# Agrupa en rangos y descarta los cortos: un hueco de 7 líneas al
-			# principio es la cabecera del cuerpo, no material sin anotar.
-			tramos: List[str] = []
 			ini = prev = faltan[0]
 			for n in faltan[1:]:
 				if n == prev + 1:
@@ -154,10 +154,21 @@ def audit_session(root: Path, session_id: str, dir_rel: str) -> SessionReport:
 					continue
 				if prev - ini + 1 >= _GAP_MIN:
 					tramos.append(f"{ini}-{prev}")
+					material += prev - ini + 1
 				ini = prev = n
 			if prev - ini + 1 >= _GAP_MIN:
 				tramos.append(f"{ini}-{prev}")
-			rep.gaps = tramos
+				material += prev - ini + 1
+		# 2-dic-2026: el cociente cuenta MATERIAL, no líneas. Un tramo corto
+		# (< _GAP_MIN) ya se descartaba como hueco (cabecera o separador) pero
+		# seguía en el denominador: un tramo de 9 líneas hundía una sesión de 20
+		# al 55 % para siempre (`06c9bdff`, índice cifrado) y cuatro tramos cortos
+		# (12 líneas) otra al 94,2 % (`pi:…2026-10-23`). Con el cociente honesto
+		# ambas son 100 % y el WARN que degradaba el DAG desaparece **sin bajar el
+		# listón**: un hueco de verdad (≥ _GAP_MIN) sigue avisando y baja el número.
+		denominador = len(cubiertas) + material
+		rep.coverage = round(100 * len(cubiertas) / denominador, 1) if denominador else 100.0
+		rep.gaps = tramos
 	else:
 		rep.coverage = 100.0
 	return rep
