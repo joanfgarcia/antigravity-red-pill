@@ -876,3 +876,39 @@ def part_done(
 			return False
 		logger.warning("[part_done] %s anotada con otro prompt: se conserva", part_id)
 	return True
+
+
+def degraded_parts(root: Path, dir_rel: str) -> Dict[str, int]:
+	"""Partes con unidades fallidas SIN cuarentena declarada → {part_id: intentos}.
+
+	S-06 (2-dic-2026): en modo parte la verdad de «esta sesión está hecha» vive
+	en `_parts/`, no en `_meta.json`. Una `_meta` vieja (o del pase whole) sana
+	y una hoja herida convivían sin que nadie mirase la hoja: el nocturno daba
+	la sesión por fresca, `close-parts` se bloqueaba con ella cada noche y el
+	estado era estable y silencioso (`e87060c6`, 3 bloqueadas por noche).
+	`part_done` ya negaba la hoja; faltaba que la sesión volviera a la cola para
+	que alguien la emitiera.
+
+	Devuelve también los intentos acumulados de sus unidades fallidas (el
+	`tries` que sella el pase) para que el llamante pueda acotar el reintento
+	sin inventarse la política: `MEMENTO_PART_MAX_TRIES` decide cuándo parar.
+	"""
+	partes = Path(root) / dir_rel / "annotate" / "_parts"
+	if not partes.is_dir():
+		return {}
+	salida: Dict[str, int] = {}
+	for ficha in partes.glob("*.json"):
+		try:
+			data = json.loads(ficha.read_text(encoding="utf-8"))
+		except (OSError, json.JSONDecodeError):
+			continue
+		failed = {str(u) for u in (data.get("failed_units") or [])}
+		cuarentena = {str(u) for u in (data.get("quarantined") or {})}
+		if not (data.get("degraded") or failed):
+			continue
+		if failed and failed <= cuarentena:
+			continue  # hueco declarado, no herida: el cierre lo admite
+		tries = data.get("tries") or {}
+		intentos = max((int(v or 0) for v in tries.values()), default=0) if isinstance(tries, dict) else 0
+		salida[str(data.get("part") or ficha.stem)] = intentos
+	return salida

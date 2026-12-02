@@ -149,6 +149,14 @@ def _annotate_fresh(root: Path, dir_rel: str, current_version: str) -> bool:
 	# que el parcial debe reintentar. Si se diera por fresca, se perderían.
 	if data.get("degraded") or data.get("failed_splits"):
 		return False
+	# S-06 (2-dic): en modo parte la `_meta` puede ser vieja y sana mientras las
+	# hojas están heridas. La frescura es de las hojas: si alguna tiene unidades
+	# fallidas sin cuarentena, la sesión no está hecha (y sin esto no vuelve a
+	# la cola ni se cierra: `close-parts` se bloqueaba con ella cada noche).
+	from red_pill.memento.cycles import degraded_parts
+
+	if degraded_parts(root, dir_rel):
+		return False
 	stored = data.get("input_hash")
 	if not stored:
 		return True

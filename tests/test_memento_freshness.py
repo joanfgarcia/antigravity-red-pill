@@ -163,3 +163,36 @@ def test_fresh_target_no_confunde_otra_memoria_del_mismo_dia():
 	pending = [("memory_queue", "mcp:pi:aaa-1:2026-10-23", "annotate")]
 	assert _fresh_target(pending, "memory_queue", "mcp:pi:aaa-1:2026-10-23", "annotate") is False
 	assert _fresh_target(pending, "memory_queue", "mcp:pi:bbb-2:2026-10-23", "annotate") is True
+
+
+def _part(base, part_id="cycle-001/part-01", unit="0001-0001", **extra):
+	destino = base / "annotate" / "_parts" / (part_id.replace("/", "__") + ".json")
+	destino.parent.mkdir(parents=True, exist_ok=True)
+	data = {"part": part_id, "units": [unit], "notas": 0, "engine": "k2", "prompt": "p1:test", "input_hash": "h"}
+	data.update(extra)
+	destino.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_una_hoja_herida_no_deja_fresca_la_sesion(tmp_path):
+	"""S-06: la `_meta` sana no tapa una hoja `degraded` (antes: invisible para el nocturno)."""
+	dir_rel, base = _tree(tmp_path)
+	_meta(base)
+	_part(base, degraded=True, failed_units=["0001-0001"], tries={"0001-0001": 1})
+	assert _annotate_fresh(tmp_path, dir_rel, "p1:test") is False
+
+
+def test_una_hoja_en_cuarentena_declarada_sigue_fresca(tmp_path):
+	"""Hueco declarado, no herida: el cierre lo admite y la sesión no vuelve a la cola."""
+	dir_rel, base = _tree(tmp_path)
+	_meta(base)
+	_part(base, degraded=True, failed_units=["0001-0001"], quarantined={"0001-0001": {"reason": "techo de salida"}})
+	assert _annotate_fresh(tmp_path, dir_rel, "p1:test") is True
+
+
+def test_degraded_parts_da_los_intentos_sin_cuarentena(tmp_path):
+	from red_pill.memento.cycles import degraded_parts
+
+	dir_rel, base = _tree(tmp_path)
+	_part(base, part_id="cycle-001/part-01", degraded=True, failed_units=["0001-0001"], tries={"0001-0001": 2})
+	_part(base, part_id="cycle-001/part-02", degraded=True, failed_units=["0002-0002"], quarantined={"0002-0002": {"reason": "x"}})
+	assert degraded_parts(tmp_path, dir_rel) == {"cycle-001/part-01": 2}

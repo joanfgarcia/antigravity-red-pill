@@ -120,6 +120,23 @@ def test_outcome_de_parte_sale_del_parcial_no_de_meta_vieja(tmp_path):
 	assert failed is False
 
 
+def test_outcome_de_parte_fallida_no_se_sella_healed(tmp_path):
+	"""Sin `_partial.json`, un nodo de parte herido manda sobre `_meta` vieja.
+
+	Regresión del 2-dic (`e87060c6`): el wrapper dijo `healed` de una parte que
+	el pase acababa de marcar `degraded` con 0 notas, porque `_partial.json` no
+	existía y miró `_meta` (de semanas antes).
+	"""
+	herida = {"degraded": True, "failed_units": ["0001-0044", "0045-0045"], "notas": 0}
+	assert tissue._part_failed(herida, ["0001-0044", "0045-0045"]) is True
+	# Una sola unidad herida basta: la parte no está cerrada.
+	assert tissue._part_failed({"failed_units": ["0045-0045"]}, ["0001-0044", "0045-0045"]) is True
+	# Parte sana: ni degraded ni unidades de esta parte.
+	assert tissue._part_failed({"notas": 7}, ["0001-0044"]) is False
+	# Un fallo de otra parte no mancha esta.
+	assert tissue._part_failed({"failed_units": ["9999-9999"]}, ["0001-0044"]) is False
+
+
 def test_el_chunk_no_es_una_palanca_de_tejido():
 	"""8.000 es contrato: el truncado es de salida, no de entrada."""
 	import pytest

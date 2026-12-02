@@ -263,6 +263,14 @@ def pending_part_items(root: Path, registry: Any, rows: Sequence[Tuple[str, str,
 	from . import runtime
 
 	engine, prompt = runtime.served_engine(), runtime.annotate_prompt_version()
+	# S-06 (2-dic): una hoja herida vuelve a la cola, pero no para siempre. Con
+	# los intentos agotados no se emite step (no gasta GPU cada noche); la
+	# sesión sigue sin cerrarse y `close-parts` dice «intentos N»: la decisión
+	# (cuarentena o subir techo) es del Operador, no del nocturno.
+	import red_pill.config as cfg
+	from red_pill.memento.cycles import degraded_parts
+
+	max_tries = int(getattr(cfg, "MEMENTO_PART_MAX_TRIES", 3))
 	items: List[str] = []
 	for source, sid, _reason in rows:
 		try:
@@ -279,11 +287,15 @@ def pending_part_items(root: Path, registry: Any, rows: Sequence[Tuple[str, str,
 		if not mapa:
 			items.append(f"{source}:{sid}")
 			continue
+		heridas = degraded_parts(root, dir_rel)
 		pendientes = 0
 		for c in mapa.get("cycles") or []:
 			for p in c.get("parts") or []:
 				pid = f"{c['id']}/{p['id']}"
 				if not part_done(root, dir_rel, p, pid, engine=engine, prompt=prompt):
+					if max_tries > 0 and int(heridas.get(pid, 0)) >= max_tries:
+						logger.warning("[parts] %s#%s agotó %d intentos y sigue herida: no se emite (decisión pendiente)", sid, pid, max_tries)
+						continue
 					items.append(f"{source}:{sid}#{pid}")
 					pendientes += 1
 		if pendientes == 0:

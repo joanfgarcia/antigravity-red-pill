@@ -917,6 +917,12 @@ class RedPillConfig(BaseSettings):
 	# T-01 (1-dic-2026): el pase de notas adopta ciclos/partes. OFF = pase whole
 	# idéntico al histórico. ON = cada sesión se anota por hojas (mapa D-15).
 	MEMENTO_CYCLES_ENABLED: bool = False
+	# S-06 (2-dic-2026): reintento acotado de las hojas heridas. Una parte
+	# `degraded` sin cuarentena vuelve a la cola del nocturno hasta agotar estos
+	# intentos (el `tries` que sella el pase por hoja); después deja de gastar
+	# GPU y `close-parts` dice «intentos N» para que la decisión —cuarentena
+	# declarada o subir techo/n_ctx— la tome el Operador. 0 = sin tope.
+	MEMENTO_PART_MAX_TRIES: int = 3
 	# Gating previo de rebuilds (MEM-010 F2, RULE 4 default OFF): con ON, el
 	# `--list` del rebuild evalúa por sesión (manifest estructurado + predicados),
 	# sella la decisión en `_session.json` (`stages.gate`) y emite solo lo que

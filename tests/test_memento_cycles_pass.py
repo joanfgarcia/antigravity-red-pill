@@ -83,6 +83,22 @@ def test_una_hoja_pendiente_por_fallida(tmp_path, monkeypatch):
 	assert items == ["opencode:ses_x#cycle-001/part-01"]
 
 
+def test_una_hoja_herida_agota_intentos_y_deja_de_gastar_gpu(tmp_path, monkeypatch):
+	"""S-06: el reintento de una hoja herida es acotado (`MEMENTO_PART_MAX_TRIES`)."""
+	base = tmp_path / _DIR
+	(base / "annotate" / "_parts").mkdir(parents=True)
+	(base / "cycles.json").write_text(json.dumps(_mapa()), encoding="utf-8")
+	_part_file(tmp_path, "cycle-001/part-01", "0001-0002", degraded=True, failed_units=["0001-0002"], tries={"0001-0002": 3})
+	_part_file(tmp_path, "cycle-001/part-02", "0003-0004")
+	monkeypatch.setattr(cycles_pass, "ensure_map", lambda *a, **k: True)
+	from red_pill.memento.agentic import runtime
+
+	monkeypatch.setattr(runtime, "served_engine", lambda: "k2_horizon_7b")
+	monkeypatch.setattr(runtime, "annotate_prompt_version", lambda: "p1:x")
+	items = cycles_pass.pending_part_items(tmp_path, _Registry(), [("opencode", "ses_x", "annotate")])
+	assert items == []
+
+
 def test_annotate_by_parts_hoja_y_cierre(monkeypatch):
 	calls = []
 	monkeypatch.setattr(cycles_pass, "ensure_map", lambda *a, **k: True)

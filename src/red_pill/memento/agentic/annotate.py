@@ -721,7 +721,14 @@ def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> 
 		if (d.get("degraded") or failed) and not (failed and failed <= quarantined):
 			rotas.append(pid)
 	if rotas:
-		raise RuntimeError(f"close_from_parts: partes con unidades fallidas sin cuarentena: {', '.join(sorted(rotas)[:6])}")
+		# S-06 (2-dic): el número de intentos es el dato que convierte el bloqueo
+		# silencioso en una decisión («ya lo intentó N veces, ¿cuarentena o subir
+		# techo?»). Sin él, cada noche la misma línea sin historia.
+		intentos = max(
+			(max((int(v or 0) for v in (found[p].get("tries") or {}).values()), default=0) for p in rotas),
+			default=0,
+		)
+		raise RuntimeError(f"close_from_parts: partes con unidades fallidas sin cuarentena: {', '.join(sorted(rotas)[:6])} (intentos {intentos})")
 	# Unidades en cuarentena declarada: el cierre las admite (hueco explícito,
 	# nunca silencioso) y las sella en `_meta.unannotatable`.
 	unannotatable: Dict[str, Any] = {}

@@ -145,6 +145,19 @@ def _read_ledger(path: Path) -> List[Dict[str, Any]]:
 	return out
 
 
+def _part_failed(part: Dict[str, Any], units: Sequence[str]) -> bool:
+	"""¿La parte quedó herida? El nodo de la parte es la fuente, no `_meta`.
+
+	`_meta` solo se actualiza al finalizar el pase; una parte recién fallida
+	deja su `degraded`/`failed_units` en `_parts/<cycle>__<part>.json`. Cuando
+	no existe `_partial.json`, leer `_meta` vieja sellaba `healed` una parte
+	que el propio pase acababa de marcar como fallida (2-dic, `e87060c6`).
+	"""
+	if part.get("degraded"):
+		return True
+	return bool(set(part.get("failed_units") or ()) & set(units))
+
+
 def _part_by_id(root: Path, dir_rel: str, part_id: str) -> Dict[str, Any]:
 	path = root / dir_rel / "cycles.json"
 	if not path.exists():
@@ -267,23 +280,35 @@ def cmd_apply(args: argparse.Namespace) -> int:
 	except (OSError, json.JSONDecodeError):
 		pass
 	meta = _meta(root, dir_rel)
-	failed = any(u in failed_units for u in units) if partial_path.exists() else bool(meta.get("degraded") or meta.get("failed_splits"))
 	pj = root / dir_rel / "annotate" / "_parts" / (args.part.replace("/", "__") + ".json")
-	notas = 0
+	data: Optional[Dict[str, Any]] = None
 	try:
 		data = json.loads(pj.read_text(encoding="utf-8"))
+	except (OSError, json.JSONDecodeError):
+		data = None
+	# El nodo de la parte es la verdad del intento en modo parte: `_meta` solo
+	# se actualiza al finalizar y el parcial puede no existir. Mirar `_meta`
+	# vieja sellaba `healed` una parte que acababa de fallar (2-dic).
+	if data is not None:
+		failed = _part_failed(data, units)
+	elif partial_path.exists():
+		failed = any(u in failed_units for u in units)
+	else:
+		failed = bool(meta.get("degraded") or meta.get("failed_splits"))
+	notas = 0
+	if data is not None:
 		notas = int(data.get("notas") or 0)
 		if diff:
-			# Estado vigente del nodo: params solo cuando hubo override.
 			data["params"] = snap
 			data["params_hash"] = _params_hash(snap)
 		else:
 			# Vuelta a defaults: el nodo no puede conservar la foto anterior.
 			data.pop("params", None)
 			data.pop("params_hash", None)
-		pj.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-	except (OSError, json.JSONDecodeError):
-		pass
+		try:
+			pj.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+		except OSError:
+			pass
 
 	_append(
 		ledger,
