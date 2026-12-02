@@ -966,6 +966,13 @@ class TruncatedResponseError(RuntimeError):
 	del pase, no un resultado.
 	"""
 
+	def __init__(self, message: str, *, raw: Optional[str] = None) -> None:
+		super().__init__(message)
+		# 2026-12-02 23:00: la respuesta íntegra viaja con el error. El pase la
+		# persiste en disco al marcar el split `failed` (annotate._persist_failed_raw);
+		# sin ella la herida solo guardaba 300 chars y no se podía diagnosticar.
+		self.raw = raw
+
 
 class MalformedResponseError(ValueError):
 	"""JSON cerrado pero ilegible: la forma está, el contenido no parsea.
@@ -977,6 +984,10 @@ class MalformedResponseError(ValueError):
 	`extract_resilient` solo media para `TruncatedResponseError`. Hereda de
 	`ValueError` para no romper a quien ya capturaba el error de forma.
 	"""
+
+	def __init__(self, message: str, *, raw: Optional[str] = None) -> None:
+		super().__init__(message)
+		self.raw = raw
 
 
 def unclosed_json_array(text: str) -> bool:

@@ -56,14 +56,16 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 			raise runtime.TruncatedResponseError(
 				f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
 				f" — se aborta el pase sin podar notas."
-				f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking)."
+				f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking).",
+				raw=str(raw),
 			)
 		return ideas
 	if runtime.unclosed_json_array(raw) or runtime.last_truncated() or _unclosed_json_object(raw):
 		raise runtime.TruncatedResponseError(
 			f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
 			f" — se aborta el pase sin podar notas."
-			f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking)."
+			f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking).",
+			raw=str(raw),
 		)
 	# 1-dic: `None` (sin array) NO es una lista vacía. Antes se devolvía `[]` y
 	# una respuesta ilegible o una negativa se sellaba como "0 notas", idéntica a
@@ -74,7 +76,8 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 	raise runtime.MalformedResponseError(
 		f"respuesta sin array de ideas en {prompt_id}: no se puede distinguir "
 		f"'nada relevante' de un fallo de parseo — se aborta sin tocar notas. "
-		f"Defecto: {_json_defect(raw)}. Respuesta: {snippet!r}"
+		f"Defecto: {_json_defect(raw)}. Respuesta: {snippet!r}",
+		raw=str(raw),
 	)
 
 

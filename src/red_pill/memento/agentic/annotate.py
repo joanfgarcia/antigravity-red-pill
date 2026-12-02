@@ -123,6 +123,37 @@ def _track_degraded(transport: runtime.Transport) -> Tuple[runtime.Transport, Li
 	return tracked, degraded
 
 
+# ── Evidencia de herida (2026-12-02 23:00) ──────────────────────────────────
+# Cuántas respuestas crudas fallidas se conservan por sesión y cuántos chars de
+# cada una. La herida guardaba solo 300 chars del error: suficiente para saber
+# que algo se rompió, insuficiente para decidir si el fallo es del modelo o del
+# parser (fue lo que bloqueó la propuesta de tolerancia en el despertar 15:22).
+_FAILED_RAW_KEEP = 12
+_FAILED_RAW_MAX_CHARS = 200_000
+
+
+def _persist_failed_raw(annotate_dir: Path, nnn: str, key: str, exc: Exception) -> str:
+	"""Guarda la respuesta ÍNTEGRA que hirió el split; devuelve su ruta relativa.
+
+	Se poda a las `_FAILED_RAW_KEEP` más recientes: evidencia suficiente para
+	diagnosticar, sin crecimiento sin techo en el árbol de memento.
+	"""
+	raw = getattr(exc, "raw", None)
+	if not raw:
+		return ""
+	carpeta = annotate_dir / "failed_raw"
+	carpeta.mkdir(parents=True, exist_ok=True)
+	marca = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+	nombre = f"{nnn or 'unit'}_{key.replace('/', '-')}_{marca}.txt"
+	(carpeta / nombre).write_text(str(raw)[:_FAILED_RAW_MAX_CHARS], encoding="utf-8")
+	for viejo in sorted(carpeta.glob("*.txt"))[:-_FAILED_RAW_KEEP]:
+		try:
+			viejo.unlink()
+		except OSError:
+			pass
+	return f"failed_raw/{nombre}"
+
+
 def annotate_session(
 	root: Path,
 	dir_rel: str,
@@ -294,7 +325,8 @@ def annotate_session(
 						ideas.append(idea)
 				except (runtime.TruncatedResponseError, runtime.MalformedResponseError) as exc:
 					failed_chunks += 1
-					last_error = str(exc)[:300]
+					evidencia = _persist_failed_raw(annotate_dir, nnn, key, exc)
+					last_error = str(exc)[:300] + (f" · evidencia: {evidencia}" if evidencia else "")
 					logger.warning(
 						"annotate %s: split %s sin margen tras el troceo (%s: %s) — se marca failed y se sigue",
 						dir_rel,

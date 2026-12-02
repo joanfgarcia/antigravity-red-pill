@@ -77,6 +77,26 @@ def test_extract_truncado_marca_degraded_y_conserva_lo_del_split(tmp_path, monke
 	assert (annotate_dir / "_partial.json").exists()
 
 
+def test_herida_guarda_la_respuesta_cruda(tmp_path, monkeypatch):
+	"""La herida lleva su evidencia, no solo 300 chars del error (2026-12-02 23:00).
+
+	Sin la respuesta íntegra no se puede decidir si el fallo es del modelo o del
+	parser: era el hueco exacto que dejó a ciegas el diagnóstico de `e87060c6` y
+	`dccd5137` (despertar 15:22), y lo que impide diseñar tolerancia de parseo.
+	"""
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", True)
+	root, _registry, rendered = _tree(tmp_path)
+	annotate_dir, _antes = _previas(root, rendered)
+
+	annotate_session(root, rendered.dir_rel, "opencode:s1", "opencode", _truncado)
+
+	evidencias = sorted((annotate_dir / "failed_raw").glob("*.txt"))
+	assert len(evidencias) == 1
+	assert evidencias[0].read_text(encoding="utf-8") == _truncado("", "", 0)
+	meta = json.loads((annotate_dir / "_meta.json").read_text(encoding="utf-8"))
+	assert "failed_raw/" in meta["failed_splits"]["index"]["error"]
+
+
 def test_runner_cuenta_la_sesion_degraded_como_procesada(tmp_path, monkeypatch):
 	"""MECH-001 (c): un split hostil no es un fallo del pase; la sesión sigue pendiente.
 
