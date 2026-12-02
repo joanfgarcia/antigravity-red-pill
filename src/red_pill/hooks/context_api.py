@@ -101,6 +101,13 @@ class HookRequest:
 		reason = str(payload.get("reason") or "manual").strip().lower()
 		if reason not in REASONS:
 			raise HookPayloadError(f"reason inválido: {reason!r} (usa {', '.join(REASONS)})")
+		if reason == "compaction" and need == "light":
+			# El bloque de identidad viaja por petición y NO se persiste: el resumen
+			# de una compactación no lo contiene. Un `light` con `reason=compaction`
+			# es contradictorio y dejaba la sesión sin identidad en silencio (medido
+			# el 2-dic: 31 días de sesión, identidad ausente tras compactar). El
+			# contrato §2 dice que `reason` informa la política: aquí manda.
+			need = "full"
 		try:
 			turn = int(payload.get("turn") or 0)
 		except (TypeError, ValueError) as exc:

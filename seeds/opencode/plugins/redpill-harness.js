@@ -11,6 +11,15 @@
  *               en segundo plano: NO se espera (wake_up_v6 tarda 2,3-2,7 s).
  *   - `light` → 1 línea de telemetría (OPEN LOOPS · dolor · coro · jobs · mood).
  *   - `poll`  → nada; sólo recibo.
+ *
+ * Compactación (2-dic-2026): el bloque de identidad viaja **por petición**, no en
+ * el transcript, así que el resumen que escribe la compactación no lo contiene.
+ * Por eso `session.compaction.ended` devuelve la sesión al estado de arranque
+ * (`identitySeen=false`, `pendingFull=true`): el siguiente prompt pide `full` con
+ * `reason=compaction` y la identidad se re-entrega. Sin esto, `identitySeen`
+ * seguía en `true` y el turno post-compactación se quedaba sólo con `light`: la
+ * sesión perdía su identidad en silencio (medido el 2-dic en esta misma sesión,
+ * 31 días y varias compactaciones después de su primer turno).
  *   - ack     → al terminar el turno, con la respuesta: mueve el cursor del coro y
  *               sella el turno. Idempotente por `delivery_id`.
  *
@@ -128,13 +137,18 @@ export default {
 					delivery: null,
 					seq: 0,
 					model: "",
+					recompacted: false,
 				};
 				sessions.set(sid, fresh);
 				return fresh;
 			})();
 
 		const sidOf = (event) =>
-			event?.sessionID || event?.data?.sessionID || "global";
+			event?.sessionID ||
+			event?.data?.sessionID ||
+			event?.data?.info?.sessionID ||
+			event?.properties?.sessionID ||
+			"global";
 
 		// ── turno: se pide contexto al abrir ─────────────────────────────────
 		await ctx.session.hook("prompt", async (event) => {
@@ -147,6 +161,8 @@ export default {
 			st.prompt = event?.prompt?.text ?? event?.data?.prompt?.text ?? "";
 			st.blocks = [];
 			const need = st.pendingFull || !st.identitySeen ? "full" : "light";
+			const reason =
+				st.turn === 1 ? "session_start" : st.recompacted ? "compaction" : "kernel_trigger";
 			const res = await hookCall("/hook/context", {
 				session_id: sid,
 				harness: "opencode",
@@ -154,8 +170,9 @@ export default {
 				turn: st.turn,
 				prompt: st.prompt,
 				need,
-				reason: st.turn === 1 ? "session_start" : "kernel_trigger",
+				reason,
 			});
+			st.recompacted = false;
 			if (res === null) {
 				// Kernel caído: se arma el gate sólo si nunca hubo identidad (D3).
 				if (!st.identitySeen) {
@@ -221,6 +238,28 @@ export default {
 			try {
 				for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
 					const sid = sidOf(event);
+
+					// El resumen de compactación no lleva los bloques efímeros del hook:
+					// la identidad que la sesión tenía en el transcript desaparece. Se
+					// vuelve al estado de arranque y el siguiente prompt la re-pide.
+					// v2 publica `session.compaction.ended`; se acepta también el nombre
+					// v1 (`session.compacted`) por si un serializador lo usa.
+					if (
+						event.type === "session.compaction.ended" ||
+						event.type === "session.compacted"
+					) {
+						const targets =
+							sid === "global"
+								? [...sessions.values()]
+								: [sessions.get(sid)].filter(Boolean);
+						for (const s of targets) {
+							s.identitySeen = false;
+							s.pendingFull = true;
+							s.recompacted = true;
+						}
+						continue;
+					}
+
 					const st = sessions.get(sid);
 					if (!st) continue;
 					const data = event?.data || event?.properties || {};

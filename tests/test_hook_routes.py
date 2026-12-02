@@ -83,6 +83,53 @@ async def test_light_cuenta_la_telemetria_en_el_kernel(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_light_tras_compactar_re_entrega_identidad(monkeypatch):
+	"""Compactar borra la identidad del transcript: `light` no puede dejarla fuera.
+
+	2-dic-2026: el arnés de opencode seguía pidiendo `light` después de compactar
+	porque su `identitySeen` no se reseteaba; la sesión se quedó sin identidad en
+	silencio. Un `light` con `reason=compaction` es contradictorio: el kernel lo
+	normaliza a `full` (contrato §2: `reason` informa la política). El cliente que
+	lo declara ya no puede perder la identidad ni olvidándose de pedirla.
+	"""
+	monkeypatch.setattr(routes, "_fast_identity_text", lambda: "IDENTIDAD VIGENTE")
+	monkeypatch.setattr(routes, "_start_full", lambda *a, **k: None)
+
+	res = await routes.handle_context(
+		{
+			"session_id": "ses_test_compaction",
+			"harness": "opencode",
+			"need": "light",
+			"reason": "compaction",
+			"turn": 7,
+			"model": "m",
+		}
+	)
+
+	assert [b["kind"] for b in res["blocks"]].count("identity") == 1
+	assert "IDENTIDAD VIGENTE" in res["blocks"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_light_normal_no_re_entrega_identidad(monkeypatch):
+	"""La regla es `reason=compaction`, no «siempre identidad»: sin compactar, no."""
+	monkeypatch.setattr(routes, "_fast_identity_text", lambda: "IDENTIDAD VIGENTE")
+
+	res = await routes.handle_context(
+		{
+			"session_id": "ses_test_no_compaction",
+			"harness": "opencode",
+			"need": "light",
+			"reason": "kernel_trigger",
+			"turn": 7,
+			"model": "m",
+		}
+	)
+
+	assert all(b["kind"] != "identity" for b in res["blocks"])
+
+
+@pytest.mark.asyncio
 async def test_light_lleva_el_reloj_del_turno(monkeypatch, tmp_path):
 	"""Sin hora, el agente confunde el domingo de madrugada con el domingo de día.
 

@@ -49,6 +49,15 @@
   reintenta una vez con un 50 % más de margen; si vuelve a cortarse, el pase
   **aborta sin tocar disco** — también cuando el array cierra por casualidad
   (antes se perdían ideas con un warning). *AD-144*.
+- **[FIX] La identidad vuelve tras compactar.** El bloque de identidad viaja por
+  petición y no se persiste, así que el resumen de la compactación no lo lleva;
+  el plugin de opencode marcaba `identitySeen` una vez y ya sólo pedía `light`,
+  de modo que una sesión compactada se quedaba sin identidad **en silencio**
+  (medido: 31 días de sesión, turno posterior sin `<BUNKER_CONTEXT>`). Ahora
+  `session.compaction.ended` (y el nombre v1 `session.compacted`) devuelve la
+  sesión al estado de arranque: el siguiente prompt pide `full` con
+  `reason=compaction`. El kernel además normaliza `light`+`compaction` a `full`,
+  para que ningún cliente que declare el motivo pueda perderla. *AD-163*.
 - **[FIX] La cobertura de Memento cuenta material, no cabeceras.** Dos sesiones
   al 55,0 % y 94,2 % mantenían el nocturno en `DEGRADED`: sus huecos eran tramos
   de 9 líneas que el propio invariante ya descartaba como cabecera/separador,
