@@ -171,7 +171,6 @@ def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]
 	ideas: List[Dict[str, Any]] = []
 	# 2026-10-30: la variante la dicta el modelo juez (perfil → annotate_prompt_set).
 	# v3 = mismo contrato de voz que v2, pero pide el ACTO y no la escena.
-	setc = runtime.annotate_prompt_set()
 	work_scope, social_scope = runtime.annotate_scopes()
 	# F4-fusión (NB-001 P7): con el flag ON, UNA llamada combinada (work+social) con
 	# `scope` por idea. OFF → dos llamadas (work + social), comportamiento exacto.
@@ -189,10 +188,7 @@ def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]
 				materialized["scope"] = scope
 			ideas.append(materialized)
 		return ideas
-	prompt_ids = {
-		"v3": ("annotate_work_user_v3", "annotate_social_user_v3"),
-		"v2": ("annotate_work_user_v2", "annotate_social_user_v2"),
-	}.get(setc, ("annotate_work_user", "annotate_social_user"))
+	prompt_ids = runtime.annotate_extract_prompt_ids()
 	static = {"identity": prompts.IDENTITY_BIO, "work_scope": work_scope, "social_scope": social_scope}
 	for prompt_id in prompt_ids:
 		prompt = prompts.render(prompt_id, static=static, fragment=content)

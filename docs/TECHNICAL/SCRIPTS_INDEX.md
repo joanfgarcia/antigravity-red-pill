@@ -84,6 +84,9 @@ This document catalogs the utility scripts found in the `scripts/` directory. Th
 ### `memento_tissue.py` — tejidos y cuarentena
 **Purpose:** Aplica un tejido (TIS-NNN) a una parte con una foto de los parámetros efectivos y lo registra en `annotate/_tis.jsonl` (cure o no). `quarantine` declara una unidad no anotable por el modelo actual: hueco explícito que el cierre sella en `_meta.unannotatable` en vez de cerrar a ciegas. *AD-155*.
 
+### `memento_diagnose.py` — por qué falló una hoja (y qué haría el pase ahora)
+**Purpose:** Una sola entrada para el diagnóstico que antes se reescribía cada noche. Sin GPU: estado de la sesión (notas vs `_meta`, parcial huérfano, heridas con sus `tries`, motores y versiones de prompt) y **qué bloquea el cierre**, con la misma función que usa `close_from_parts` (`close_blockers`, fuente única). `--bank` barre el registro y deja la tabla de lo que hay que mirar (`--full` lo enseña todo). `--probe` reproduce la extracción **con el pase real** (`work_units` → `fragment_view` → `balanced_chunks` → `extract_resilient`) contra el motor servido, clasifica cada respuesta con el criterio del parser (array / objeto suelto / corte / forma inválida), etiqueta qué prompt la produjo y guarda los crudos en `--out`; `--repeat N` caza los fallos intermitentes de K2. Salida 0/1/2 y `--json`. *AD-161*.
+
 ### `memento_invariants.py` — invariantes de cierre
 **Purpose:** Auditoría read-only (sin GPU) de las sesiones recientes o de todo el árbol: cobertura por `source_lines` frente al índice, parciales huérfanos, notas sin `_meta`, `_meta.notas` por debajo del disco (la dirección que repite trabajo), `degraded`/0 notas por categoría y estado de las polaroid. Código 1 si algo es problema real. Step final de chronicle y backfill.
 

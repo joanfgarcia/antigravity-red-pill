@@ -673,6 +673,100 @@ def _prompt_version_vigente(versiones: Sequence[str]) -> Optional[str]:
 	return versiones[0] if versiones else None
 
 
+def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
+	"""Qué impide cerrar la sesión desde sus partes — **sin escribir nada**.
+
+	2026-12-02: las comprobaciones vivían dentro de `close_from_parts`, así que
+	diagnosticar un cierre bloqueado obligaba a reimplementarlas (lo pasó con las
+	3 de la noche 2). Ahora hay una sola fuente: `close_from_parts` levanta con
+	`blockers[0]` y `scripts/memento_diagnose.py` las enseña. Los mensajes son
+	los de siempre (los tests y el nocturno los citan literalmente).
+
+	Devuelve además el material ya leído (`found`, `tries`, `engines`,
+	`prompts`, `quarantined`) para que quien diagnostica no vuelva a abrir los
+	nodos.
+	"""
+	base = root / dir_rel
+	ann = base / "annotate"
+	map_path = base / "cycles.json"
+	if not map_path.exists():
+		raise RuntimeError(f"close_from_parts: sin cycles.json en {dir_rel}")
+	mapa = json.loads(map_path.read_text(encoding="utf-8"))
+	expected = {f"{c['id']}/{p['id']}": list(p.get("units") or []) for c in mapa.get("cycles") or [] for p in c.get("parts") or []}
+	found: Dict[str, Dict[str, Any]] = {}
+	for f in (ann / "_parts").glob("*.json"):
+		try:
+			d = json.loads(f.read_text(encoding="utf-8"))
+		except (OSError, json.JSONDecodeError):
+			continue
+		if d.get("part"):
+			found[str(d["part"])] = d
+	blockers: List[str] = []
+	missing = sorted(p for p in expected if p not in found)
+	if missing:
+		blockers.append(f"faltan partes anotadas: {', '.join(missing[:6])}")
+	mismatch = sorted(p for p in expected if p in found and set(expected[p]) != set(found[p].get("units") or []))
+	if not missing and mismatch:
+		blockers.append(f"unidades incoherentes en {', '.join(mismatch[:6])}")
+	# Las partes se anotaron sobre un render concreto. Lo que invalida una parte
+	# es que SU MATERIAL haya cambiado, no que el render haya crecido: con D-02
+	# la parte vieja se anotó sobre un render anterior y el delta añade otra al
+	# final (antes esto abortaba el cierre de todo delta). Se comprueba por
+	# unidad (clave + hash de contenido), que es el contrato real de la parte.
+	from red_pill.memento.agentic.fragments import work_units as _work_units
+
+	_ahora = {u.key: "sha256:" + hashlib.sha256(str(u.content).encode("utf-8")).hexdigest() for u in _work_units(root / dir_rel)}
+	_map_uh = {str(k): v for k, v in (mapa.get("unit_hashes") or {}).items()}
+	de_otro = []
+	for pid, d in found.items():
+		_part_uh = {str(k): v for k, v in (d.get("unit_hashes") or {}).items()}
+		for unit in d.get("units") or []:
+			ref = _map_uh.get(str(unit)) or _part_uh.get(str(unit))
+			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref):
+				de_otro.append(pid)
+				break
+	if not missing and not mismatch:
+		if de_otro:
+			blockers.append(f"partes de otro render (unidad cambiada): {', '.join(sorted(set(de_otro))[:6])}")
+	# Una parte con unidades fallidas NO se cierra salvo que estén en cuarentena
+	# declarada: cerrar con ella sería sellar un hueco como si estuviera completo.
+	rotas = []
+	for pid, d in found.items():
+		failed = set(d.get("failed_units") or [])
+		quarantined = set((d.get("quarantined") or {}).keys())
+		if (d.get("degraded") or failed) and not (failed and failed <= quarantined):
+			rotas.append(pid)
+	if not (missing or mismatch or de_otro):
+		if rotas:
+			# S-06 (2-dic): el número de intentos es el dato que convierte el
+			# bloqueo silencioso en una decisión («ya lo intentó N veces,
+			# ¿cuarentena o subir techo?»). Sin él, cada noche la misma línea.
+			intentos = max(
+				(max((int(v or 0) for v in (found[p].get("tries") or {}).values()), default=0) for p in rotas),
+				default=0,
+			)
+			blockers.append(f"partes con unidades fallidas sin cuarentena: {', '.join(sorted(rotas)[:6])} (intentos {intentos})")
+	engines = sorted({str(d.get("engine") or "") for d in found.values()} - {""})
+	prompts = sorted({str(d.get("prompt") or "") for d in found.values()} - {""})
+	if not (missing or mismatch or de_otro or rotas) and len(engines) > 1:
+		blockers.append(f"engines mezclados: {engines}")
+	tries = {pid: max((int(v or 0) for v in (d.get("tries") or {}).values()), default=0) for pid, d in found.items()}
+	return {
+		"blockers": blockers,
+		"ok": not blockers,
+		"expected": expected,
+		"found": found,
+		"missing": missing,
+		"mismatch": mismatch,
+		"other_render": sorted(set(de_otro)),
+		"wounded": sorted(rotas),
+		"tries": tries,
+		"engines": engines,
+		"prompts": prompts,
+		"mixed_prompts": len(prompts) > 1,
+	}
+
+
 def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> float:
 	"""Cierra una sesión **desde sus partes**, sin volver a llamar al modelo.
 
@@ -692,79 +786,19 @@ def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> 
 
 	base = root / dir_rel
 	ann = base / "annotate"
-	map_path = base / "cycles.json"
-	if not map_path.exists():
-		raise RuntimeError(f"close_from_parts: sin cycles.json en {dir_rel}")
-	mapa = json.loads(map_path.read_text(encoding="utf-8"))
-	expected = {f"{c['id']}/{p['id']}": list(p.get("units") or []) for c in mapa.get("cycles") or [] for p in c.get("parts") or []}
-	found: Dict[str, Dict[str, Any]] = {}
-	for f in (ann / "_parts").glob("*.json"):
-		try:
-			d = json.loads(f.read_text(encoding="utf-8"))
-		except (OSError, json.JSONDecodeError):
-			continue
-		if d.get("part"):
-			found[str(d["part"])] = d
-	missing = sorted(p for p in expected if p not in found)
-	if missing:
-		raise RuntimeError(f"close_from_parts: faltan partes anotadas: {', '.join(missing[:6])}")
-	mismatch = sorted(p for p in expected if set(expected[p]) != set(found[p].get("units") or []))
-	if mismatch:
-		raise RuntimeError(f"close_from_parts: unidades incoherentes en {', '.join(mismatch[:6])}")
-	# Las partes se anotaron sobre un render concreto. Lo que invalida una parte
-	# es que SU MATERIAL haya cambiado, no que el render haya crecido: con D-02
-	# la parte vieja se anotó sobre un render anterior y el delta añade otra al
-	# final (antes esto abortaba el cierre de todo delta). Se comprueba por
-	# unidad (clave + hash de contenido), que es el contrato real de la parte.
-	from red_pill.memento.agentic.fragments import work_units as _work_units
-
-	_ahora = {u.key: "sha256:" + hashlib.sha256(str(u.content).encode("utf-8")).hexdigest() for u in _work_units(root / dir_rel)}
-	_map_uh = {str(k): v for k, v in (mapa.get("unit_hashes") or {}).items()}
-	de_otro = []
-	for pid, d in found.items():
-		_part_uh = {str(k): v for k, v in (d.get("unit_hashes") or {}).items()}
-		for unit in d.get("units") or []:
-			ref = _map_uh.get(str(unit)) or _part_uh.get(str(unit))
-			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref):
-				de_otro.append(pid)
-				break
-	if de_otro:
-		raise RuntimeError(f"close_from_parts: partes de otro render (unidad cambiada): {', '.join(sorted(set(de_otro))[:6])}")
-	# Una parte con unidades fallidas NO se cierra salvo que estén en cuarentena
-	# declarada: cerrar con ella sería sellar un hueco como si estuviera completo.
-	rotas = []
-	for pid, d in found.items():
-		failed = set(d.get("failed_units") or [])
-		quarantined = set((d.get("quarantined") or {}).keys())
-		if (d.get("degraded") or failed) and not (failed and failed <= quarantined):
-			rotas.append(pid)
-	if rotas:
-		# S-06 (2-dic): el número de intentos es el dato que convierte el bloqueo
-		# silencioso en una decisión («ya lo intentó N veces, ¿cuarentena o subir
-		# techo?»). Sin él, cada noche la misma línea sin historia.
-		intentos = max(
-			(max((int(v or 0) for v in (found[p].get("tries") or {}).values()), default=0) for p in rotas),
-			default=0,
-		)
-		raise RuntimeError(f"close_from_parts: partes con unidades fallidas sin cuarentena: {', '.join(sorted(rotas)[:6])} (intentos {intentos})")
-	# Unidades en cuarentena declarada: el cierre las admite (hueco explícito,
-	# nunca silencioso) y las sella en `_meta.unannotatable`.
-	unannotatable: Dict[str, Any] = {}
-	for pid, d in found.items():
-		for unit, meta_q in (d.get("quarantined") or {}).items():
-			unannotatable[unit] = {**meta_q, "part": pid}
-	engines = {str(d.get("engine") or "") for d in found.values()} - {""}
-	prompts = {str(d.get("prompt") or "") for d in found.values()} - {""}
-	versiones_prompt = sorted(prompts)
-	if len(engines) > 1:
-		raise RuntimeError(f"close_from_parts: engines mezclados: {sorted(engines)}")
-	if len(prompts) > 1:
+	diagnostico = close_blockers(root, dir_rel)
+	if diagnostico["blockers"]:
+		raise RuntimeError(f"close_from_parts: {diagnostico['blockers'][0]}")
+	found: Dict[str, Dict[str, Any]] = diagnostico["found"]
+	versiones_prompt = list(diagnostico["prompts"])
+	engines = set(diagnostico["engines"])
+	if diagnostico["mixed_prompts"]:
 		# 2026-12-02 (`ddf62`): procedencia, no frescura — el mismo criterio que
 		# `part_done` ya aplica. Una parte se anotó antes del salto de prompt y
-		# las demás después; el material (arriba) no cambió, así que las notas
-		# son válidas. Abortar aquí dejaba la sesión bloqueada para siempre: 46
-		# notas en disco que `_meta` no declaraba (79 vs 125) y el invariante
-		# avisando cada noche. Se cierra y la procedencia queda escrita.
+		# las demás después; el material no cambió, así que las notas son
+		# válidas. Abortar dejaba la sesión bloqueada para siempre: 46 notas en
+		# disco que `_meta` no declaraba (79 vs 125) y el invariante avisando
+		# cada noche. Se cierra y la procedencia queda escrita.
 		logger.warning(
 			"close_from_parts: %s partes con %d versiones de prompt (%s); el material no cambió — se cierra igual",
 			dir_rel,
@@ -774,6 +808,13 @@ def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> 
 
 	units = work_units(base)
 	permitidos = {f"{int(u.nnn):03d}" for u in units} if units else set()
+	# Unidades en cuarentena declarada: el cierre las admite (hueco explícito,
+	# nunca silencioso) y las sella en `_meta.unannotatable`.
+	unannotatable: Dict[str, Any] = {}
+	for pid, d in found.items():
+		for unit, meta_q in (d.get("quarantined") or {}).items():
+			unannotatable[unit] = {**meta_q, "part": pid}
+	expected = diagnostico["expected"]
 	notes, removed = [], 0
 	for f in sorted(ann.glob("*.md")):
 		if permitidos and f.name[:3] not in permitidos:

@@ -49,6 +49,29 @@
   reintenta una vez con un 50 % más de margen; si vuelve a cortarse, el pase
   **aborta sin tocar disco** — también cuando el array cierra por casualidad
   (antes se perdían ideas con un warning). *AD-144*.
+- **[NEW] `memento_diagnose.py`: el diagnóstico de una hoja es una herramienta,
+  no un script por noche.** Estado sin GPU (notas vs `_meta`, parcial huérfano,
+  heridas con `tries`, motores/prompts) y **qué bloquea el cierre** con la misma
+  función que ejecuta el cierre (`close_blockers`, extraída de
+  `close_from_parts`); `--bank` para el barrido; `--probe` para reproducir la
+  extracción con el pase real, clasificar cada respuesta como el parser
+  (array / objeto suelto / corte / forma inválida), etiquetar qué prompt la
+  produjo y guardar los crudos. En vivo destapó que K2 devuelve formas distintas
+  con el mismo trozo (`objeto-suelto`, `array(7)`, `objeto-suelto`). *AD-161*.
+- **[FIX] El parser no tira ideas buenas y la forma inválida también se media.**
+  El contador de llaves miraba dentro de las cadenas: un array **completo** de 9
+  ideas se descartaba como «truncado» porque una nota citaba un `{` suelto
+  (`e87060c6`). Ahora se parsea primero y, si parsea, sólo `last_truncated()`
+  puede declarar un corte. Y un objeto con JSON roto (comilla sin escapar,
+  `dccd5137`) deja de matar la hoja sin reintento: `MalformedResponseError`
+  (subclase de `ValueError`) viaja por el troceo de rescate y el mensaje dice
+  **dónde** falla el JSON. *AD-160*.
+- **[FIX] El cierre por partes es frescura; la procedencia vive al lado.** Un
+  salto de prompt entre hojas (`ddf62`: una anterior a S-05, tres posteriores)
+  bloqueaba el cierre para siempre aunque el material no hubiera cambiado, con
+  46 notas en disco que `_meta` no declaraba. Ahora se cierra (mismo criterio que
+  `part_done`), `_meta` sella la versión **vigente** y `annotate_prompt_versions`
+  guarda la real. Los motores mezclados siguen bloqueando. *AD-160*.
 - **[CHANGE] El nocturno deja de tener presupuesto: procesa todo lo pendiente,
   tarde lo que tarde.** `MEMENTO_AGENTIC_NIGHT_LIMIT` y
   `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT` pasan de `30`/`3000` a **`0`** (sin tope).

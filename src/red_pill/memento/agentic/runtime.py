@@ -321,6 +321,19 @@ def distill_max_tokens(default: int = 2048) -> int:
 	return default
 
 
+def annotate_extract_prompt_ids() -> Tuple[str, str]:
+	"""Los DOS prompts de extracción (work, social) de la variante vigente.
+
+	2-dic-2026: la tabla vivía dentro de `_extract`, y el diagnóstico
+	(`scripts/memento_diagnose.py`) la necesitaba para etiquetar qué prompt
+	produjo cada respuesta. Una sola fuente: si la variante cambia, cambia aquí.
+	"""
+	return {
+		"v3": ("annotate_work_user_v3", "annotate_social_user_v3"),
+		"v2": ("annotate_work_user_v2", "annotate_social_user_v2"),
+	}.get(annotate_prompt_set(), ("annotate_work_user", "annotate_social_user"))
+
+
 def annotate_prompt_set() -> str:
 	"""Variante de prompts de ANNOTATE que debe usar el juez actual.
 
