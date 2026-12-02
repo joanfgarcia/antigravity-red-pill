@@ -292,13 +292,14 @@ def annotate_session(
 						idea["nnn"] = nnn
 						idea["flags"] = quality_flags(idea["text"])
 						ideas.append(idea)
-				except runtime.TruncatedResponseError as exc:
+				except (runtime.TruncatedResponseError, runtime.MalformedResponseError) as exc:
 					failed_chunks += 1
 					last_error = str(exc)[:300]
 					logger.warning(
-						"annotate %s: split %s truncado sin margen tras el troceo (%s) — se marca failed y se sigue",
+						"annotate %s: split %s sin margen tras el troceo (%s: %s) — se marca failed y se sigue",
 						dir_rel,
 						key,
+						type(exc).__name__,
 						last_error,
 					)
 			fresh_splits[key] = {
@@ -655,6 +656,23 @@ def _annotated_turns(root: Path, dir_rel: str) -> Optional[int]:
 		return None
 
 
+def _prompt_version_vigente(versiones: Sequence[str]) -> Optional[str]:
+	"""Versión con la que se sella `_meta`: la VIGENTE, no la de una parte vieja.
+
+	`_meta.annotate_prompt_version` es **frescura** (la compara `_annotate_fresh`),
+	no un acta. Sellar la de la parte más antigua reencolaba la sesión y repetía
+	trabajo; es el mismo criterio que `part_done` (procedencia no invalida). La
+	procedencia real queda en `annotate_prompt_versions`.
+	"""
+	try:
+		actual = runtime.annotate_prompt_version()
+	except Exception:
+		actual = ""
+	if actual:
+		return actual
+	return versiones[0] if versiones else None
+
+
 def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> float:
 	"""Cierra una sesión **desde sus partes**, sin volver a llamar al modelo.
 
@@ -737,10 +755,22 @@ def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> 
 			unannotatable[unit] = {**meta_q, "part": pid}
 	engines = {str(d.get("engine") or "") for d in found.values()} - {""}
 	prompts = {str(d.get("prompt") or "") for d in found.values()} - {""}
+	versiones_prompt = sorted(prompts)
 	if len(engines) > 1:
 		raise RuntimeError(f"close_from_parts: engines mezclados: {sorted(engines)}")
 	if len(prompts) > 1:
-		raise RuntimeError("close_from_parts: prompts mezclados entre partes")
+		# 2026-12-02 (`ddf62`): procedencia, no frescura — el mismo criterio que
+		# `part_done` ya aplica. Una parte se anotó antes del salto de prompt y
+		# las demás después; el material (arriba) no cambió, así que las notas
+		# son válidas. Abortar aquí dejaba la sesión bloqueada para siempre: 46
+		# notas en disco que `_meta` no declaraba (79 vs 125) y el invariante
+		# avisando cada noche. Se cierra y la procedencia queda escrita.
+		logger.warning(
+			"close_from_parts: %s partes con %d versiones de prompt (%s); el material no cambió — se cierra igual",
+			dir_rel,
+			len(versiones_prompt),
+			", ".join(v[:14] for v in versiones_prompt),
+		)
 
 	units = work_units(base)
 	permitidos = {f"{int(u.nnn):03d}" for u in units} if units else set()
@@ -787,7 +817,8 @@ def close_from_parts(root: Path, dir_rel: str, session_id: str, source: str) -> 
 		"annotated_at": datetime.now(timezone.utc).isoformat(),
 		"engine": next(iter(engines), None),
 		"trust": runtime.model_trust(),
-		"annotate_prompt_version": next(iter(prompts), None),
+		"annotate_prompt_version": _prompt_version_vigente(versiones_prompt),
+		"annotate_prompt_versions": versiones_prompt,
 		"identity_bio_source": None,
 		"voice_rewrite": True,
 		"splits": len(units),

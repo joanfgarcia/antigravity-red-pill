@@ -954,6 +954,18 @@ class TruncatedResponseError(RuntimeError):
 	"""
 
 
+class MalformedResponseError(ValueError):
+	"""JSON cerrado pero ilegible: la forma está, el contenido no parsea.
+
+	2026-12-02: el caso real de la noche 2 fue un objeto suelto
+	(`{"text": ...}`) con una comilla sin escapar dentro del texto. No es un
+	corte (el modelo terminó con `finish_reason=stop`) ni una lista vacía: es una
+	respuesta corrupta, y hasta hoy mataba la parte entera sin reintento porque
+	`extract_resilient` solo media para `TruncatedResponseError`. Hereda de
+	`ValueError` para no romper a quien ya capturaba el error de forma.
+	"""
+
+
 def unclosed_json_array(text: str) -> bool:
 	"""True si el texto abre un array JSON que no cierra (respuesta truncada).
 

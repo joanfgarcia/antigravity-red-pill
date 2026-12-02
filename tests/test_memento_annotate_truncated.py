@@ -281,3 +281,88 @@ def test_ideas_or_raise_distingue_array_vacio_de_respuesta_ilegible():
 		annotation_phases._ideas_or_raise("no puedo anotar esto", "p")
 	with pytest.raises(runtime.TruncatedResponseError):
 		annotation_phases._ideas_or_raise('{"text": "cortado sin cerrar', "p")
+
+
+def test_array_completo_con_llave_suelta_en_una_nota_no_es_un_corte():
+	"""2-dic (noche 2 de T-03): el heurístico de llaves miraba dentro de las cadenas.
+
+	Medido en `e87060c6`: un array de 9 ideas, `finish_reason=stop`, se tiraba
+	como "truncado" porque una nota citaba un `{` suelto (código / JSON de
+	ejemplo). El troceo de rescate no lo arregla: el `{` sigue ahí. Sobre una
+	respuesta que parsea, manda `last_truncated()`, no el contador.
+	"""
+	from red_pill.memento.agentic import annotation_phases
+
+	raw = json.dumps(
+		[
+			{"text": "Joan dejó un `{` suelto citando un fragmento de código", "significance": 0.8},
+			{"text": "otra idea limpia", "significance": 0.7},
+		],
+		ensure_ascii=False,
+	)
+	assert annotation_phases._unclosed_json_object(raw) is True  # el heurístico se engaña
+	ideas = annotation_phases._ideas_or_raise(raw, "p")
+
+	assert len(ideas) == 2
+
+
+def test_objeto_suelto_valido_con_llave_dentro_se_acepta():
+	"""El objeto suelto de K2 sigue entrando: una fila válida sin envolver."""
+	from red_pill.memento.agentic import annotation_phases
+
+	ideas = annotation_phases._ideas_or_raise('{"text": "idea con un { y un } dentro"}', "p")
+
+	assert len(ideas) == 1
+	assert ideas[0]["text"].startswith("idea con un {")
+
+
+def test_objeto_ilegible_es_forma_invalida_y_dice_donde_falla():
+	"""Comilla sin escapar = JSON cerrado pero roto: `MalformedResponseError`.
+
+	Antes moría como `ValueError` genérico y, al no ser `TruncatedResponseError`,
+	`extract_resilient` no lo mediaba: la hoja entera caía sin reintento
+	(`dccd5137`). El mensaje lleva la posición del defecto para que la herida lo
+	cuente sin guardar la respuesta entera.
+	"""
+	from red_pill.memento.agentic import annotation_phases
+
+	raw = '{"text": "Joan dijo "esto" sin escapar", "significance": 0.8}'
+
+	with pytest.raises(runtime.MalformedResponseError, match="Defecto:.*columna"):
+		annotation_phases._ideas_or_raise(raw, "p")
+	# Compatibilidad: quien capturaba ValueError sigue capturándolo.
+	assert issubclass(runtime.MalformedResponseError, ValueError)
+
+
+def test_extract_resilient_trocea_tambien_si_la_forma_es_invalida(monkeypatch):
+	"""La forma inválida entra por la misma puerta que el corte (2-dic)."""
+	from red_pill.memento.agentic import annotation_phases
+
+	exitos = []
+
+	def _fake_extract(_transport, content):
+		if len(content) > 3000:
+			raise runtime.MalformedResponseError("objeto con comilla sin escapar")
+		exitos.append(len(content))
+		return [{"text": f"idea-{len(content)}"}]
+
+	monkeypatch.setattr(annotation_phases, "_extract", _fake_extract)
+
+	content = ("## 2026-09-01 — Usuario\n" + "contenido denso. " * 40 + "\n") * 12
+	ideas = annotation_phases.extract_resilient(None, content)
+
+	assert exitos and all(size <= 3000 for size in exitos)
+	assert len(ideas) == len(exitos) > 1
+
+
+def test_forma_invalida_por_debajo_del_minimo_se_propaga(monkeypatch):
+	"""Sin margen para trocear, no se acepta basura: la herida sube."""
+	from red_pill.memento.agentic import annotation_phases
+
+	def _siempre_roto(_transport, _content):
+		raise runtime.MalformedResponseError("objeto roto")
+
+	monkeypatch.setattr(annotation_phases, "_extract", _siempre_roto)
+
+	with pytest.raises(runtime.MalformedResponseError):
+		annotation_phases.extract_resilient(None, "x" * 5000, min_chars=1200)

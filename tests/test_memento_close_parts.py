@@ -174,3 +174,27 @@ def test_cierre_rechaza_una_unidad_cambiada(tmp_path):
 	split.write_text("> [!ref] memento/index.md#l1-10\n\nbloque REESCRITO\n", encoding="utf-8")
 	with pytest.raises(RuntimeError, match="unidad cambiada"):
 		close_from_parts(root, _DIR, "opencode:ses_x", "opencode")
+
+
+def test_cierra_con_prompts_mezclados_y_deja_la_procedencia(tmp_path):
+	"""2-dic (`ddf62`): un salto de prompt entre partes no invalida el material.
+
+	Una parte se anotó antes del bump (S-05) y las demás después. Abortar dejaba
+	la sesión bloqueada para siempre, con 46 notas en disco que `_meta` no
+	declaraba. Se cierra; la versión que sella es la VIGENTE (frescura) y la
+	procedencia real queda en `annotate_prompt_versions`.
+	"""
+	from red_pill.memento.agentic import runtime
+
+	root = _sesion(tmp_path)
+	p = root / _DIR / "annotate" / "_parts" / "cycle-001__part-02.json"
+	d = json.loads(p.read_text(encoding="utf-8"))
+	d["prompt"] = "p1:viejita"
+	p.write_text(json.dumps(d), encoding="utf-8")
+
+	close_from_parts(root, _DIR, "opencode:ses_x", "opencode")
+	meta = json.loads((root / _DIR / "annotate" / "_meta.json").read_text(encoding="utf-8"))
+
+	assert meta["notas"] == 2
+	assert meta["annotate_prompt_versions"] == ["p1:viejita", "p1:x"]
+	assert meta["annotate_prompt_version"] == runtime.annotate_prompt_version()

@@ -37,8 +37,28 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 	2026-11-27: también se levanta si el transporte marcó truncado **aunque el
 	array haya cerrado** — un corte que cierra por casualidad perdía ideas en
 	silencio (solo quedaba un warning).
+
+	2026-12-02 (medido en la noche 2 de T-03): **primero se parsea, después se
+	juzga la forma**. `_unclosed_json_object` cuenta llaves sin mirar las cadenas
+	y por eso leía como corte un array COMPLETO de 9 ideas cuando una nota citaba
+	un `{` suelto (código, JSON de ejemplo); el troceo de rescate tiraba esas 9
+	ideas y la parte sellaba herida. Sobre una respuesta que ya parsea, los
+	contadores de llaves no mandan: manda `last_truncated()` (lo que vio el
+	transporte). Si nada parsea, el mismo contador distingue corte de basura.
 	"""
 	ideas = runtime._extract_json_array(raw)
+	if ideas is None:
+		# K2 a veces devuelve UNA idea como objeto suelto (`{"text": ...}`) en vez
+		# de `[{...}]`. Es una fila válida sin envolver: se acepta, no se pierde.
+		ideas = _object_as_ideas(raw)
+	if ideas is not None:
+		if runtime.last_truncated():
+			raise runtime.TruncatedResponseError(
+				f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
+				f" — se aborta el pase sin podar notas."
+				f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking)."
+			)
+		return ideas
 	if runtime.unclosed_json_array(raw) or runtime.last_truncated() or _unclosed_json_object(raw):
 		raise runtime.TruncatedResponseError(
 			f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
@@ -48,18 +68,29 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 	# 1-dic: `None` (sin array) NO es una lista vacía. Antes se devolvía `[]` y
 	# una respuesta ilegible o una negativa se sellaba como "0 notas", idéntica a
 	# "no había nada relevante". Un `[]` explícito sí es vacío legítimo.
-	if ideas is None:
-		# K2 a veces devuelve UNA idea como objeto suelto (`{"text": ...}`) en vez
-		# de `[{...}]`. Es una fila válida sin envolver: se acepta, no se pierde.
-		ideas = _object_as_ideas(raw)
-	if ideas is None:
-		snippet = " ".join(str(raw).split())[:200]
-		raise ValueError(
-			f"respuesta sin array de ideas en {prompt_id}: no se puede distinguir "
-			f"'nada relevante' de un fallo de parseo — se aborta sin tocar notas. "
-			f"Respuesta: {snippet!r}"
-		)
-	return ideas
+	# 2-dic: con la forma presente pero ilegible, el error dice DÓNDE falla el
+	# JSON (antes solo los 200 primeros chars, y el defecto se perdía).
+	snippet = " ".join(str(raw).split())[:400]
+	raise runtime.MalformedResponseError(
+		f"respuesta sin array de ideas en {prompt_id}: no se puede distinguir "
+		f"'nada relevante' de un fallo de parseo — se aborta sin tocar notas. "
+		f"Defecto: {_json_defect(raw)}. Respuesta: {snippet!r}"
+	)
+
+
+def _json_defect(raw: str) -> str:
+	"""Dónde falla el JSON (mensaje y posición), para que la herida lo diga."""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start = min((i for i in (text.find("["), text.find("{")) if i >= 0), default=-1)
+	if start < 0:
+		return "sin JSON (ni '[' ni '{')"
+	try:
+		json.loads(text[start:])
+	except json.JSONDecodeError as exc:
+		return f"{exc.msg} (línea {exc.lineno}, columna {exc.colno}, char {exc.pos})"
+	except Exception:
+		return "JSON ilegible"
+	return "JSON válido con texto después del cierre"
 
 
 def _object_as_ideas(raw: str) -> Optional[List[Dict[str, Any]]]:
@@ -78,7 +109,12 @@ def _object_as_ideas(raw: str) -> Optional[List[Dict[str, Any]]]:
 
 
 def _unclosed_json_object(raw: str) -> bool:
-	"""¿El modelo abrió un objeto y no lo cerró? (corte, no lista vacía)."""
+	"""¿El modelo abrió un objeto y no lo cerró? (corte, no lista vacía).
+
+	Cuenta llaves sobre el texto CRUDO, sin distinguir cadenas: un `{` citado
+	dentro de una nota lo engaña. Por eso **solo vale cuando nada parseó**
+	(`_ideas_or_raise`); sobre una respuesta válida manda `last_truncated()`.
+	"""
 	text = runtime._strip_code_fence(str(raw))
 	start = text.find("{")
 	if start < 0:
@@ -93,7 +129,7 @@ def _unclosed_json_object(raw: str) -> bool:
 
 
 def extract_resilient(transport: runtime.Transport, content: str, *, min_chars: int = _MIN_TRUNCATED_CHARS) -> List[Dict[str, Any]]:
-	"""Extrae ideas de un trozo; si el modelo se corta, lo reduce por la mitad.
+	"""Extrae ideas de un trozo; si el modelo se corta **o responde roto**, lo reduce por la mitad.
 
 	2026-11-28: medido sobre la sesión que truncó (f7df55b2), el corte es VOLUMEN:
 	un trozo de 8.000 chars produce ~52 notas (≈3.500 tokens de salida), más de
@@ -103,17 +139,24 @@ def extract_resilient(transport: runtime.Transport, content: str, *, min_chars: 
 	(`balanced_chunks`) que sí caben. La recursión para en `min_chars`; por
 	debajo, el corte se propaga y el pase aborta sin tocar disco (igual que
 	antes: nunca se poda con material truncado).
+
+	2026-12-02: la forma inválida (`MalformedResponseError`) entra por la misma
+	puerta. Antes solo se mediaba para el corte, así que un objeto con una
+	comilla sin escapar mataba la hoja entera sin reintento — la herida de
+	`dccd5137`. Media respuesta = menos superficie para que vuelva a salir mal; si
+	aun así falla, se propaga igual (nunca se acepta basura como resultado).
 	"""
 	try:
 		return _extract(transport, content)
-	except runtime.TruncatedResponseError:
+	except (runtime.TruncatedResponseError, runtime.MalformedResponseError) as exc:
 		if len(content) <= min_chars:
 			raise
 		parts = balanced_chunks(content, (len(content) + 1) // 2)
 		if len(parts) < 2 or any(len(part) >= len(content) for part in parts):
 			raise
 		logger.warning(
-			"annotate: respuesta truncada con %d chars; se reintenta en %d trozos (%s chars)",
+			"annotate: %s con %d chars; se reintenta en %d trozos (%s chars)",
+			"respuesta truncada" if isinstance(exc, runtime.TruncatedResponseError) else "respuesta con forma inválida",
 			len(content),
 			len(parts),
 			"+".join(str(len(part)) for part in parts),
