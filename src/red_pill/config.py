@@ -464,11 +464,36 @@ class RedPillConfig(BaseSettings):
 	# planificación; "none" = solo leer el panel, sin tocar nada. La directiva
 	# del despertar incluye esta lista; el agente solo contribuye a lo declarado.
 	AWAKENING_PLANNER_ACCESS: str = "planner"
-	# AWAKENING_TIMEOUT (s): techo duro del despertar autónomo (A-5, AWAKEN-002).
-	# Default 600s (10 min). Recomendado 2700-3600 (45-60 min) una vez el despertar
-	# herede el latido (heartbeat D21): sin latido, un techo alto deja colgado al
-	# agente comiéndose la cuota. El despertar auto-empaqueta lo largo en dag_job.
-	AWAKENING_TIMEOUT: int = int(os.getenv("AWAKENING_TIMEOUT", "600"))
+	# AWAKENING_TIMEOUT (s): techo TOTAL del despertar autónomo (A-5, AWAKEN-002;
+	# AWAKEN-003). No es por intento: se reparte entre los targets del cascade y
+	# los retries, que heredan el mismo deadline. Default 900 s — medido el
+	# 2026-12-02 sobre 70 despertares de 30 días: media 336 s, mediana 300 s,
+	# p95 781 s, máx 875 s (600 s de flash agotado + ~275 s de pro). 600 s
+	# perdía 4 de esos 70 rescates. El agente auto-empaqueta lo largo en dag_job.
+	# Parametrizable: si la distribución se mueve, se cambia aquí y en el .env.
+	AWAKENING_TIMEOUT: int = int(os.getenv("AWAKENING_TIMEOUT", "900"))
+
+	@field_validator("AWAKENING_TIMEOUT")
+	@classmethod
+	def _awakening_timeout_valid(cls, v: int) -> int:
+		if int(v) < 1:
+			raise ValueError("AWAKENING_TIMEOUT debe ser >= 1 segundo")
+		return int(v)
+
+	# AWAKENING_MIN_REMAINING_RATIO: regla del 50 % (AWAKEN-003). Antes de
+	# arrancar otro target/retry: si (deadline_at - now) < ratio × T, el
+	# despertar se da por fallido; no se quema otro modelo con las sobras.
+	AWAKENING_MIN_REMAINING_RATIO: float = float(os.getenv("AWAKENING_MIN_REMAINING_RATIO", "0.5"))
+
+	@field_validator("AWAKENING_MIN_REMAINING_RATIO")
+	@classmethod
+	def _awakening_min_remaining_ratio_valid(cls, v: float) -> float:
+		# 0 = siempre permite otro intento; 1 = solo con el techo intacto.
+		# Fuera de [0, 1] la regla deja de tener sentido geométrico.
+		if not 0.0 <= float(v) <= 1.0:
+			raise ValueError("AWAKENING_MIN_REMAINING_RATIO debe estar en [0, 1]")
+		return float(v)
+
 	# MEDIA_COMPOSITION_POLICY: política ante composición/capability NO soportada por el modelo del elenco media
 	# (docs/CORE/MEDIA_MODELS.md, RFC-HARNESS-004 §composición):
 	#   compatible (def) → avisa (warning) y renderiza ignorando ese valor (fail-soft);

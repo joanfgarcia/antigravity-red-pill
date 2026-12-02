@@ -244,7 +244,7 @@ elif config_says_disabled AND service_is_running:
 | **Idle check** | `is_ide_idle()` multi-signal | ignores `awakening`-origin opencode sessions |
 | **Worker** | Processes AWAKENING via Flash | Budget Guard: 8 productive/day (silence does not count) |
 | **Identity** | Loads identity `mode=low` (~530 tokens) | Persona cache |
-| **Timeout** | Cuts execution after 600s | Timeout enforced |
+| **Timeout** | Cuts execution after 900s total (targets + retries) | Deadline persisted; 50 % gate |
 | **Tool cap** | Limits to 40 tool calls | Advisory (prompt) |
 
 **Maximum daily cost**: 8 × (~1,280 tokens identity + ~variable work) ≈ **~50K tokens/day** on Flash.
@@ -494,7 +494,7 @@ class ServiceSentinelPlugin(BaseSentinelPlugin):
 | **No autonomous drain** | `AUTONOMOUS_AGY_ENABLED=False` (global gate) | worker.py:103 |
 | **AWAKENING budget** | `MAX_AWAKENINGS_PER_DAY=8` + execution_ledger | worker.py |
 | **Task circuit breaker** | 3 attempts → FRUSTRATED | CognitiveQueueManager |
-| **Flash timeout** | 600s (AWAKENINGs), 120s (Telegram) | worker.py |
+| **Flash timeout** | 900s total (AWAKENINGs), 120s (Telegram) | worker.py |
 | **OOM Shield** | `systemd-run -p MemoryMax=10G` | sovereign.py, executor.py |
 | **Samantha ephemeral** | Boot → work → shutdown | samantha_on_demand.py |
 | **Config hot-reload** | Sentinel reconciles every hour | service_base.py |
@@ -778,7 +778,7 @@ elif config_says_disabled AND service_is_running:
 | **Idle check** | `is_ide_idle()` multi-señal | ignora sesiones opencode de origen `awakening` |
 | **Worker** | Procesa AWAKENING vía Flash | Budget Guard: 8 productivos/día (el silencio no cuenta) |
 | **Identity** | Carga identidad `mode=low` (~530 tokens) | Cache de persona |
-| **Timeout** | Corta ejecución tras 600s | Timeout enforced |
+| **Timeout** | Corta ejecución tras 900s totales (targets + retries) | Deadline persistido; corte al 50 % |
 | **Tool cap** | Limita a 40 tool calls | Advisory (prompt) |
 
 **Coste diario máximo**: 8 × (~1,280 tokens identidad + ~variable trabajo) ≈ **~50K tokens/día** en Flash.
@@ -1028,7 +1028,7 @@ class ServiceSentinelPlugin(BaseSentinelPlugin):
 | **No-drain autónomo** | `AUTONOMOUS_AGY_ENABLED=False` (gate global) | worker.py:103 |
 | **Budget AWAKENINGs** | `MAX_AWAKENINGS_PER_DAY=8` + execution_ledger | worker.py |
 | **Circuit breaker tareas** | 3 intentos → FRUSTRATED | CognitiveQueueManager |
-| **Timeout Flash** | 600s (AWAKENINGs), 120s (Telegram) | worker.py |
+| **Timeout Flash** | 900s total (AWAKENINGs), 120s (Telegram) | worker.py |
 | **OOM Shield** | `systemd-run -p MemoryMax=10G` | sovereign.py, executor.py |
 | **Samantha ephemeral** | Boot → trabajo → shutdown | samantha_on_demand.py |
 | **Config hot-reload** | Sentinel reconcilia cada hora | service_base.py |

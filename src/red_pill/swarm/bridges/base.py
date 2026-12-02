@@ -45,6 +45,14 @@ class ConversationResult:
 	response: str
 	model: Optional[str] = None
 	error: Optional[str] = None
+	# AWAKEN-003 telemetry: why the attempt failed and whether it consumed LLM.
+	# `failure_class` is a closed vocabulary (see bridges/opencode.py); `consumed`
+	# is None when the backend cannot prove it either way (the caller then counts
+	# conservatively). tokens_* are best-effort, when the backend can read them.
+	failure_class: Optional[str] = None
+	consumed: Optional[bool] = None
+	tokens_in: Optional[int] = None
+	tokens_out: Optional[int] = None
 	# Accumulated stdout length — used for prefix-stripping in multi-turn
 	accumulated_len: int = 0
 

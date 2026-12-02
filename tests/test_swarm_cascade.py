@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from red_pill.config import BridgeTarget, RedPillConfig
 from red_pill.swarm.bridges import BackendType, BridgeCapabilities, ConversationResult
-from red_pill.swarm.bridges.cascade import AllModelsExhausted, CascadeBridge, NoModelsConfigured
+from red_pill.swarm.bridges.cascade import AllModelsExhausted, BudgetExhausted, CascadeBridge, NoModelsConfigured
 
 
 class _FakeBridge:
@@ -259,3 +259,87 @@ class TestRegressionGuardD3:
 			'Añade "timeout":300 al primario.'
 		)
 		assert primario["timeout"] >= 300, f"Primario timeout={primario['timeout']} < 300s — no es generoso (D14)."
+
+
+class _SlowFakeBridge(_FakeBridge):
+	"""Fake que avanza un reloj mutable: simula el tiempo consumido por un target."""
+
+	def __init__(self, clock, advance, **kwargs):
+		super().__init__(**kwargs)
+		self._clock = clock
+		self._advance = advance
+
+	def prompt(self, *args, **kwargs):
+		res = super().prompt(*args, **kwargs)
+		self._clock["now"] += self._advance
+		return res
+
+
+class TestCascadeTotalDeadline:
+	"""AWAKEN-003: el techo es total y la regla del 50 % corta los intentos."""
+
+	def test_next_target_receives_remaining_total(self):
+		clock = {"now": 1000.0}
+		first = _SlowFakeBridge(clock, 200, ok=False, error="boom")
+		second = _FakeBridge(ok=True)
+		built = {"claude": first, "agy": second}
+		with (
+			patch("red_pill.swarm.bridges.factory.create_bridge", side_effect=lambda b: built[b]),
+			patch("red_pill.swarm.bridges.cascade.time.time", side_effect=lambda: clock["now"]),
+		):
+			res = CascadeBridge(_targets({"backend": "claude"}, {"backend": "agy"})).prompt(
+				"hi", timeout=600, deadline_at=1000.0 + 600, min_remaining_ratio=0.5
+			)
+		assert res.ok and res.response == "ok-response"
+		assert first.last_timeout == 600
+		assert second.last_timeout == 400, "el segundo target recibe los 400 s que quedan"
+
+	def test_below_half_budget_does_not_start_next_target(self):
+		clock = {"now": 1000.0}
+		first = _SlowFakeBridge(clock, 400, ok=False, error="boom")
+		second = _FakeBridge(ok=True)
+		built = {"claude": first, "agy": second}
+		with (
+			patch("red_pill.swarm.bridges.factory.create_bridge", side_effect=lambda b: built[b]),
+			patch("red_pill.swarm.bridges.cascade.time.time", side_effect=lambda: clock["now"]),
+		):
+			with pytest.raises(BudgetExhausted) as exc:
+				CascadeBridge(_targets({"backend": "claude"}, {"backend": "agy"})).prompt(
+					"hi", timeout=600, deadline_at=1000.0 + 600, min_remaining_ratio=0.5
+				)
+		assert second.calls == 0, "200 s restantes < 300 s (50 %) → no hay segundo intento"
+		assert exc.value.remaining_s == 200 and exc.value.threshold_s == 300
+		assert len(exc.value.failures) == 1
+
+	def test_expired_deadline_never_builds_a_target(self):
+		clock = {"now": 1000.0}
+		fb = _FakeBridge(ok=True)
+		with (
+			patch("red_pill.swarm.bridges.factory.create_bridge", side_effect=lambda b: fb),
+			patch("red_pill.swarm.bridges.cascade.time.time", side_effect=lambda: clock["now"]),
+		):
+			with pytest.raises(BudgetExhausted):
+				CascadeBridge(_targets({"backend": "claude"})).prompt("hi", timeout=900, deadline_at=999.0, min_remaining_ratio=0.5)
+		assert fb.calls == 0
+
+	def test_per_target_cap_still_wins_inside_budget(self):
+		clock = {"now": 1000.0}
+		fb = _FakeBridge(ok=True)
+		with (
+			patch("red_pill.swarm.bridges.factory.create_bridge", side_effect=lambda b: fb),
+			patch("red_pill.swarm.bridges.cascade.time.time", side_effect=lambda: clock["now"]),
+		):
+			CascadeBridge(_targets({"backend": "claude", "timeout": 45})).prompt("hi", timeout=600, deadline_at=1000.0 + 600, min_remaining_ratio=0.5)
+		assert fb.last_timeout == 45
+
+	def test_target_timeout_cannot_exceed_remaining(self):
+		clock = {"now": 1000.0}
+		fb = _FakeBridge(ok=True)
+		with (
+			patch("red_pill.swarm.bridges.factory.create_bridge", side_effect=lambda b: fb),
+			patch("red_pill.swarm.bridges.cascade.time.time", side_effect=lambda: clock["now"]),
+		):
+			CascadeBridge(_targets({"backend": "claude", "timeout": 5000})).prompt(
+				"hi", timeout=600, deadline_at=1000.0 + 600, min_remaining_ratio=0.5
+			)
+		assert fb.last_timeout == 600

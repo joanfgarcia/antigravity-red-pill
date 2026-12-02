@@ -46,7 +46,9 @@ def _seed_events_db(db_path: Path) -> None:
 			channel_user_id TEXT, cascade_id TEXT, title TEXT);
 		CREATE TABLE execution_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, exec_type TEXT,
 			status TEXT, conversation_id TEXT, started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-			duration_s REAL, response_len INTEGER DEFAULT 0, counted INTEGER DEFAULT 1);
+			duration_s REAL, response_len INTEGER DEFAULT 0, counted INTEGER DEFAULT 1,
+			message_id INTEGER, deadline_at REAL, failure_class TEXT, failure_detail TEXT,
+			tokens_in INTEGER, tokens_out INTEGER, consumed INTEGER);
 		CREATE TABLE system_health (service_name TEXT PRIMARY KEY, last_heartbeat TIMESTAMP);
 		CREATE TABLE dead_letters (id INTEGER PRIMARY KEY AUTOINCREMENT, original_table TEXT,
 			original_id INTEGER, channel TEXT, channel_user_id TEXT, payload TEXT, error_reason TEXT);

@@ -16,6 +16,7 @@ this code path only runs when the operator opts in.
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from .base import AgentBridge, BackendType, BridgeCapabilities, ConversationResult
@@ -43,13 +44,42 @@ class AllModelsExhausted(CascadeError):
 	"""Every target in the cascade failed — no model available / with quota.
 
 	`errors` is the ordered list of (target, error_message) so the caller can
-	build a user-facing message with the pertinent reason per model.
+	build a user-facing message with the pertinent reason per model. `failures`
+	keeps the structured `ConversationResult` (failure_class/consumed/tokens) so
+	the AWAKENING budget can decide from evidence, not from a string.
 	"""
 
-	def __init__(self, errors: List[Tuple["BridgeTarget", str]]):
+	def __init__(self, errors: List[Tuple["BridgeTarget", str]], failures: Optional[list] = None):
 		self.errors = errors
+		self.failures = list(failures or [])
 		detail = "; ".join(f"{_label(t)}: {e}" for t, e in errors) or "no targets"
 		super().__init__(f"all cascade targets failed → {detail}")
+
+
+class BudgetExhausted(CascadeError):
+	"""Not enough time left to start another target (AWAKEN-003).
+
+	Raised BEFORE building/launching a target when `deadline_at - now` is below
+	`min_remaining_ratio × total`. The message is killed instead of burning the
+	leftovers on a model that cannot finish. `failures` carries the attempts
+	already made so the caller can record whether they consumed LLM.
+	"""
+
+	def __init__(
+		self,
+		errors: List[Tuple["BridgeTarget", str]],
+		*,
+		remaining_s: float,
+		total_s: float,
+		threshold_s: float,
+		failures: Optional[list] = None,
+	):
+		self.errors = errors
+		self.failures = list(failures or [])
+		self.remaining_s = remaining_s
+		self.total_s = total_s
+		self.threshold_s = threshold_s
+		super().__init__(f"budget exhausted: {remaining_s:.0f}s remaining < {threshold_s:.0f}s threshold (total {total_s:.0f}s)")
 
 
 class CascadeBridge(AgentBridge):
@@ -122,17 +152,50 @@ class CascadeBridge(AgentBridge):
 		effort: Optional[str] = None,
 		cwd: Optional[str] = None,
 		timeout: int = 300,
+		deadline_at: Optional[float] = None,
+		min_remaining_ratio: Optional[float] = None,
 	) -> ConversationResult:
 		"""Try each target in order; return the first ok result.
 
-		Raises NoModelsConfigured if the cascade is empty, or AllModelsExhausted
-		(with per-target errors) if every target fails.
+		Raises NoModelsConfigured if the cascade is empty, AllModelsExhausted
+		(with per-target errors) if every target fails, or BudgetExhausted when
+		the total deadline (AWAKEN-003) leaves less than `min_remaining_ratio ×
+		timeout` for another target.
+
+		`deadline_at` is an ABSOLUTE wall-clock timestamp (epoch seconds), not a
+		duration: a queue retry running in another process inherits the same
+		deadline and the budget is not restarted. Without `deadline_at` the
+		method keeps the legacy per-target semantics (each target gets its own
+		`t.timeout or timeout`).
 		"""
 		if not self._targets:
 			raise NoModelsConfigured(f"no bridge targets configured in {self._name}")
 
+		total_s = float(timeout)
+		ratio = 0.5 if min_remaining_ratio is None else float(min_remaining_ratio)
+		threshold_s = ratio * total_s
+
 		errors: List[Tuple["BridgeTarget", str]] = []
+		failures: list = []
 		for t in self._targets:
+			if deadline_at is not None:
+				remaining = max(0.0, float(deadline_at) - time.time())
+				if remaining < threshold_s:
+					logger.warning(
+						f"[CascadeBridge:{self._name}] budget exhausted before {_label(t)}: "
+						f"{remaining:.0f}s left < {threshold_s:.0f}s (total {total_s:.0f}s)"
+					)
+					raise BudgetExhausted(
+						errors,
+						remaining_s=remaining,
+						total_s=total_s,
+						threshold_s=threshold_s,
+						failures=failures,
+					)
+				effective_timeout = int(max(1.0, min(t.timeout or remaining, remaining)))
+			else:
+				effective_timeout = t.timeout or timeout
+
 			try:
 				build_kwargs = {}
 				if t.backend == "opencode" and t.server_url:
@@ -141,23 +204,46 @@ class CascadeBridge(AgentBridge):
 			except Exception as e:
 				logger.warning(f"[CascadeBridge] {_label(t)} unavailable: {e}")
 				errors.append((t, f"backend unavailable: {e}"))
+				failures.append(
+					(
+						t,
+						ConversationResult(
+							conversation_id="",
+							response="",
+							error=f"backend unavailable: {e}",
+							failure_class="spawn_error",
+							consumed=False,
+						),
+					)
+				)
 				continue
 
-			res = bridge.prompt(
-				text,
-				model=(t.model or model),
-				effort=(t.effort or effort),
-				cwd=cwd,
-				timeout=(t.timeout or timeout),
-			)
+			try:
+				res = bridge.prompt(
+					text,
+					model=(t.model or model),
+					effort=(t.effort or effort),
+					cwd=cwd,
+					timeout=effective_timeout,
+				)
+			except Exception as e:  # un bridge que no devuelve result no mata el cascade
+				logger.warning(f"[CascadeBridge] {_label(t)} raised: {e}")
+				res = ConversationResult(
+					conversation_id=getattr(e, "session_id", "") or "",
+					response="",
+					error=str(e),
+					failure_class=getattr(e, "failure_class", None) or "bridge_error",
+					consumed=getattr(e, "consumed", None),
+				)
 			if res.ok:
 				logger.info(f"[CascadeBridge] served by {_label(t)}")
 				return res
 
 			logger.warning(f"[CascadeBridge] {_label(t)} failed: {res.error}")
 			errors.append((t, res.error or "unknown error"))
+			failures.append((t, res))
 
-		raise AllModelsExhausted(errors)
+		raise AllModelsExhausted(errors, failures)
 
 	def continue_conversation(
 		self,
