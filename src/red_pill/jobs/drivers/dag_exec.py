@@ -55,6 +55,23 @@ def _workdir_branch(workdir: str) -> str:
 		return ""
 
 
+def _failure_detail(result: Dict[str, Any]) -> str:
+	"""Motivo de un fallo de etapa sin dejarlo ciego (3-dic).
+
+	`command_runner` deja el diagnóstico en `stdout` (p. ej. `close-parts`
+	imprime qué sesión bloquea el cierre) y sale rc≠0 con `error`/`stderr`
+	vacíos; el job acababa `DEGRADED` con «failed: » y sin pista de qué mirar.
+	Se toma `error`/`stderr` y, si no hay, la última línea con texto de
+	`stdout`, en una sola línea y acotado.
+	"""
+	for key in ("error", "stderr"):
+		text = str(result.get(key) or "").strip()
+		if text:
+			return text.replace("\n", " ")[:400]
+	lines = [line.strip() for line in str(result.get("stdout") or "").splitlines() if line.strip()]
+	return lines[-1][:400] if lines else ""
+
+
 def _gpu_health_probe() -> Tuple[bool, int, int]:
 	"""Probe de salud GPU real (D7), generalizado desde sleep.py: nvidia-smi exit 0
 	+ VRAM efectiva + -ngl efectivo. Devuelve (usable, free_mb, ngl).
@@ -596,11 +613,11 @@ class DagExecMixin:
 		if defer_code is not None and rc is not None and int(rc) == int(defer_code):
 			from red_pill.jobs.drivers.base import JobDeferred
 
-			detail = str(result.get("error") or result.get("stderr") or "").strip().replace("\n", " ")
+			detail = _failure_detail(result)
 			raise JobDeferred(f"etapa '{stage_path}' pidió deferral (exit {rc}): {detail[:400]}")
 
 		status = result.get("status")
 		if status in ("failed", "error") or (result.get("returncode") not in (None, 0)):
-			raise RuntimeError(f"dag stage '{stage_path}' failed: {result.get('error') or result.get('stderr') or ''}")
+			raise RuntimeError(f"dag stage '{stage_path}' failed: {_failure_detail(result)}")
 		summary = str(result.get("summary") or result.get("status") or result.get("response") or stage_path)
 		return summary
