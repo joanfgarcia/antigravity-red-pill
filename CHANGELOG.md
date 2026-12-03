@@ -42,6 +42,16 @@
 
 ### 🧠 Memoria — las fuentes a la vista
 
+- **[FIX] `no_parts` deja de ser un éxito vacío.** Una sesión que cabe en una sola
+  parte sigue necesitando su hub: `resynthesize_session` cae al camino
+  monolítico cuando `synthesize_parts` devuelve `no_parts`. Antes lo trataba como
+  éxito sin escribir nada y **3 sesiones** de 24-28 miembros (8,3-8,8k chars)
+  volvían a `--list` cada ciclo.
+- **[FIX] El inventario oversized salta sesiones con una parte bloqueada.** El
+  marcador `summary_over_global` era part-level y no excluía la sesión: el job
+  volvía a pagar la misma síntesis para el mismo veredicto (`ses_ec840…`
+  4.904 > 4.096; `ses_e0ac5…` 5.473 > 4.096). El bloqueo sigue siendo reversible
+  y el tope global **no se toca**.
 - **[FIX] El gate de ruido ya no mata resúmenes de hub ni rechaza en silencio.**
   `add_memory` devolvía `""` sin motivo visible (el gate logueaba en `DEBUG`) y
   el hub moría como `escritura_rechazada`. La firma que saltaba era `ci-markers`:

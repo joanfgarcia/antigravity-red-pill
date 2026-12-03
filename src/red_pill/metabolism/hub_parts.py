@@ -191,6 +191,17 @@ def _is_blocked(collection: str, session_id: str, part_key: Optional[str] = None
 	return False
 
 
+def _has_blocked_part(collection: str, session_id: str) -> bool:
+	"""True si CUALQUIER parte de la sesión está bloqueada.
+
+	Una parte bloqueada por el global impide cerrar la raíz: reintentar la
+	sesión paga la misma síntesis para el mismo veredicto. El bloqueo es
+	reversible (fichero de estado), pero mientras viva el inventario la salta.
+	"""
+	prefix = f"{collection}:{session_id}:"
+	return any(key.startswith(prefix) for key in _load_blocked())
+
+
 def polaroids_for_session(session_id: str, root: Optional[Path] = None) -> List[PolaroidRange]:
 	"""Polaroids de la sesión según Memento; lista vacía si no se puede resolver.
 

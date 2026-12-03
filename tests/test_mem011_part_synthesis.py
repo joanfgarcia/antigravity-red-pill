@@ -73,16 +73,21 @@ def test_escribe_partes_y_raiz_con_su_rol(polaroids):
 
 	result = hub_parts.synthesize_parts(memory, "work_memories", "work:ses_mem011", members, synth, affect, budget=500)
 	assert result == "written"
-	# 3 partes (una por polaroid, 400 chars cada una con budget 500) + 1 raíz
-	assert synth.call_count == 4
+	# 3 partes (una por polaroid, 400 chars cada una con budget 500); la raíz es
+	# índice mecánico (`_write_root_pointer`) y NO gasta una llamada al maestro.
+	assert synth.call_count == 3
 	metas = [call.kwargs["metadata"] for call in memory.add_memory.call_args_list]
 	roles = [m.get("hub_role") for m in metas]
-	assert roles == ["part", "part", "part", "root"]
-	assert [m.get("hub_depth") for m in metas] == [1, 1, 1, 2]
-	assert [m.get("part_key") for m in metas[:3]] == ["0001-0040", "0041-0080", "0081-0120"]
-	assert metas[3].get("part_key") is None
-	# La raíz tiene como miembros las 3 partes, no las hojas.
-	assert metas[3]["hub_members_count"] == 3
+	assert roles == ["part", "part", "part"]
+	assert [m.get("hub_depth") for m in metas] == [1, 1, 1]
+	assert [m.get("part_key") for m in metas] == ["0001-0040", "0041-0080", "0081-0120"]
+	root_point = memory.client.upsert.call_args.kwargs["points"][0]
+	root = root_point.payload
+	assert root["hub_role"] == "root" and root["hub_pointer"] is True
+	assert root["hub_partitions"] == ["0001-0040", "0041-0080", "0081-0120"]
+	assert root["hub_members_count"] == 3
+	assert set(root_point.vector) == {0.0}
+	assert "hub_root_summary" not in root
 
 
 def test_si_una_parte_falla_no_se_escribe_la_raiz(polaroids):
@@ -108,8 +113,8 @@ def test_parte_con_varias_hojas_sintetiza_una_vez(polaroids):
 	members = [_member(1, "l20-30", 200), _member(2, "l90-99", 200), _member(3, "l120-130", 200)]
 	synth = MagicMock(return_value={"title": "t", "summary": "s"})
 	hub_parts.synthesize_parts(memory, "work_memories", "work:ses_mem011", members, synth, lambda c: ("neutral", 0.5), budget=500)
-	# 2 partes (la 1 junta dos hojas) + raíz = 3 llamadas
-	assert synth.call_count == 3
+	# 2 partes (la 1 junta dos hojas); la raíz es índice mecánico sin LLM.
+	assert synth.call_count == 2
 
 
 def test_la_resintesis_honra_el_flag_de_polaroids(monkeypatch):
@@ -154,3 +159,28 @@ def test_la_resintesis_con_el_flag_apagado_sigue_siendo_monolitica(monkeypatch):
 
 	assert hub_synthesis.resynthesize_session(MagicMock(), "work_memories", "work:ses_mem011") == "written"
 	assert calls == {"parts": 0, "mono": 1}
+
+
+def test_la_resintesis_sin_partes_cae_al_hub_simple(monkeypatch):
+	"""`no_parts` no es «no hub»: la sesión necesita su resumen igual.
+
+	2026-12-03: 3 sesiones oversized de 24-28 miembros volvían a `--list` cada
+	ciclo porque `synthesize_parts` devolvía `no_parts` y la re-síntesis lo
+	trataba como éxito sin escribir nada.
+	"""
+	from red_pill.config import get_config
+	from red_pill.metabolism import hub_synthesis
+
+	cfg = get_config()
+	monkeypatch.setattr(cfg, "SW_HUB_POLAROID_ENABLED", True, raising=False)
+	monkeypatch.setattr(hub_synthesis, "_load_session_members", lambda *_a, **_k: [("m1", {"content": "a"}), ("m2", {"content": "b"})])
+	calls = {"parts": 0, "mono": 0}
+	monkeypatch.setattr(hub_parts, "synthesize_parts", lambda *_a, **_k: calls.__setitem__("parts", calls["parts"] + 1) or "no_parts")
+
+	def fake_mono(*_a, **_k):
+		calls["mono"] += 1
+		return "written"
+
+	monkeypatch.setattr(hub_synthesis, "_synthesize_one", fake_mono)
+	assert hub_synthesis.resynthesize_session(MagicMock(), "work_memories", "work:ses_mem011") == "written"
+	assert calls == {"parts": 1, "mono": 1}

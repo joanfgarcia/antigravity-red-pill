@@ -1068,7 +1068,7 @@ def find_oversized_sessions(
 	idempotente y reanudable sin repetir trabajo.
 	"""
 	from red_pill.metabolism.distiller import hub_budget, render_hub_items
-	from red_pill.metabolism.hub_parts import _is_blocked
+	from red_pill.metabolism.hub_parts import _has_blocked_part, _is_blocked
 
 	limit = int(budget or hub_budget())
 	rows: List[Dict[str, Any]] = []
@@ -1088,7 +1088,7 @@ def find_oversized_sessions(
 		for session_id, members in group_by_session(points).items():
 			if len(members) < HUB_MIN_SESSION_MEMBERS:
 				continue
-			if _is_blocked(collection, session_id):
+			if _is_blocked(collection, session_id) or _has_blocked_part(collection, session_id):
 				continue
 			chars = len(render_hub_items(_members_to_chunks(members)))
 			if chars <= limit:
@@ -1550,7 +1550,7 @@ def resynthesize_session(memory_manager: Any, collection: str, session_id: str, 
 	if bool(getattr(cfg, "SW_HUB_POLAROID_ENABLED", False)):
 		from red_pill.metabolism.hub_parts import synthesize_parts
 
-		return synthesize_parts(
+		result = synthesize_parts(
 			memory_manager,
 			collection,
 			session_id,
@@ -1560,6 +1560,11 @@ def resynthesize_session(memory_manager: Any, collection: str, session_id: str, 
 			budget=hub_budget(),
 			force=force,
 		)
+		if result != "no_parts":
+			return result
+		# `no_parts` = la sesión cabe en una sola parte. Aun así necesita su hub:
+		# antes salía como éxito sin escribir nada y la sesión reaparecía en
+		# `--list` cada ciclo (2026-12-03: 3 sesiones oversized de 24-28 miembros).
 	return _synthesize_one(memory_manager, collection, session_id, members, synthesize_hub_v2, derive_hub_affect, force=force)
 
 
