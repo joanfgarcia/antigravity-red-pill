@@ -465,6 +465,7 @@ def _synthesize_one(
 		"hub_key": f"{collection}:{session_id}:{part_key}" if part_key else f"{collection}:{session_id}",
 		"hub_input_hash": ihash,
 		"hub_role": hub_role,
+		"hub_pointer": False,
 		"hub_depth": 1 if hub_role == "part" else 2,
 		"session_id": session_id,
 		"origin": "memento_hub",
@@ -584,6 +585,22 @@ def _synthesize_one(
 		if key not in metadata and previous_payload.get(key):
 			metadata[key] = previous_payload[key]
 
+	# 2026-12-03: un hub NO es una captura. El gate de ruido de ingesta
+	# (`is_garbage`) se diseñó para turnos crudos y dispara con menciones
+	# legítimas de un resumen ("27 tests passed" + "fail-safe" = ci-markers≥2):
+	# 64 de los 906 hubs ya escritos contienen "fail" y 20 "pass", así que el
+	# gate rechazaba resúmenes válidos de sesiones de desarrollo (670, 430, …)
+	# y el elemento moría como `escritura_rechazada` sin motivo visible. El hub
+	# es un nodo DERIVADO de miembros que YA pasaron el gate; se escribe como
+	# contenido curado y se deja rastro de la firma para poder auditarlo.
+	from red_pill.utils.telemetry_filter import is_garbage_reason
+
+	gate_reason = is_garbage_reason(body)
+	if gate_reason:
+		logger.info(
+			f"[HUBS] body con firma del gate de ingesta ({gate_reason}) en {collection}:{session_id}; "
+			"se escribe como nodo curado (los miembros ya están en la colección)."
+		)
 	new_id = memory_manager.add_memory(
 		collection=collection,
 		text=body,
@@ -592,11 +609,17 @@ def _synthesize_one(
 		emotion=emotion,
 		intensity=intensity,
 		created_at=_session_created_at(members),
+		content_verified=True,
 	)
 	if not new_id:
-		# Escritura rechazada (quality gate / fallo): NO marcar miembros (F3).
+		# Escritura rechazada por el almacén (no por el gate, ya exento): NO
+		# marcar miembros (F3). El detalle guarda la firma si la hubiera para
+		# que el marcador del miembro diga POR QUÉ, no solo que falló.
 		logger.warning(f"[HUBS] hub rechazado al escribir en {collection}:{session_id}; miembros intactos.")
-		return _fail("escritura_rechazada", billable=True)
+		detail = {"chars": len(body)}
+		if gate_reason:
+			detail["gate_reason"] = gate_reason
+		return _fail("escritura_rechazada", billable=True, detail=detail)
 	# F3: marcar los miembros SOLO tras escribir el hub CON ÉXITO.
 	_mark_members(memory_manager, collection, members, hid)
 	_clear_rebuild_pending(memory_manager, collection, session_id, hid)
@@ -1045,6 +1068,7 @@ def find_oversized_sessions(
 	idempotente y reanudable sin repetir trabajo.
 	"""
 	from red_pill.metabolism.distiller import hub_budget, render_hub_items
+	from red_pill.metabolism.hub_parts import _is_blocked
 
 	limit = int(budget or hub_budget())
 	rows: List[Dict[str, Any]] = []
@@ -1064,6 +1088,8 @@ def find_oversized_sessions(
 		for session_id, members in group_by_session(points).items():
 			if len(members) < HUB_MIN_SESSION_MEMBERS:
 				continue
+			if _is_blocked(collection, session_id):
+				continue
 			chars = len(render_hub_items(_members_to_chunks(members)))
 			if chars <= limit:
 				continue
@@ -1072,6 +1098,8 @@ def find_oversized_sessions(
 					existing = memory_manager.client.retrieve(collection_name=collection, ids=[hub_point_id(collection, session_id)])
 					if existing:
 						pl = existing[0].payload or {}
+						if bool(pl.get("hub_pointer")):
+							continue
 						if int(pl.get("hub_synth_version") or 0) >= HUB_SYNTH_VERSION and not bool(pl.get("hub_truncated")):
 							continue
 				except Exception:
@@ -1100,6 +1128,8 @@ def is_stale_hub(payload: Dict[str, Any], hard_limit: Optional[int] = None) -> b
 	version = int(payload.get("hub_synth_version") or 0)
 	if version < HUB_SYNTH_VERSION:
 		return True
+	if bool(payload.get("hub_pointer")):
+		return False
 	content = str(payload.get("content") or "")
 	title = str(payload.get("hub_title") or "")
 	# `content` = title + "\n" + summary; el hard gate se aplica al summary.
@@ -1125,6 +1155,8 @@ def find_stale_hubs(
 	"""
 	from qdrant_client.http import models as qm
 
+	from red_pill.metabolism.hub_parts import _is_blocked
+
 	rows: List[Dict[str, Any]] = []
 	for collection in collections:
 		try:
@@ -1149,6 +1181,8 @@ def find_stale_hubs(
 			)
 			for point in batch:
 				payload = point.payload or {}
+				if _is_blocked(collection, str(payload.get("session_id") or "")):
+					continue
 				if not is_stale_hub(payload, hard_limit=hard_limit):
 					continue
 				rows.append(

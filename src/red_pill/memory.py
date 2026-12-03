@@ -199,10 +199,17 @@ class MemoryManager:
 		# `content_verified` (MEM-006): exención quirúrgica para notas CUradas que un
 		# validador LLM revisó y aprobó — salta SOLO este filtro, nunca `immune`.
 		if not force_immune and not content_verified and collection in ["work_memories", "social_memories"]:
-			from red_pill.utils.telemetry_filter import is_garbage
+			from red_pill.utils.telemetry_filter import is_garbage_reason
 
-			if is_garbage(text):
-				logger.debug(f"[QUALITY_GATE] Rejected engram for '{collection}' due to machine noise/garbage signatures.")
+			# El motivo viaja en el log: antes era `debug` y un rechazo se veía
+			# como un `add_memory` que devolvía "" sin causa (2026-12-03: hubs
+			# morían como `escritura_rechazada` sin poder saber qué firma saltó).
+			gate_reason = is_garbage_reason(text)
+			if gate_reason:
+				logger.warning(
+					f"[QUALITY_GATE] Rejected engram for '{collection}': {gate_reason} "
+					f"({len(text)} chars, {len(text.split())} words)."
+				)
 				return ""
 
 		# SEC-001 & SEC-008: Validation via Pydantic schema

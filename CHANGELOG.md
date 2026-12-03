@@ -42,6 +42,30 @@
 
 ### 🧠 Memoria — las fuentes a la vista
 
+- **[FIX] El gate de ruido ya no mata resúmenes de hub ni rechaza en silencio.**
+  `add_memory` devolvía `""` sin motivo visible (el gate logueaba en `DEBUG`) y
+  el hub moría como `escritura_rechazada`. La firma que saltaba era `ci-markers`:
+  `"PASS"` casa dentro de `"passed"` y `"FAIL"` dentro de `"fail-safe"`, así que
+  un resumen legítimo de sesión de desarrollo («27 tests passed y fail-safe»)
+  contaba dos marcadores. Medido: 64 de los 906 hubs ya escritos contienen
+  `"fail"` y 20 `"pass"`; los que habrían disparado nunca llegaron a escribirse.
+  Los hubs son nodos derivados de miembros que YA pasaron el gate, así que se
+  escriben como contenido curado (`content_verified=True`); el gate de capturas
+  crudas no cambia y ahora loguea el motivo (`[QUALITY_GATE] … ci-markers:2`) en
+  WARNING. Si el almacén rechaza la escritura, el marcador del miembro guarda la
+  firma en `detail.gate_reason`.
+- **[FIX] La raíz de una sesión partida es un índice mecánico (sin LLM).** El
+  root free-summary no cabía en el tope relativo (20 ideas · 4.973 chars) y
+  bloqueaba la sesión entera. Ahora la raíz es título + `Partes: [keys]`,
+  `hub_pointer=True`, vector cero (no compite en recall) y `hub_partitions` para
+  navegar; las partes siguen siendo los hubs buscables y el detalle no se pierde.
+  `is_stale_hub` y `find_oversized_sessions` reconocen el pointer y no lo
+  re-sintetizan. `8bbc90a1` (3 partes) re-punteado: 789 → 82 chars.
+- **[FIX] Una parte que no cabe en el presupuesto global se marca, no se
+  reintenta en bucle.** `HubBudgetError` en una parte se anota en
+  `state/hub_synthesis_blocked.json` y `find_oversized_sessions`/`find_stale_hubs`
+  la excluyen; el job deja de pagar la misma síntesis cada ciclo.
+
 - **[FIX] El presupuesto de annotate deja de ser un fijo de 2048.** Crece con el
   tamaño del split (p50 12,2k chars, p99 24,1k; el 86 % supera los 8k) y se
   recorta al hueco real del contexto del modelo juez (techo
