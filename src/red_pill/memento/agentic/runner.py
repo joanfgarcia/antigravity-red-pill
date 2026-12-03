@@ -109,6 +109,14 @@ def pending_agentic(
 					pending.append((source, session_id, "annotate"))
 				else:
 					pending.append((source, session_id, "stale"))
+			elif not force and root is not None and _has_degraded_part(root, entry["dir"]):
+				# 2026-12-03: una hoja herida no puede quedar huérfana solo porque
+				# el hash de la sesión cuadre. `_annotate_fresh` ya niega la
+				# frescura de una hoja degradada (S-06), pero el discover del
+				# nocturno corre sin `phase="annotate"` y esta rama no la miraba:
+				# `e87060c6` bloqueaba `close-parts` cada noche sin volver nunca
+				# a la cola (intentos congelados en 2 de 3).
+				pending.append((source, session_id, "annotate"))
 			elif force:
 				# Re-procesado explícito: incluir las ya destiladas válidas
 				# (p.ej. --only-long para re-distillar las truncadas).
@@ -164,6 +172,22 @@ def _annotate_fresh(root: Path, dir_rel: str, current_version: str) -> bool:
 
 	actual, _source = session_input_hash(root, dir_rel, [])
 	return actual is not None and stored == actual
+
+
+def _has_degraded_part(root: Path, dir_rel: str) -> bool:
+	"""¿La sesión tiene una hoja con unidades fallidas sin cuarentena?
+
+	2026-12-03: `_annotate_fresh` ya niega la frescura de una hoja herida (S-06),
+	pero el discover del nocturno corre sin `phase="annotate"` y no llegaba a
+	mirarla: una sesión con el hash al día y una hoja degradada quedaba fuera de
+	la cola para siempre (`e87060c6` bloqueando `close-parts` cada noche).
+	"""
+	try:
+		from red_pill.memento.cycles import degraded_parts
+
+		return bool(degraded_parts(root, dir_rel))
+	except Exception:
+		return False
 
 
 def annotate_fresh(root: Path, dir_rel: str) -> bool:

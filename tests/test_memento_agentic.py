@@ -267,6 +267,59 @@ def test_pending_agentic_ignora_el_flag_fantasma_si_la_sesion_es_fresca(tmp_path
 	assert pending_agentic(registry, root=root, phase="annotate") == []
 
 
+def test_pending_agentic_hoja_herida_vuelve_a_la_cola_sin_phase(tmp_path, monkeypatch):
+	"""2026-12-03: el discover del nocturno corre sin `phase="annotate"`.
+
+	Una sesión con el hash al día y una hoja degradada (S-06) quedaba fuera de
+	la cola: `_annotate_fresh` negaba la frescura, pero esa comprobación solo se
+	evaluaba en la rama `phase == "annotate"`. `e87060c6` bloqueó `close-parts`
+	cada noche con los intentos congelados en 2 de 3.
+	"""
+	import red_pill.config as cfg
+
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", True)
+
+	def transport(system, user, max_tokens):
+		if system == ANNOTATE_WORK_SYSTEM:
+			return json.dumps(
+				[
+					{
+						"title": "Fix del endpoint",
+						"text": "Joan me pide el fix del endpoint y le explico el plan.",
+						"significance": 0.9,
+						"emotion": "cyan",
+						"intensity": 0.6,
+						"theme": "fix",
+						"relics": [],
+					}
+				]
+			)
+		if system == ANNOTATE_SOCIAL_SYSTEM:
+			return "[]"
+		if system == DUAL_SCORE_SYSTEM:
+			return json.dumps([{"i": 0, "work_score": 0.9, "social_score": 0.1}])
+		return json.dumps({"title": "Panel de prueba", "summary": "Resumen denso.", "keywords": ["memento"]})
+
+	root, registry, rendered = _tree_with_session(tmp_path)
+	run_agentic(root, registry, [("opencode", "opencode:s1")], transport)
+	assert pending_agentic(registry, root=root) == []
+
+	parts = root / rendered.dir_rel / "annotate" / "_parts"
+	parts.mkdir(parents=True, exist_ok=True)
+	(parts / "cycle-001__part-01.json").write_text(
+		json.dumps(
+			{
+				"part": "cycle-001/part-01",
+				"degraded": True,
+				"failed_units": ["0001-0044"],
+				"tries": {"0001-0044": 1},
+			}
+		),
+		encoding="utf-8",
+	)
+	assert pending_agentic(registry, root=root) == [("opencode", "opencode:s1", "annotate")]
+
+
 def test_pending_agentic_redistill_since_filtra_lo_ya_reprocesado(tmp_path):
 	"""2026-09-15: --redistill-round solo devuelve las sesiones de la ronda no
 	re-procesadas (distilled_at anterior), para no repetir lo ya hecho al reanudar."""
