@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from red_pill.config import get_config
 from red_pill.core.inbox import MinionInbox
-from red_pill.core.paths import get_antigravity_rules_dir
+from red_pill.core.paths import antigravity_installed, get_antigravity_rules_dir
 from red_pill.core.queue_manager import MemoryQueueManager
 from red_pill.telemetry import sentinel
 
@@ -84,9 +84,9 @@ class BunkerTelemetry:
 				json.dump(self.state, f)
 			tmp_file.replace(BUNKER_STATE_FILE)
 
-			# Write Markdown LED panel for IDE passive injection
-			rule_dir = get_antigravity_rules_dir()
-			rule_dir.mkdir(parents=True, exist_ok=True)
+			# Write Markdown LED panel for IDE passive injection.
+			# El directorio de Antigravity se crea SOLO dentro del guard de abajo:
+			# un ~/.gemini residual no debe reaparecer al desinstalar el IDE.
 
 			# Defensive access for LED panel
 			nv = self.state.get("nvidia")
@@ -116,11 +116,13 @@ You are actively receiving this telemetry via IDE rule injection (`00_bunker_tel
 - **Swarm Messages**: {swarm_msgs} pending messages
 </bunker_led_panel>
 """
-			# 1. Antigravity Global
-			ag_dir = get_antigravity_rules_dir()
-			ag_dir.mkdir(parents=True, exist_ok=True)
-			ag_file = ag_dir / "00_bunker_telemetry.md"
-			self._atomic_write(ag_file, md_content)
+			# 1. Antigravity Global — solo si el IDE está instalado. Un ~/.gemini
+			# residual (telemetría) no debe mantener viva la siembra.
+			if antigravity_installed():
+				ag_dir = get_antigravity_rules_dir()
+				ag_dir.mkdir(parents=True, exist_ok=True)
+				ag_file = ag_dir / "00_bunker_telemetry.md"
+				self._atomic_write(ag_file, md_content)
 
 			# 2. Cursor IDE Rule (.mdc)
 			cursor_dir = Path(cfg.WORKSPACE_ROOT) / ".cursor" / "rules"

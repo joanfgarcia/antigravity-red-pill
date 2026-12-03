@@ -8,6 +8,7 @@ silencio (el reseed no aplicaba hooks ni MCP)."""
 from __future__ import annotations
 
 import importlib.util
+import shutil
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ("antigravity", "claude-code", "opencode", "pi")
 LEGACY_SCRIPTS = ("inject_anchor.py", "inject_mcp.py")
+
+
+def _load_detect(ide: str):
+	path = REPO_ROOT / "scripts" / "inject" / ide / "detect.py"
+	spec = importlib.util.spec_from_file_location(f"det_{ide}", str(path))
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	return mod
 
 
 def _load(ide: str):
@@ -36,6 +45,28 @@ def test_adapter_scripts_root_has_legacy_scripts(ide):
 	assert root == (REPO_ROOT / "scripts").resolve(), f"{ide}: SCRIPTS_ROOT={root}"
 	for script in LEGACY_SCRIPTS:
 		assert (root / script).exists(), f"{ide}: falta {script} en {root}"
+
+
+def test_claude_detect_ignores_residual_dir(tmp_path, monkeypatch):
+	"""Un ~/.claude residual (skills/hooks) no debe contar como instalación."""
+	monkeypatch.setenv("HOME", str(tmp_path))
+	monkeypatch.setattr(shutil, "which", lambda _name: None)
+	(tmp_path / ".claude" / "skills").mkdir(parents=True)
+	mod = _load_detect("claude-code")
+	assert mod.detect() is False
+	(tmp_path / ".local" / "share" / "claude").mkdir(parents=True)
+	assert mod.detect() is True
+
+
+def test_antigravity_detect_ignores_residual_gemini(tmp_path, monkeypatch):
+	"""Un ~/.gemini residual de la telemetría no debe contar como instalación."""
+	monkeypatch.setenv("HOME", str(tmp_path))
+	monkeypatch.setattr(shutil, "which", lambda _name: None)
+	(tmp_path / ".gemini" / "antigravity" / "rules").mkdir(parents=True)
+	mod = _load_detect("antigravity")
+	assert mod.detect() is False
+	(tmp_path / ".antigravity" / "extensions").mkdir(parents=True)
+	assert mod.detect() is True
 
 
 @pytest.mark.parametrize("ide", ("antigravity", "claude-code"))
