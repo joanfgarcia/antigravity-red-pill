@@ -616,10 +616,10 @@ def _synthesize_one(
 		# marcar miembros (F3). El detalle guarda la firma si la hubiera para
 		# que el marcador del miembro diga POR QUÉ, no solo que falló.
 		logger.warning(f"[HUBS] hub rechazado al escribir en {collection}:{session_id}; miembros intactos.")
-		detail = {"chars": len(body)}
+		reject_detail: Dict[str, Any] = {"chars": len(body)}
 		if gate_reason:
-			detail["gate_reason"] = gate_reason
-		return _fail("escritura_rechazada", billable=True, detail=detail)
+			reject_detail["gate_reason"] = gate_reason
+		return _fail("escritura_rechazada", billable=True, detail=reject_detail)
 	# F3: marcar los miembros SOLO tras escribir el hub CON ÉXITO.
 	_mark_members(memory_manager, collection, members, hid)
 	_clear_rebuild_pending(memory_manager, collection, session_id, hid)
