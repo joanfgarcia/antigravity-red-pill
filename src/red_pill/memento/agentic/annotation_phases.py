@@ -51,6 +51,14 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 		# K2 a veces devuelve UNA idea como objeto suelto (`{"text": ...}`) en vez
 		# de `[{...}]`. Es una fila válida sin envolver: se acepta, no se pierde.
 		ideas = _object_as_ideas(raw)
+	if ideas is None:
+		# 2026-12-03: y a veces devuelve VARIAS así, separadas por comas y sin
+		# corchetes (`{...},{...},…`). Medido en el probe de `e87060c6` (trozo 1/2,
+		# 14.349 chars): el parser rechazaba la lista entera («Extra data, char
+		# 342»), `_unclosed_json_object` la leía como corte y la escalera partía el
+		# material en dos. Las ideas no se perdían, pero se pagaba una llamada
+		# lenta de más y el troceo partía notas. La secuencia entera es válida.
+		ideas = _objects_sequence(raw)
 	if ideas is not None:
 		if runtime.last_truncated():
 			raise runtime.TruncatedResponseError(
@@ -109,6 +117,44 @@ def _object_as_ideas(raw: str) -> Optional[List[Dict[str, Any]]]:
 	if isinstance(obj, dict) and str(obj.get("text") or "").strip():
 		return [obj]
 	return None
+
+
+def _objects_sequence(raw: str) -> Optional[List[Dict[str, Any]]]:
+	"""VARIAS ideas como objetos sueltos separados por comas, sin `[]` alrededor.
+
+	2026-12-03 (probe `e87060c6`): K2 devolvió `{"text": …},{"text": …},…` —
+	cada fila válida, la secuencia sin corchetes. `_extract_json_array` no ve
+	array y `_object_as_ideas` no ve un único objeto: la respuesta se declaraba
+	herida y la escalera troceaba el material. Aquí se recorre la secuencia con
+	`raw_decode`, que sí sabe dónde acaba cada objeto.
+
+	Solo se acepta si **todo** el texto es secuencia (objetos separados por comas
+	y espacios): una nota con prosa alrededor no es una lista, y aceptarla sería
+	leer basura como ideas. Se exige el campo `text` no vacío en cada objeto,
+	igual que `_object_as_ideas`.
+	"""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start = text.find("{")
+	if start < 0:
+		return None
+	decoder = json.JSONDecoder()
+	ideas: List[Dict[str, Any]] = []
+	pos = start
+	while pos < len(text):
+		while pos < len(text) and text[pos] in " \t\r\n,":
+			pos += 1
+		if pos >= len(text):
+			break
+		if text[pos] != "{":
+			return None  # prosa entre objetos: no es una secuencia
+		try:
+			obj, pos = decoder.raw_decode(text, pos)
+		except ValueError:
+			return None
+		if not isinstance(obj, dict) or not str(obj.get("text") or "").strip():
+			return None
+		ideas.append(obj)
+	return ideas if len(ideas) > 1 else None
 
 
 def _unclosed_json_object(raw: str) -> bool:
