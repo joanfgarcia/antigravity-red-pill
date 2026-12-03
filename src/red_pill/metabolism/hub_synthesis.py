@@ -412,10 +412,15 @@ def _synthesize_one(
 		return _fail("sintesis_fallback")
 	body = str(hub.get("summary") or "")
 	# Un engrama es una IDEA, no una historia: el summary que va a Qdrant (y
-	# por tanto al contexto de una búsqueda) tiene un tope duro. El detalle vive
-	# en Memento (notas/polaroids/raw) y en los miembros; si el maestro no baja
-	# por síntesis, NO se escribe el hub: se reintenta, no se inyectan 3k chars.
-	hard_limit = max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000) or 1000))
+	# por tanto al contexto de una búsqueda) tiene un tope duro RELATIVO al
+	# número de ideas (2026-12-03). Un fijo de 1.000 es 100 chars/idea para 10
+	# ideas; el maestro real mide ~172 chars/idea (10 ideas = 2.839; el caso de 6
+	# ideas compactadas midió 2.065 = 344/idea). El detalle
+	# vive en Memento (notas/polaroids/raw) y en los miembros; si el maestro no
+	# baja por síntesis, NO se escribe el hub: se reintenta, no se inyectan 3k.
+	from red_pill.metabolism.distiller import _hub_summary_hard_limit
+
+	hard_limit = _hub_summary_hard_limit(body)
 	if len(body) > hard_limit:
 		# El veredicto necesita su traza, y el TOTAL no la da: `compaction_calls`
 		# suma summary, textura, partición y reescritura de idioma. Vale
@@ -1095,12 +1100,17 @@ def is_stale_hub(payload: Dict[str, Any], hard_limit: Optional[int] = None) -> b
 	version = int(payload.get("hub_synth_version") or 0)
 	if version < HUB_SYNTH_VERSION:
 		return True
-	limit = int(hard_limit or getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000) or 1000)
 	content = str(payload.get("content") or "")
 	title = str(payload.get("hub_title") or "")
 	# `content` = title + "\n" + summary; el hard gate se aplica al summary.
-	summary_chars = max(0, len(content) - (len(title) + 1 if title and content.startswith(title + "\n") else 0))
-	return summary_chars > limit
+	summary = content[len(title) + 1:] if title and content.startswith(title + "\n") else content
+	if hard_limit is not None:
+		limit = int(hard_limit)
+	else:
+		from red_pill.metabolism.distiller import _hub_summary_hard_limit
+
+		limit = _hub_summary_hard_limit(summary)
+	return len(summary) > limit
 
 
 def find_stale_hubs(

@@ -20,7 +20,6 @@ defer_exit_code: 77
 skip_exit_code: 79
 llm:
   task: hub
-  model: granite_8b
 preflight:
   llm_required: true
 control:

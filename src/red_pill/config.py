@@ -1346,6 +1346,13 @@ class RedPillConfig(BaseSettings):
 	# Tope DURO del summary que se escribe en Qdrant. Por encima: no se escribe
 	# el hub (se reintenta); nunca se inyecta un resumen de 3k en el contexto.
 	SLEEP_HUB_SUMMARY_HARD_LIMIT: int = 1000
+	# 2026-12-03: el tope fijo de 1.000 era 100 chars/idea para 10 ideas; el
+	# maestro real mide ~172 chars/idea (p95 236; 10 ideas = 2.839). Relativo al
+	# número de ideas, con floor y cap para no romper el contrato de contexto.
+	SLEEP_HUB_SUMMARY_CHARS_PER_IDEA: int = 400
+	SLEEP_HUB_SUMMARY_HARD_LIMIT_MAX: int = 3000
+	SLEEP_HUB_SUMMARY_TARGET_CHARS_PER_IDEA: int = 200
+	SLEEP_HUB_SUMMARY_TARGET_CHARS_MAX: int = 2400
 	SLEEP_HUB_SUMMARY_COMPACT_ATTEMPTS: int = 2
 	# Rechazos con el MISMO input antes de dejar la sesión en espera. Un rechazo
 	# ya pagó la síntesis LLM; repetirla cada ciclo de sueño con el mismo input
