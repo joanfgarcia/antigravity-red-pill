@@ -61,6 +61,8 @@ AWAKENING_MAX_TOOL_CALLS = 40
 # Regla de oro: el acta es un PUNTERO para la siguiente alma, no un diario.
 AWAKENING_THEATRE_INSTRUCTIONS = (
 	"TEATRO (the theatre's book of acts): at the start, call `coro_api` action `fetch` "
+	"(in `gateway` surface `coro_api` is not declared directly: reach it with `redpill_call`, "
+	"name `coro_api`, arguments `{action: ...}`) "
 	'with payload {"scope": "teatro"} — it carries suspensions, decisions and notices from '
 	"other souls (including previous awakenings). An active `suspension` with subject "
 	"`task:awakening` means you must not be running: stop and answer with the Silence line. "
@@ -332,13 +334,25 @@ def _is_bridge_timeout(exc: Exception) -> bool:
 	Bridge backends surface timeouts as `RuntimeError("... timed out after Ns")`
 	(raised from `subprocess.TimeoutExpired`). Anything else — spawn failures,
 	network errors, 5xx, quota messages — is transient, NOT a timeout.
+
+	A cascade wraps its targets in `AllModelsExhausted` (not a RuntimeError).
+	There, the class is only a timeout when **every** target failed by timeout:
+	if one target failed for another reason, a retry could still succeed and the
+	failure stays transient (cap 3).
 	"""
 	import subprocess
 
 	if isinstance(exc, subprocess.TimeoutExpired):
 		return True
 	text = str(exc).lower()
-	return isinstance(exc, RuntimeError) and ("timed out" in text or "timeout" in text)
+	if isinstance(exc, RuntimeError):
+		return "timed out" in text or "timeout" in text
+	if isinstance(exc, AllModelsExhausted):
+		errors = getattr(exc, "errors", None) or []
+		if errors:
+			return all("timed out" in str(msg).lower() or "timeout" in str(msg).lower() for _target, msg in errors)
+		return "timed out" in text or "timeout" in text
+	return False
 
 
 # ── AWAKEN-003: evidencia del fallo y presupuesto por consumo ────────────────

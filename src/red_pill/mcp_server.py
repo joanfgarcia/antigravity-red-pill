@@ -3849,6 +3849,12 @@ async def handle_redpill_call(arguments: Dict[str, Any]):
 		return [types.TextContent(type="text", text=json.dumps({"error": "invalid_arguments", "detail": "arguments debe ser un objeto"}))]
 	known = {tool.name for tool in registry.get_tools()}
 	actions = {action for parent in getattr(registry, "_actions", {}).values() for action in parent}
+	# `redpill_call` recibe los argumentos de la acción PLANOS. Las tools
+	# consolidadas esperan `{action, payload}`; sin este anidado, un `name` de la
+	# acción (p. ej. evaporate_signal) se perdía y el handler caía en su rama
+	# "sin payload" (llegó a evaporar TODAS las señales, 2026-12-04).
+	if name in known and isinstance(payload, dict) and payload.get("action") and "payload" not in payload:
+		payload = {"action": payload["action"], "payload": {k: v for k, v in payload.items() if k != "action"}}
 	if name not in known and name not in actions:
 		suggestions = sorted(n for n in known if name.split("_")[0][:4] in n)[:3]
 		return [

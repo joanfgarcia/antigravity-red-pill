@@ -327,7 +327,7 @@ Plugins 05–10. Each is independently toggleable.
 | `RHIZODB_S_MAX` | `365.0` | Techo de estabilidad (días) del término `b(s_v)` del washout. |
 | `RHIZODB_PRUNE_MIN_ACTIVATION` | `0.1` | Candidato de poda: desde RFC-OLV-001 **ya no borra**; se registra y decide la escalera. |
 | `RHIZODB_PRUNE_MAX_STABILITY_DAYS` | `5.0` | Umbral de estabilidad (días) de la poda estructural. |
-| `RHIZODB_WASHOUT_SKIP_CURATED` | `True` | El washout genérico no toca curados (`memento_engram`/`origin=memento`/`hubbed`): su olvido va por la escalera (RFC-OLV-001). OFF = comportamiento previo a AD-048. |
+| `RHIZODB_WASHOUT_SKIP_CURATED` | `True` | **DEPRECATED (RFC-OLV-001).** El washout ya no borra; la clave solo evita renormalizar los miembros curados (`memento_engram`/`origin=memento`/`hubbed`), cuyo olvido decide la escalera en días activos. Se conserva por compatibilidad: OFF restaura el comportamiento previo a AD-048, pero no hay borrado que revertir. |
 
 > ℹ️ **Agentic pass backend.** The file-based distill/refine (`memento/agentic/`)
 > talks to the local llama-server via `EDGE_ENGINE_URL`
