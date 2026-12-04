@@ -77,7 +77,7 @@ tocar el despacho.
 ```bash
 python scripts/dokime.py update --dry-run   # qué haría
 python scripts/dokime.py update             # sincroniza el worktree + re-siembra
-python scripts/dokime.py update --ref v8.5.1
+python scripts/dokime.py update --ref v8.6.0
 python scripts/dokime.py update --recreate  # además, recrea la caja
 ```
 

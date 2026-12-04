@@ -1,7 +1,8 @@
-## [Unreleased] — pendiente de versión (El banco deja de mentir, la memoria enseña sus fuentes y el destilado cambia de motor)
+## [8.6.0] - 2026-12-04 (El banco deja de mentir, la memoria enseña sus fuentes y el destilado cambia de motor)
 
-> Sección escrita sobre `next`, cubriendo todo el trabajo posterior a `8.5.1`. El
-> número y la fecha se fijan en el merge `next → main`, como en 8.5.0/8.5.1.
+> Sección cerrada sobre `next` para `8.6.0` (2026-12-04), cubriendo todo el trabajo
+> posterior a `8.5.1`. El merge `next → main` solo publica; el número y la fecha ya
+> están fijados aquí.
 
 ### 🧵 Arnés — la frontera de confianza cierra por defecto
 
