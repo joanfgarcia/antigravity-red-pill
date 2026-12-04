@@ -95,7 +95,9 @@ def test_inject_despliega_anchor_pi(sandbox_home, adapter):
 	override = ws / "AGENTS.override.md"
 	assert override.exists()
 	text = override.read_text(encoding="utf-8")
-	assert text.count("<!-- REDPILL:BEGIN") == 5
+	# Roster común: sovereign_handshake, agent_core, knowledge_access,
+	# frontmatter_docs, job_dag_execution, identity_pact y plan_anchor (1-dic).
+	assert text.count("<!-- REDPILL:BEGIN") == 7
 	assert "bunker_search" in text
 	assert "AUTOMÁTICO en Pi" in text  # semilla pi gana sobre la genérica
 	assert "call the `sovereign_handshake`" not in text  # no hereda el ancla MCP de Claude
@@ -171,3 +173,33 @@ def test_pi_knowledge_access_tiene_las_mismas_secciones_que_el_generico():
 	assert "${AGENT_CORE_DIR}/planner/design/<family>/" in text
 	# sin puntero colgante: RFC_FLUJO_RFCS solo se cita condicionado a que exista en el desk
 	assert "if your desk carries `planner/design/governance/RFC_FLUJO_RFCS.md`" in text
+
+
+def test_pi_siembra_el_roster_comun_de_anclas(adapter, tmp_path):
+	"""La lista propia de pi se quedó sin `identity_pact` (deriva desde #100)."""
+	import re
+
+	sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
+	import inject_anchor
+
+	adapter._seed_anchor(REPO_ROOT, argparse.Namespace(workspace=str(tmp_path), uv_path=None), backup=False)
+	text = (tmp_path / "AGENTS.override.md").read_text(encoding="utf-8")
+	assert set(re.findall(r"REDPILL:BEGIN (\w+) v=", text)) == set(inject_anchor.BLOCK_ANCHORS)
+	assert "llegan en `CORE_RULES`" in text
+
+
+def test_demote_unlisted_skills_solo_toca_lo_sembrado(tmp_path):
+	"""Volver de `standard` a un rol acotado retira del anuncio las skills que
+	sobran, pero nunca un skill propio del Operador (no está en los seeds)."""
+	adapter = _load_adapter()
+	dest = tmp_path / "skills"
+	lib = tmp_path / "library"
+	for name in ("scout", "job-manager", "mio-propio"):
+		(dest / name).mkdir(parents=True)
+		(dest / name / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+	moved = adapter._demote_unlisted_skills(str(dest), {"job-manager"}, str(lib), REPO_ROOT)
+	assert moved == 1  # scout; `mio-propio` no es de red-pill
+	assert (dest / "job-manager").is_dir()
+	assert (lib / "scout").is_dir()
+	assert (dest / "mio-propio").is_dir()
+	assert not (dest / "scout").exists()

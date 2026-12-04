@@ -163,7 +163,7 @@ def handle_job(args: argparse.Namespace) -> None:
 			_kick_queue()
 
 	elif args.job_cmd == "list":
-		statuses = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "REVIEW", "CANCELLED", "COMPLETED"] if args.all else None
+		statuses = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "DEGRADED", "REVIEW", "CANCELLED", "COMPLETED"] if args.all else None
 		tasks = queue.list_tasks(
 			statuses=statuses,
 			mission_id=getattr(args, "mission", None),
@@ -569,13 +569,13 @@ def _purge_jobs(queue, args: argparse.Namespace) -> None:
 	también su motivo — el forense se hace antes de purgar, no después.
 	"""
 	if not args.job_ids and not args.terminal:
-		print("[ERROR] indica uno o más ids, o --terminal para barrer FRUSTRATED y COMPLETED.")
+		print("[ERROR] indica uno o más ids, o --terminal para barrer FRUSTRATED, COMPLETED y DEGRADED.")
 		return
 
 	if args.terminal:
-		candidates = queue.list_tasks(statuses=["FRUSTRATED", "COMPLETED"], limit=500)
+		candidates = queue.list_tasks(statuses=["FRUSTRATED", "COMPLETED", "DEGRADED"], limit=500)
 		if not candidates:
-			print("Nada que purgar: no hay jobs FRUSTRATED ni COMPLETED.")
+			print("Nada que purgar: no hay jobs FRUSTRATED, COMPLETED ni DEGRADED.")
 			return
 		print(f"Se retirarán {len(candidates)} job(s) terminales:")
 		for t in candidates:

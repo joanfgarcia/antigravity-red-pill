@@ -661,6 +661,23 @@ def get_antigravity_root() -> Path:
 	return Path.home() / ".gemini" / "antigravity"
 
 
+def antigravity_installed() -> bool:
+	"""¿Hay una instalación real de Antigravity, no solo un `~/.gemini` residual?
+
+	2026-12-03: tras desinstalar el IDE, `~/.gemini/antigravity/rules` seguía
+	existiendo porque la telemetría escribe `00_bunker_telemetry.md`. El detector
+	del inyector solo miraba `~/.gemini` y volvía a sembrar GEMINI.md/MCP en un
+	IDE que ya no está. La marca fiable es el binario `agy` o el árbol de
+	extensiones del IDE; un `~/.gemini` creado por la telemetría no cuenta.
+	"""
+	import shutil
+
+	if shutil.which("agy"):
+		return True
+	root = Path.home() / ".antigravity"
+	return (root / "extensions").is_dir() or (root / "extensions.json").exists()
+
+
 def get_antigravity_brain_dir() -> Path:
 	"""Resuelve el directorio de conversaciones del IDE Antigravity (brain/)."""
 	override = os.getenv("ANTIGRAVITY_BRAIN_PATH")

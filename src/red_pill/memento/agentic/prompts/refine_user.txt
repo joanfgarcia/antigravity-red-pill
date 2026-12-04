@@ -14,5 +14,7 @@ ${emotion_legend}
 
 - Output ONLY the JSON object: {"significance": 0.0, "emotion": "gray", "intensity": 0.0, "theme": "...", "relics": [], "cross_refs": []}
 
+${data_frame}
+
 Section (title: ${title}):
 ${summary}

@@ -536,3 +536,41 @@ def test_compact_legacy_hub_que_ya_cabe_no_se_toca() -> None:
 	manager = types.SimpleNamespace(client=client)
 	assert compact_legacy_hub(manager, collection, session_id, compactor=lambda t: "no debería llamarse") == "already"
 	assert client.set_calls == []
+
+
+def test_root_pointer_es_indice_mecanico_sin_llm() -> None:
+	"""La raíz de una sesión partida es un índice, no un resumen libre.
+
+	2026-12-03: el root free-summary de una sesión partida no cabe en el hard
+	(20 ideas / 4.973 chars). El root pasa a ser título + lista de partes,
+	`hub_pointer=True` y vector cero (no compite en recall); el detalle vive en
+	las partes, que sí son buscables.
+	"""
+	from red_pill.metabolism.hub_parts import PartPlan, _write_root_pointer
+
+	class _Client:
+		def __init__(self) -> None:
+			self.points: list = []
+
+		def upsert(self, collection_name, points, wait=True) -> None:
+			self.points.extend(points)
+
+	class _MM:
+		def __init__(self) -> None:
+			self.client = _Client()
+
+	mm = _MM()
+	keys = ["0001-0060", "0061-0120", "0121-0180"]
+	parts = [PartPlan(index=i, polaroid_keys=[k], members=[], chars=100) for i, k in enumerate(keys)]
+
+	assert _write_root_pointer(mm, "work_memories", "opencode:ses_x", parts) == "written"
+	point = mm.client.points[0]
+	payload = point.payload
+	assert payload["hub_role"] == "root"
+	assert payload["hub_pointer"] is True
+	assert payload["hub_synth_version"] == 3
+	assert payload["hub_partitions"] == keys
+	assert payload["hub_partition_count"] == len(keys)
+	assert "hub_root_summary" not in payload
+	assert len(payload["content"]) <= 1000
+	assert set(point.vector) == {0.0}

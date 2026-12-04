@@ -38,6 +38,53 @@ _BIO_LEAK_PATTERNS = (
 	re.compile(r"\bel (?:operador|ingeniero) catal[áa]n\b", re.I),
 )
 
+# MECH-001 (f), 2026-11-30: los patrones solos daban falsos positivos con prosa
+# legítima («Joan, el operador catalán, me explicó…»; «como narradora del Búnker,
+# compartí…»). Una FUGA es una copia del bloque de identidad del prompt, así que
+# se exige una de dos señales fuertes:
+#   1. la nota ABRE con el patrón (copia literal), o
+#   2. comparte un n-grama largo con la bio vigente (copia troceada).
+_BIO_NGRAM = 10
+_BIO_OPEN_CHARS = 160
+_BIO_NGRAMS_CACHE: Dict[str, set] = {}
+
+
+def _words(text: str) -> List[str]:
+	return re.findall(r"[0-9a-záéíóúüñ]+", text.lower())
+
+
+def _bio_ngrams(bio: str) -> set:
+	key = hashlib.sha256(bio.encode("utf-8")).hexdigest()
+	if key not in _BIO_NGRAMS_CACHE:
+		ws = _words(bio)
+		_BIO_NGRAMS_CACHE[key] = {tuple(ws[i : i + _BIO_NGRAM]) for i in range(max(0, len(ws) - _BIO_NGRAM + 1))}
+	return _BIO_NGRAMS_CACHE[key]
+
+
+_SELF_INTRO = re.compile(r"^\s*(?:soy|yo soy|me llamo)\s+aleth\b", re.I)
+
+
+def is_bio_leak(text: str, bio: str = "") -> bool:
+	"""¿La nota copia el bloque de identidad? (no: mencionar el rol es legítimo).
+
+	Señales fuertes, no palabras sueltas: la nota se presenta («Soy Aleth…»),
+	**empieza** con un patrón de la bio, o comparte un n-grama de 10 palabras con
+	ella. «Joan, el operador catalán, me explicó…» no es ninguna de las tres.
+	"""
+	body = text.strip()
+	if not body:
+		return False
+	if _SELF_INTRO.match(body):
+		return True
+	head = body.lstrip(" \n\t*•-")
+	if any(p.match(head) for p in _BIO_LEAK_PATTERNS):
+		return True
+	if not bio:
+		return False
+	ws = _words(body)
+	grams = _bio_ngrams(bio)
+	return any(tuple(ws[i : i + _BIO_NGRAM]) in grams for i in range(max(0, len(ws) - _BIO_NGRAM + 1)))
+
 
 def looks_english(text: str) -> bool:
 	"""¿La nota está en inglés? Recuento de palabras vacías EN vs ES (determinista)."""
@@ -72,6 +119,54 @@ def _tokens(text: str) -> set:
 	return set(re.findall(r"[a-záéíóúüñ]{4,}", text.lower()))
 
 
+# Mínimo de tokens compartidos para declarar near-dup. La contención sobre notas
+# cortas dispara con vocabulario compartido (AD-152: a t=0,60 y 949 notas reales,
+# TODOS los colapsos eran notas distintas de 14-23 tokens que hablaban del mismo
+# tema; 12 tokens compartidos quita esos falsos positivos sin perder duplicados
+# reales, que rondan 15+ tokens en común).
+_NEAR_DUP_MIN_SHARED = 12
+
+
+def _note_text(a: Dict[str, Any]) -> str:
+	return str(a.get("text") or "")
+
+
+def _near_dup(a: set, b: set, threshold: float) -> bool:
+	"""Contención sobre el conjunto menor, con masa mínima de tokens (AD-152).
+
+	Misma función para el dedup, la métrica y el gate: si divergen, el gate pide
+	lo que el dedup nunca deja de dejar (el 392 de near_dups de 2026-11-28).
+	"""
+	if not a or not b:
+		return False
+	inter = len(a & b)
+	if inter < _NEAR_DUP_MIN_SHARED:
+		return False
+	return inter / min(len(a), len(b)) > threshold
+
+
+def near_dup_pairs(texts: List[str], threshold: float) -> int:
+	"""Pares near-dup en un conjunto de textos (medida diagnóstica, no de trabajo)."""
+	toks = [_tokens(t) for t in texts]
+	pairs = 0
+	for i in range(len(toks)):
+		for j in range(i + 1, len(toks)):
+			if _near_dup(toks[i], toks[j], threshold):
+				pairs += 1
+	return pairs
+
+
+def collapsible_notes(annotations: List[Dict[str, Any]], threshold: float) -> int:
+	"""Notas que el dedup colapsaría (la unidad de trabajo del P1-A).
+
+	Un par residual no es trabajo pendiente: dos notas distintas pueden compartir
+	vocabulario y una nota puede aparecer en varios pares. Esta cuenta es
+	exactamente lo que un pase de dedup eliminaría, así que `0` es el punto fijo
+	alcanzable que el gate puede exigir.
+	"""
+	return len(annotations) - len(dedup_annotations(annotations, threshold))
+
+
 def _rank(a: Dict[str, Any]) -> Tuple[int, float, int]:
 	flags = a.get("flags") or []
 	voice_ok = 0 if "voice" in flags else 1
@@ -82,18 +177,26 @@ def _rank(a: Dict[str, Any]) -> Tuple[int, float, int]:
 	return (voice_ok, sig, len(str(a.get("text") or "")))
 
 
+def _current_bio() -> str:
+	"""Bio de identidad vigente (config). Vacía → solo cuenta el arranque."""
+	try:
+		from . import prompts
+
+		return str(prompts.IDENTITY_BIO or "")
+	except Exception:
+		return ""
+
+
 def compute_note_metrics(annotations: List[Dict[str, Any]], *, dedup_threshold: float) -> Dict[str, Any]:
-	"""Métricas de calidad de una sesión anotada (deterministas, sin IO)."""
-	texts = [str(a.get("text") or "") for a in annotations]
+	"""Métricas de calidad de una sesión anotada (deterministas, sin IO).
+
+	`near_dups` es diagnóstico (pares) y `dedup_collapsible` es la señal del gate
+	(notas que el dedup borraría con esta misma política). Ambos salen de la
+	misma señal —el texto, sin título— y de la misma función `_near_dup`.
+	"""
+	texts = [_note_text(a) for a in annotations]
 	n = len(texts)
 	lens = [len(t) for t in texts]
-	toks = [_tokens(t + " " + str(a.get("title") or "")) for t, a in zip(texts, annotations)]
-	near_dups = 0
-	for i in range(len(toks)):
-		for j in range(i + 1, len(toks)):
-			a, b = toks[i], toks[j]
-			if a and b and len(a & b) / min(len(a), len(b)) > dedup_threshold:
-				near_dups += 1
 	margins = [
 		abs(float(a.get("work_score", 0.0) or 0.0) - float(a.get("social_score", 0.0) or 0.0))
 		for a in annotations
@@ -103,16 +206,20 @@ def compute_note_metrics(annotations: List[Dict[str, Any]], *, dedup_threshold: 
 		"notas": n,
 		"pct_gt_600": round(100 * sum(1 for x in lens if x > 600) / max(1, n), 1),
 		"pct_primera_persona": round(100 * sum(1 for t in texts if is_first_person(t)) / max(1, n), 1),
-		"near_dups": near_dups,
+		"near_dups": near_dup_pairs(texts, dedup_threshold),
+		"dedup_collapsible": collapsible_notes([{"text": t} for t in texts], dedup_threshold),
 		"dedup_threshold": float(dedup_threshold),
 		"min_margin": round(min(margins), 3) if margins else None,
-		"bio_leaks": sum(1 for t in texts if any(p.search(t) for p in _BIO_LEAK_PATTERNS)),
+		"bio_leaks": sum(1 for t in texts if is_bio_leak(t, _current_bio())),
 	}
 
 
 def dedup_annotations(annotations: List[Dict[str, Any]], threshold: float = 0.6) -> List[Dict[str, Any]]:
 	"""P1-A: colapsa duplicados exactos (hash normalizado) y near-dups (tokens).
 
+	La señal es SOLO el texto (AD-152): el título llega vacío en annotate y en el
+	resto lo escribe otro prompt, así que no dice nada sobre si dos notas son el
+	mismo hecho; además dos notas distintas sobre el mismo tema comparten título.
 	Conserva la mejor variante: 1ª persona > significance > longitud. Los gemelos
 	work/social del mismo evento se funden aquí.
 	"""
@@ -120,12 +227,12 @@ def dedup_annotations(annotations: List[Dict[str, Any]], threshold: float = 0.6)
 	kept_tokens: List[set] = []
 	seen: set = set()
 	for a in sorted(annotations, key=_rank, reverse=True):
-		text = str(a.get("text") or "")
+		text = _note_text(a)
 		h = hashlib.sha256(_normalize(text).encode("utf-8")).hexdigest()
 		if h in seen:
 			continue
-		t = _tokens(text + " " + str(a.get("title") or ""))
-		if any(t and kt and len(t & kt) / min(len(t), len(kt)) > threshold for kt in kept_tokens):
+		t = _tokens(text)
+		if any(_near_dup(t, kt, threshold) for kt in kept_tokens):
 			continue
 		seen.add(h)
 		kept.append(a)

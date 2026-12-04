@@ -1,4 +1,4 @@
-"""Taxonomía del dolor (AD-108): cinco clases, una ley por clase.
+"""Taxonomía del dolor (AD-108 + AD-157): cada clase tiene su ley.
 
 La escalada no puede depender de cuántas veces miramos: se calcula con la edad
 real de la señal. Esta suite fija la ley (irritación nunca sube, necesidad se
@@ -63,6 +63,18 @@ class TestCatalogo:
 		assert catalog.class_for("service_down").name == "fallo"
 		assert catalog.class_for("hung_service").name == "herida"
 		assert catalog.class_for("sw_hub_coverage").name == "irritacion"
+		# D-03 (1-dic): deuda de memoria/ejecución, con su propia ley.
+		assert catalog.class_for("memento_degraded").name == "deuda"
+		assert catalog.class_for("jobs_degraded").name == "deuda"
+
+	def test_deuda_cruza_a_warning_en_horas_y_no_caduca(self, catalog):
+		"""Una unidad sin anotar empieza en 3.0 y cruza warning en ~1-2 h."""
+		profile = catalog.classes["deuda"]
+		i0, s0 = compute_intensity(profile, 3.0, 0.0)
+		i2, s2 = compute_intensity(profile, 3.0, 2.0)
+		assert i0 == 3.0 and s0 == "info"
+		assert i2 > 4.0 and s2 == "warning"
+		assert profile.cliff_hours is None, "la deuda se cura o se cuarentena: no caduca"
 
 
 class TestLey:

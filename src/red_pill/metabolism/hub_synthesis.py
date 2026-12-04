@@ -412,26 +412,35 @@ def _synthesize_one(
 		return _fail("sintesis_fallback")
 	body = str(hub.get("summary") or "")
 	# Un engrama es una IDEA, no una historia: el summary que va a Qdrant (y
-	# por tanto al contexto de una búsqueda) tiene un tope duro. El detalle vive
-	# en Memento (notas/polaroids/raw) y en los miembros; si el maestro no baja
-	# por síntesis, NO se escribe el hub: se reintenta, no se inyectan 3k chars.
-	hard_limit = max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000) or 1000))
+	# por tanto al contexto de una búsqueda) tiene un tope duro RELATIVO al
+	# número de ideas (2026-12-03). Un fijo de 1.000 es 100 chars/idea para 10
+	# ideas; el maestro real mide ~172 chars/idea (10 ideas = 2.839; el caso de 6
+	# ideas compactadas midió 2.065 = 344/idea). El detalle
+	# vive en Memento (notas/polaroids/raw) y en los miembros; si el maestro no
+	# baja por síntesis, NO se escribe el hub: se reintenta, no se inyectan 3k.
+	from red_pill.metabolism.distiller import _hub_summary_hard_limit
+
+	hard_limit = _hub_summary_hard_limit(body)
 	if len(body) > hard_limit:
-		# El veredicto necesita su traza: `compaction_calls=0` significa que la
-		# compactación por síntesis no llegó a correr (nada que reintentar igual);
-		# `>0` significa que el maestro la ignoró N veces (medido 2026-11-20:
-		# 1.441 chars contra tope 1.000 tras dos intentos). Sin este dato, el
-		# marcador de rechazo solo dice «no cupo» y la noche siguiente repite.
+		# El veredicto necesita su traza, y el TOTAL no la da: `compaction_calls`
+		# suma summary, textura, partición y reescritura de idioma. Vale
+		# `summary_calls=0` para saber que la compactación del summary no llegó a
+		# correr (nada que reintentar igual) y `>0` para saber que el maestro la
+		# ignoró N veces (medido 2026-11-20: 1.441 chars contra tope 1.000 tras
+		# dos intentos). Sin este dato, el marcador de rechazo solo dice «no cupo».
 		detail = {
 			"chars": len(body),
 			"hard": hard_limit,
 			"compaction_calls": int(hub.get("compaction_calls") or 0),
+			"summary_calls": int(hub.get("summary_compaction_calls") or 0),
+			"texture_calls": int(hub.get("texture_compaction_calls") or 0),
 			"compacted": bool(hub.get("summary_compacted")),
 		}
 		logger.warning(
 			f"[HUBS] summary {len(body)} > hard limit {hard_limit} en {collection}:{session_id} "
 			f"(+{len(body) - hard_limit} chars, {100.0 * (len(body) - hard_limit) / hard_limit:.1f} % sobre el tope; "
-			f"compaction_calls={detail['compaction_calls']}, compacted={detail['compacted']}); "
+			f"summary_calls={detail['summary_calls']}/{detail['compaction_calls']} totales "
+			f"(textura={detail['texture_calls']}), compacted={detail['compacted']}); "
 			"no se escribe (se reintenta; el detalle sigue en Memento)"
 		)
 		return _fail("summary_over_hard_limit", billable=True, detail=detail)
@@ -456,6 +465,7 @@ def _synthesize_one(
 		"hub_key": f"{collection}:{session_id}:{part_key}" if part_key else f"{collection}:{session_id}",
 		"hub_input_hash": ihash,
 		"hub_role": hub_role,
+		"hub_pointer": False,
 		"hub_depth": 1 if hub_role == "part" else 2,
 		"session_id": session_id,
 		"origin": "memento_hub",
@@ -535,6 +545,11 @@ def _synthesize_one(
 	metadata["hub_texture_split_fallback"] = bool(hub.get("texture_split_fallback", False) or guard_split)
 	metadata["hub_output_chars"] = int(hub.get("output_chars") or 0)
 	metadata["hub_compaction_calls"] = int(hub.get("compaction_calls") or 0)
+	# Traza por campo (COMPACT-TRACE-001): el total suma summary + textura +
+	# partición + idioma; el marcador de rechazo cita el del summary.
+	metadata["hub_summary_compaction_calls"] = int(hub.get("summary_compaction_calls") or 0)
+	metadata["hub_texture_compaction_calls"] = int(hub.get("texture_compaction_calls") or 0)
+	metadata["hub_language_rewrite_calls"] = int(hub.get("language_rewrite_calls") or 0)
 	metadata["hub_compaction_latency_s"] = float(hub.get("compaction_latency_s") or 0.0)
 	metadata["hub_partial_cache_hits"] = int(hub.get("partial_cache_hits") or 0)
 	metadata["hub_partial_cache_total"] = int(hub.get("partial_cache_total") or 0)
@@ -570,6 +585,22 @@ def _synthesize_one(
 		if key not in metadata and previous_payload.get(key):
 			metadata[key] = previous_payload[key]
 
+	# 2026-12-03: un hub NO es una captura. El gate de ruido de ingesta
+	# (`is_garbage`) se diseñó para turnos crudos y dispara con menciones
+	# legítimas de un resumen ("27 tests passed" + "fail-safe" = ci-markers≥2):
+	# 64 de los 906 hubs ya escritos contienen "fail" y 20 "pass", así que el
+	# gate rechazaba resúmenes válidos de sesiones de desarrollo (670, 430, …)
+	# y el elemento moría como `escritura_rechazada` sin motivo visible. El hub
+	# es un nodo DERIVADO de miembros que YA pasaron el gate; se escribe como
+	# contenido curado y se deja rastro de la firma para poder auditarlo.
+	from red_pill.utils.telemetry_filter import is_garbage_reason
+
+	gate_reason = is_garbage_reason(body)
+	if gate_reason:
+		logger.info(
+			f"[HUBS] body con firma del gate de ingesta ({gate_reason}) en {collection}:{session_id}; "
+			"se escribe como nodo curado (los miembros ya están en la colección)."
+		)
 	new_id = memory_manager.add_memory(
 		collection=collection,
 		text=body,
@@ -578,11 +609,17 @@ def _synthesize_one(
 		emotion=emotion,
 		intensity=intensity,
 		created_at=_session_created_at(members),
+		content_verified=True,
 	)
 	if not new_id:
-		# Escritura rechazada (quality gate / fallo): NO marcar miembros (F3).
+		# Escritura rechazada por el almacén (no por el gate, ya exento): NO
+		# marcar miembros (F3). El detalle guarda la firma si la hubiera para
+		# que el marcador del miembro diga POR QUÉ, no solo que falló.
 		logger.warning(f"[HUBS] hub rechazado al escribir en {collection}:{session_id}; miembros intactos.")
-		return _fail("escritura_rechazada", billable=True)
+		reject_detail: Dict[str, Any] = {"chars": len(body)}
+		if gate_reason:
+			reject_detail["gate_reason"] = gate_reason
+		return _fail("escritura_rechazada", billable=True, detail=reject_detail)
 	# F3: marcar los miembros SOLO tras escribir el hub CON ÉXITO.
 	_mark_members(memory_manager, collection, members, hid)
 	_clear_rebuild_pending(memory_manager, collection, session_id, hid)
@@ -1031,6 +1068,7 @@ def find_oversized_sessions(
 	idempotente y reanudable sin repetir trabajo.
 	"""
 	from red_pill.metabolism.distiller import hub_budget, render_hub_items
+	from red_pill.metabolism.hub_parts import _has_blocked_part, _is_blocked
 
 	limit = int(budget or hub_budget())
 	rows: List[Dict[str, Any]] = []
@@ -1050,6 +1088,8 @@ def find_oversized_sessions(
 		for session_id, members in group_by_session(points).items():
 			if len(members) < HUB_MIN_SESSION_MEMBERS:
 				continue
+			if _is_blocked(collection, session_id) or _has_blocked_part(collection, session_id):
+				continue
 			chars = len(render_hub_items(_members_to_chunks(members)))
 			if chars <= limit:
 				continue
@@ -1058,6 +1098,8 @@ def find_oversized_sessions(
 					existing = memory_manager.client.retrieve(collection_name=collection, ids=[hub_point_id(collection, session_id)])
 					if existing:
 						pl = existing[0].payload or {}
+						if bool(pl.get("hub_pointer")):
+							continue
 						if int(pl.get("hub_synth_version") or 0) >= HUB_SYNTH_VERSION and not bool(pl.get("hub_truncated")):
 							continue
 				except Exception:
@@ -1086,12 +1128,19 @@ def is_stale_hub(payload: Dict[str, Any], hard_limit: Optional[int] = None) -> b
 	version = int(payload.get("hub_synth_version") or 0)
 	if version < HUB_SYNTH_VERSION:
 		return True
-	limit = int(hard_limit or getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000) or 1000)
+	if bool(payload.get("hub_pointer")):
+		return False
 	content = str(payload.get("content") or "")
 	title = str(payload.get("hub_title") or "")
 	# `content` = title + "\n" + summary; el hard gate se aplica al summary.
-	summary_chars = max(0, len(content) - (len(title) + 1 if title and content.startswith(title + "\n") else 0))
-	return summary_chars > limit
+	summary = content[len(title) + 1:] if title and content.startswith(title + "\n") else content
+	if hard_limit is not None:
+		limit = int(hard_limit)
+	else:
+		from red_pill.metabolism.distiller import _hub_summary_hard_limit
+
+		limit = _hub_summary_hard_limit(summary)
+	return len(summary) > limit
 
 
 def find_stale_hubs(
@@ -1105,6 +1154,8 @@ def find_stale_hubs(
 	Operador vea primero lo que más se aleja del contrato.
 	"""
 	from qdrant_client.http import models as qm
+
+	from red_pill.metabolism.hub_parts import _is_blocked
 
 	rows: List[Dict[str, Any]] = []
 	for collection in collections:
@@ -1130,6 +1181,8 @@ def find_stale_hubs(
 			)
 			for point in batch:
 				payload = point.payload or {}
+				if _is_blocked(collection, str(payload.get("session_id") or "")):
+					continue
 				if not is_stale_hub(payload, hard_limit=hard_limit):
 					continue
 				rows.append(
@@ -1497,7 +1550,7 @@ def resynthesize_session(memory_manager: Any, collection: str, session_id: str, 
 	if bool(getattr(cfg, "SW_HUB_POLAROID_ENABLED", False)):
 		from red_pill.metabolism.hub_parts import synthesize_parts
 
-		return synthesize_parts(
+		result = synthesize_parts(
 			memory_manager,
 			collection,
 			session_id,
@@ -1507,6 +1560,11 @@ def resynthesize_session(memory_manager: Any, collection: str, session_id: str, 
 			budget=hub_budget(),
 			force=force,
 		)
+		if result != "no_parts":
+			return result
+		# `no_parts` = la sesión cabe en una sola parte. Aun así necesita su hub:
+		# antes salía como éxito sin escribir nada y la sesión reaparecía en
+		# `--list` cada ciclo (2026-12-03: 3 sesiones oversized de 24-28 miembros).
 	return _synthesize_one(memory_manager, collection, session_id, members, synthesize_hub_v2, derive_hub_affect, force=force)
 
 

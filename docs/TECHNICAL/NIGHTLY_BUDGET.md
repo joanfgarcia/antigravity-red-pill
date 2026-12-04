@@ -4,6 +4,17 @@ Guía breve del mecanismo de cota y coste del ciclo nocturno (`chronicle → sle
 Los flags citados siguen RULE 4 (`CONVENTIONS.md`): uno por pieza, default `False`,
 leídos en un punto. Apagados, el comportamiento es exactamente el de siempre.
 
+> **2026-11-28 (Operador): el presupuesto de sesiones/mensajes está a 0.**
+> `MEMENTO_AGENTIC_NIGHT_LIMIT = 0` y `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT = 0`:
+> el nocturno procesa **todo** lo pendiente, tarde lo que tarde. Motivo medido:
+> con 30/3.000, el orden stale-first ponía delante los 16 monstruos (≥800 msgs,
+> 68 % de los mensajes pendientes) y el `break` del selector dejaba la noche a
+> medias (24-nov: 1 sesión; 25-nov: 2), acumulando 79 pendientes en dos meses.
+> La entrada normal es 5 sesiones / 76 mensajes en 2 días (25 / 1.685 en 7), así
+> que no hace falta cota: el runner es secuencial, el job es reanudable y el
+> nightly es `--singleton`. Quedan como palancas el reuso (F2) y el techo de
+> pared por compuesto (F3, OFF por defecto).
+
 ## Cómo se acota la noche
 
 Tres palancas independientes y reversibles:

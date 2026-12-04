@@ -9,7 +9,7 @@ from red_pill.harness import profile
 
 def test_las_tres_dimensiones_existen():
 	names = profile.available()
-	assert {"worker", "reviewer", "explorer", "operator"} <= set(names["roles"])
+	assert {"none", "worker", "reviewer", "explorer", "operator"} <= set(names["roles"])
 	assert {"local-9b", "cloud-flash", "cloud-frontier"} <= set(names["capabilities"])
 	assert {"none", "local", "cloud"} <= set(names["egress"])
 
@@ -65,3 +65,21 @@ def test_describe_es_legible():
 	texto = profile.describe(profile.resolve("worker", "local-9b", "none"))
 	assert "worker × local-9b × none" in texto
 	assert "16,384" in texto
+
+
+def test_rol_none_es_la_instalacion_estandar():
+	"""`none` = despertar normal: identidad full, roster completo y todas las
+	skills, sin el presupuesto de un rol acotado."""
+	b = profile.resolve("none", "local-9b", "none")
+	assert b.all_skills is True
+	assert b.identity_mode == "full"
+	assert b.rules_blocks == []
+
+
+def test_budget_cero_no_anuncia_skills():
+	"""`skills_budget: 0` es un valor, no un hueco: el 4B no anuncia skills y
+	todas quedan en la biblioteca. Medido: ancla+skills bajaba a la mitad la
+	calidad en t10/t16; sin skills, identidad+ancla recuperaba el 90 %."""
+	b = profile.resolve("worker", "local-4b-64k", "none")
+	assert b.skills == []
+	assert b.skills_library, "las skills no desaparecen: quedan en la biblioteca"

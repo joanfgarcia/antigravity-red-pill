@@ -13,6 +13,8 @@ Both axes can be high (a technical milestone lived as an intimate moment) or bot
 
 Return an ARRAY with one object per memory: [{"i": <index>, "work_score": 0.0, "social_score": 0.0}]
 
+${data_frame}
+
 Memories:
 ${memories}
 

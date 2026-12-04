@@ -372,7 +372,7 @@ thus means *productive awakenings per day*, not total. Set
 `AWAKENING_SILENCE_COUNTS=true` to restore the old behaviour (all turns count).
 
 Additionally:
-- **Timeout**: 600s hard cap per AWAKENING (configurable via `AWAKENING_TIMEOUT`)
+- **Timeout**: 900s **total** cap per AWAKENING, shared by cascade targets and retries (configurable via `AWAKENING_TIMEOUT`; a retry inherits the persisted deadline). No new target starts with less than `AWAKENING_MIN_REMAINING_RATIO × AWAKENING_TIMEOUT` left (AWAKEN-003).
 - **Tool call limit**: Prompt instructs agent to use max 40 tool calls (configurable via `AWAKENING_MAX_TOOL_CALLS`)
 - **Telegram**: No budget gating — user's direct channel always passes
 

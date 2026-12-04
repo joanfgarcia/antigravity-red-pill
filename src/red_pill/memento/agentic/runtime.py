@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import prompts
@@ -68,7 +69,11 @@ def annotate_prompt_version() -> str:
 	"""
 	work_scope, social_scope = annotate_scopes()
 	view = fragment_view_settings()
-	extra = {"view": "|".join(view)} if view[0] != "raw" else None
+	# El troceo entra en la huella: cambiar el tope de annotate cambia las
+	# unidades que ve el modelo, así que las notas viejas dejan de ser reusables.
+	extra = {"chunk": str(annotate_chunk_chars())}
+	if view[0] != "raw":
+		extra["view"] = "|".join(view)
 	combined = annotate_combined_prompt_id()
 	combined_static = {combined: {"identity": prompts.IDENTITY_BIO, "work_scope": work_scope, "social_scope": social_scope}} if combined else {}
 	combined_extra = {"annotate_extract": "single"} if combined else {}
@@ -89,7 +94,7 @@ def annotate_prompt_version() -> str:
 				"voice_rewrite_user_v2": {"identity": prompts.IDENTITY_BIO},
 				"dual_score_user_v2": {"work_scope": work_scope, "social_scope": social_scope},
 			},
-			extra={**(extra or {}), "annotate_set": "v3", **combined_extra},
+			extra={**extra, "annotate_set": "v3", **combined_extra},
 		)
 	if voice_v2_enabled():
 		extract_ids = [combined] if combined else ["annotate_work_user_v2", "annotate_social_user_v2"]
@@ -108,7 +113,7 @@ def annotate_prompt_version() -> str:
 				"voice_rewrite_user_v2": {"identity": prompts.IDENTITY_BIO},
 				"dual_score_user_v2": {"work_scope": work_scope, "social_scope": social_scope},
 			},
-			extra={**(extra or {}), **combined_extra},
+			extra={**extra, **combined_extra},
 		)
 	extract_ids = [combined] if combined else ["annotate_work_user", "annotate_social_user"]
 	extract_static = (
@@ -125,7 +130,7 @@ def annotate_prompt_version() -> str:
 			**extract_static,
 			"voice_rewrite_user": {"identity": prompts.IDENTITY_BIO},
 		},
-		extra={**(extra or {}), **combined_extra},
+		extra={**extra, **combined_extra},
 	)
 
 
@@ -200,24 +205,100 @@ def runtime_profile_name() -> str:
 		return ""
 
 
-def annotate_max_tokens(default: int = 1024) -> int:
+def _resolved_for_task(task: str):
+	"""Perfil que sirve `task`, honrando `RP_LLM_MODEL` si el job lo fija.
+
+	2026-11-27: `annotate_max_tokens` y `annotate_prompt_set` resolvían solo la
+	task. Con un job que fija otro modelo (el A/B de contexto, o un carril con
+	titular sustituido), el presupuesto de salida y la variante de prompt se
+	calculaban para el perfil por defecto. Si el modelo fijado no es candidato
+	de la tarea se vuelve a la task (comportamiento histórico), para no romper
+	jobs que fijan un modelo auxiliar.
+	"""
+	from red_pill.core import model_runtime as mr
+
+	body: Dict[str, Any] = {"task": task}
+	model = os.getenv("RP_LLM_MODEL", "").strip()
+	if model:
+		body["model"] = model
+	try:
+		return mr.resolve(body)
+	except Exception:
+		if model:
+			return mr.resolve({"task": task})
+		raise
+
+
+def annotate_time_budget(chars_total: int) -> int:
+	"""Presupuesto de PARED (s) para anotar una sesión (MECH-001 d/e).
+
+	Proporcional al tamaño, con suelo: `max(1800, chars × 0,025)`. Medido sobre
+	el backfill (13,8 s/1k real), deja ~1,8× de margen. El pase se autolimita con
+	este presupuesto y sella `degraded`: el techo del step deja de ser el
+	mecanismo que decide (y deja de convertir "sesión grande" en "timeout").
+	"""
+	return max(1800, int(chars_total * 0.025))
+
+
+def annotate_chunk_chars() -> int:
+	"""Tope de chars por trozo de annotate (`MEMENTO_ANNOTATE_CHUNK_CHARS`).
+
+	0 o negativo desactiva el troceo (split entero). El pase trocea con
+	`fragments.balanced_chunks`, que reparte en partes similares.
+	"""
+	import red_pill.config as cfg
+
+	return int(getattr(cfg, "MEMENTO_ANNOTATE_CHUNK_CHARS", 8000) or 0)
+
+
+def annotate_max_tokens(default: int = 1024, chars: int | None = None) -> int:
 	"""Presupuesto de salida de la extracción de notas, según la task `annotate`.
 
 	2026-10-30: era un `1024` clavado en el código. Con K2 el array se cortaba a
 	medias (`finish_reason=length`) y la sesión salía con 0 notas: parecía que no
 	había nada que anotar. El presupuesto es configuración de la task, no una
 	constante del pase.
+
+	2026-11-27: el tope era **fijo** aunque la unidad que se anota no lo sea.
+	`annotate` no trocea por caracteres (solo distill, a `MEMENTO_FRAGMENT_MAX_CHARS`);
+	sus unidades son los splits de `memento/`, con p50 12,2k chars y p99 24,1k.
+	El presupuesto crece con el fragmento y se recorta al hueco REAL del contexto
+	del modelo juez (n_ctx − prompt estimado − margen), así no se pide más de lo
+	que cabe. Medido el 27-11: ~3,0 chars/token y ~800 tokens de salida para 16,6k
+	chars; el margen cubre unidades densas (muchas ideas cortas).
+
+	2026-11-28: el suelo se aplica **siempre**, no solo con la fusión. El troceo
+	de AD-146 deja cada trozo en ≤8.000 chars, así que el crecimiento
+	(`(chars−8000)//8`) valía 0 y el presupuesto se quedaba en el `max_tokens` del
+	perfil (2.048): la noche del 28 las 2 sesiones se cortaron a 3.072. El suelo
+	es el 3.072 que AD-147 midió estable con K2 (`MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR`).
 	"""
 	try:
-		from red_pill.core import model_runtime as mr
-
-		resolved = mr.resolve({"task": "annotate"})
-		val = int(getattr(resolved, "max_tokens", 0) or 0)
-		if val > 0:
-			return val
+		resolved = _resolved_for_task("annotate")
+		base = int(getattr(resolved, "max_tokens", 0) or 0) or default
+		ctx = int(getattr(resolved, "n_ctx", 0) or 0)
 	except Exception:
-		pass
-	return default
+		base, ctx = default, 0
+	import red_pill.config as cfg
+
+	floor = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR", 3072) or 0)
+	if single_call_enabled():
+		# El prompt combinado extrae work Y social en la misma respuesta: el
+		# volumen se acerca al doble, y el suelo no baja de 3.072 (AD-147).
+		floor = max(floor, 3072)
+	base = max(base, floor)
+	if not chars or chars <= 0:
+		return base
+
+	ceiling = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_CEILING", 4096) or 4096)
+	# +1 token de salida por cada ~8 chars por encima del suelo clásico (8k).
+	target = base + max(0, (int(chars) - 8000) // 8)
+	if ctx > 0:
+		prompt_tokens = int(chars / 3.0) + 64
+		room = ctx - prompt_tokens - 256
+		if room > base:
+			target = min(target, room)
+	return max(base, min(target, ceiling))
 
 
 def distill_max_tokens(default: int = 2048) -> int:
@@ -238,6 +319,19 @@ def distill_max_tokens(default: int = 2048) -> int:
 	except Exception:
 		pass
 	return default
+
+
+def annotate_extract_prompt_ids() -> Tuple[str, str]:
+	"""Los DOS prompts de extracción (work, social) de la variante vigente.
+
+	2-dic-2026: la tabla vivía dentro de `_extract`, y el diagnóstico
+	(`scripts/memento_diagnose.py`) la necesitaba para etiquetar qué prompt
+	produjo cada respuesta. Una sola fuente: si la variante cambia, cambia aquí.
+	"""
+	return {
+		"v3": ("annotate_work_user_v3", "annotate_social_user_v3"),
+		"v2": ("annotate_work_user_v2", "annotate_social_user_v2"),
+	}.get(annotate_prompt_set(), ("annotate_work_user", "annotate_social_user"))
 
 
 def annotate_prompt_set() -> str:
@@ -265,9 +359,7 @@ def annotate_prompt_set() -> str:
 		return "v2"
 	if raw in ("", "auto"):
 		try:
-			from red_pill.core import model_runtime as mr
-
-			resolved = mr.resolve({"task": "annotate"})
+			resolved = _resolved_for_task("annotate")
 			setc = (getattr(resolved, "annotate_prompt_set", None) or "").strip().lower()
 			if setc in ("v3", "v2", "v1", ""):
 				if setc:
@@ -492,16 +584,36 @@ def _note_served_model(model: Optional[str]) -> None:
 
 
 def served_engine() -> str:
-	"""Quién sirvió de verdad: el modelo de la última respuesta, si lo hubo.
+	"""Quién sirve la fase: respuesta real → juez fijado → **perfil de la task**.
 
 	Devuelve el NOMBRE DEL PERFIL cuando la ruta corresponde a uno conocido (el
 	registry y las fichas hablan de perfiles, no de ficheros); si no, el nombre
-	del fichero. Cae a `engine_id()` cuando aún no hubo respuesta (tests, primer
-	uso) para no cambiar el contrato existente.
+	del fichero.
+
+	Orden (MECH-001 a, 2026-11-30):
+
+	1. `_LAST_SERVED`: el `model` de la última respuesta. No miente.
+	2. `RP_LLM_MODEL`: juez fijado por el job.
+	3. **Perfil resuelto de `RP_LLM_TASK`** (si el job la declara): la task
+	decide qué modelo se carga. `/v1/models` solo dice lo que el daemon tiene
+	ahora, y tras un `distill` es otro (bonsai) — sellarlo aquí forzaba un reset
+	del parcial en cada reanudación (28-nov 13:46; 29-nov 03:21).
+	4. `engine_id()`: `/v1/models`, último recurso (tests y arranques fríos).
 	"""
 	global _LAST_SERVED
 	path = _LAST_SERVED
 	if not path:
+		pinned = os.getenv("RP_LLM_MODEL", "").strip()
+		if pinned:
+			return pinned
+		task = os.getenv("RP_LLM_TASK", "").strip()
+		if task:
+			try:
+				name = str(_resolved_for_task(task).profile_name or "").strip()
+				if name:
+					return name
+			except Exception:
+				pass
 		return engine_id()
 	try:
 		from red_pill.core.model_registry import ModelRegistry
@@ -560,15 +672,102 @@ def model_prompt_budget() -> int:
 	return int(n_ctx - 4096)
 
 
+MEMENTO_PROMPT_CHARS_PER_TOKEN = 3.5
+"""Ratio de planificación chars/token del prompt (medido 3,7 en K2 con plantilla).
+
+Se aplica al recorte de seguridad del prompt: con un `n_ctx` conocido, el tope de
+chars debe salir del contexto, no de una constante de 20.000. 3,5 deja margen
+para tokenizadores peores sin recortar unidades que sí caben.
+"""
+
+
+def _prompt_char_cap(max_tokens: int) -> int:
+	"""Chars máximos de prompt para el contexto del modelo que sirve la tarea.
+
+	2026-11-27: el tope era un `20000` clavado. Con annotate, el split p99
+	(24.107 chars) se recortaba en silencio **aunque el perfil tuviera contexto
+	para él** (16.384): el A/B medía el recorte, no el contexto. Con `n_ctx`
+	resoluble, el tope = `(n_ctx − max_tokens − 512) * 3,5`; sin `n_ctx` (o sin
+	task declarada) se conserva el 20.000 histórico.
+	"""
+	llm = _llm_env()
+	task = llm["task"]
+	if not task:
+		return 20000
+	try:
+		resolved = _resolved_for_task(task)
+		n_ctx = int(getattr(resolved, "n_ctx", 0) or 0)
+	except Exception:
+		n_ctx = 0
+	if n_ctx <= 0:
+		return 20000
+	return max(4000, int((n_ctx - int(max_tokens) - 512) * MEMENTO_PROMPT_CHARS_PER_TOKEN))
+
+
+_LAST_PROMPT_CAPPED = False
+
+
 def _fit_prompt(user: str, hard_cap: int = 20000) -> str:
-	"""Cap superior de seguridad: recorta solo prompts claramente excesivos.
-	El ajuste fino lo hace el reintento adaptativo de `http_transport` (la ratio
-	chars/token varía 1-4, ningún presupuesto fijo es seguro)."""
+	"""Cap de seguridad del prompt; marca `last_prompt_capped()` si recorta.
+
+	El ajuste fino sigue siendo el reintento adaptativo de `http_transport`
+	(la ratio chars/token varía 1-4). Pero un recorte aquí NO es cosmético: el
+	modelo ve una fracción de la unidad. El consumidor (annotate) lo consulta y
+	aborta en vez de anotar una unidad incompleta como si estuviera entera.
+	"""
+	global _LAST_PROMPT_CAPPED
 	if len(user) <= hard_cap:
 		return user
+	_LAST_PROMPT_CAPPED = True
 	cut = user[:hard_cap]
 	cut = cut[: cut.rfind(" ")] if " " in cut else cut
 	return cut + "\n[... truncado por presupuesto de contexto]"
+
+
+def last_prompt_capped() -> bool:
+	"""True si el prompt de la última llamada se recortó por el tope de contexto."""
+	return _LAST_PROMPT_CAPPED
+
+
+_LAST_TRUNCATED = False
+_LAST_CALL_STATS: Dict[str, Any] = {}
+
+
+def last_call_stats() -> Dict[str, Any]:
+	"""Telemetría de la ÚLTIMA llamada de `http_transport`.
+
+	Para medir admisión (contexto/tokens/finish_reason) sin replicar el
+	transporte en cada banco: `model` pedido, modelo servido, `finish_reason`,
+	`prompt_tokens`/`completion_tokens` (del `usage` o de `timings`), `attempts`,
+	`prompt_cuts` (recortes por 500) y `elapsed_s`. Se reinicia en cada llamada.
+	"""
+	return dict(_LAST_CALL_STATS)
+
+
+def last_truncated() -> bool:
+	"""True si la ÚLTIMA llamada de `http_transport` se cortó por presupuesto.
+
+	Lo consulta annotate para abortar el pase en vez de aceptar un array al que
+	le falta la cola (el JSON puede cerrar por casualidad y perder ideas en
+	silencio). El flag se reinicia al empezar cada llamada.
+	"""
+	return _LAST_TRUNCATED
+
+
+def _reset_truncated() -> None:
+	global _LAST_TRUNCATED, _LAST_PROMPT_CAPPED
+	_LAST_TRUNCATED = False
+	_LAST_PROMPT_CAPPED = False
+
+
+class PromptTooLongError(RuntimeError):
+	"""El prompt no cabe en el contexto del modelo y recortarlo perdería la unidad.
+
+	2026-11-27: antes se recortaba a 20.000 chars en silencio y el pase anotaba
+	una fracción como si fuera el split entero. Un prompt que no cabe es una
+	unidad mal servida: se trocea (annotate) o se sube `n_ctx`, nunca se anota
+	a medias.
+	"""
 
 
 def http_transport(system: str, user: str, max_tokens: int, temperature: float = 0.1) -> str:
@@ -577,6 +776,11 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 	El llama-server devuelve 500 si el prompt supera n_ctx (10240); la ratio
 	chars/token es impredecible (1-4), así que si falla se recorta el user y se
 	reintenta (hasta 4 veces) — robusto independientemente de la densidad.
+
+	2026-11-27: si el modelo se corta por presupuesto (`finish_reason=length`) se
+	reintenta UNA vez con un 50 % más de margen antes de devolver. El pase de
+	annotate consulta `last_truncated()` y aborta sin tocar disco si aun así se
+	cortó: nunca se descartan ideas en silencio.
 
 	Watchdog (2026-09-15): timeout por llamada `MEMENTO_LLM_TIMEOUT` (default
 	180s). Una generación de distill/refine no debe excederlo; si lo hace, la
@@ -588,13 +792,35 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 
 	import red_pill.config as cfg
 
+	_reset_truncated()
 	llm_timeout = int(getattr(cfg, "MEMENTO_LLM_TIMEOUT", 180))
-	attempt_user = _fit_prompt(user)
+	budget = int(max_tokens)
+	cap = _prompt_char_cap(budget)
+	attempt_user = _fit_prompt(user, hard_cap=cap)
+	if _LAST_PROMPT_CAPPED:
+		# Nunca enviar una unidad recortada como si estuviera entera: el pase
+		# anotaría una fracción y la sellaría como completa. Fallar aquí ahorra
+		# además una generación larga que ya se sabe inválida.
+		raise PromptTooLongError(
+			f"prompt de {len(user)} chars no cabe en el contexto del modelo "
+			f"(tope {cap} chars para max_tokens={budget}): trocear la unidad o subir n_ctx "
+			f"(MODEL_ADMISSION.md)."
+		)
 	llm = _llm_env()
+	global _LAST_CALL_STATS
+	_LAST_CALL_STATS = {
+		"model_requested": llm["model"] or None,
+		"max_tokens": budget,
+		"chars_sent": len(attempt_user),
+		"prompt_capped": _LAST_PROMPT_CAPPED,
+		"attempts": 0,
+		"prompt_cuts": 0,
+		"started": time.monotonic(),
+	}
 	payload: Dict[str, Any] = {
 		"messages": [{"role": "system", "content": system}, {"role": "user", "content": attempt_user}],
 		"temperature": temperature,
-		"max_tokens": max_tokens,
+		"max_tokens": budget,
 	}
 	# AD-030: task/model/thinking desde el env del job (RP_LLM_*).
 	# Sin env → sin task/model → el daemon cae a su default (comportamiento actual).
@@ -606,6 +832,15 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 		payload["thinking"] = llm["thinking"]
 	if llm["device_fallback"]:
 		payload["device_fallback"] = llm["device_fallback"]
+	# AD-148: en annotate, penalización de repetición por request. K2 entra en
+	# bucle con contenido denso y agota el presupuesto repitiendo la misma idea;
+	# el sampler del perfil NO se aplica a las peticiones con task, así que viaja
+	# aquí. Solo annotate: distill/refine no lo necesitan y no se toca su conducta.
+	if llm["task"] == "annotate":
+		rp = float(getattr(cfg, "MEMENTO_ANNOTATE_REPEAT_PENALTY", 1.1) or 0)
+		if rp > 0:
+			payload["repeat_penalty"] = rp
+			payload["repeat_last_n"] = int(getattr(cfg, "MEMENTO_ANNOTATE_REPEAT_LAST_N", 256) or 256)
 	# El pase de memoria sintetiza mejor SIN razonamiento en un modelo pequeño: con
 	# thinking gasta el presupuesto pensando y devuelve extractos literales en vez de
 	# notas en su voz. Se apaga por PETICIÓN (no reiniciando el servidor, que también
@@ -614,6 +849,7 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 		payload.setdefault("chat_template_kwargs", {})["enable_thinking"] = False
 	truncated = False
 	for _attempt in range(4):
+		_LAST_CALL_STATS["attempts"] = _attempt + 1
 		response = requests.post(EDGE_ENGINE_URL, json=payload, timeout=llm_timeout)
 		if response.status_code == 500 and len(attempt_user) > 1500:
 			# Probable exceso de contexto: recortar y reintentar.
@@ -621,6 +857,8 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 			logger.warning(f"LLM 500 (posible contexto) — recortando prompt {len(attempt_user)}→{new_len} chars y reintentando")
 			attempt_user = attempt_user[:new_len]
 			payload["messages"][1]["content"] = attempt_user
+			_LAST_CALL_STATS["prompt_cuts"] += 1
+			_LAST_CALL_STATS["chars_sent"] = len(attempt_user)
 			truncated = True
 			continue
 		response.raise_for_status()
@@ -638,15 +876,49 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 				f"{_timings.get('predicted_n', 0)} tok"
 			)
 		_choice = (_body.get("choices") or [{}])[0]
-		if _choice.get("finish_reason") == "length":
+		# El flag refleja el ÚLTIMO intento, no la historia: si el reintento con
+		# más margen termina en `stop`, la respuesta es completa y el pase NO debe
+		# abortar (bug destapado por el A/B del 27-11: truncados recuperados se
+		# contaban como fallo).
+		global _LAST_TRUNCATED
+		_LAST_TRUNCATED = _choice.get("finish_reason") == "length"
+		if _LAST_TRUNCATED:
 			# 2026-10-30: K2 con 1024 tokens truncaba el array a medias → el parser
 			# no encontraba el cierre y la sesión salía con 0 notas. Parecía "no hay
 			# nada que anotar" y era presupuesto. Nunca silencioso.
+			# 2026-11-27: antes de aceptar el corte, un reintento con más margen.
+			if _attempt == 0:
+				ceiling = int(getattr(cfg, "MEMENTO_ANNOTATE_MAX_TOKENS_CEILING", 4096) or 4096)
+				bigger = min(int(budget * 1.5), ceiling) if llm["task"] == "annotate" else int(budget * 1.5)
+				logger.warning(
+					f"LLM truncado (finish_reason=length, max_tokens={budget} → {bigger}, modelo={_body.get('model')}) — reintentando con más margen"
+				)
+				budget = bigger
+				payload["max_tokens"] = budget
+				if llm["task"] == "annotate":
+					# Un bucle de repetición no siempre se rompe con más margen: a
+					# 4.096 puede seguir. Subir la temperatura solo en el reintento
+					# lo saca (medido: 2/2 trozos densos, 9/11 ideas, 0 truncados).
+					payload["temperature"] = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
+					logger.warning(f"LLM truncado — reintento con temperatura {payload['temperature']} para romper el bucle")
+				continue
 			logger.warning(
-				f"LLM truncado (finish_reason=length, max_tokens={max_tokens}, modelo={_body.get('model')}) "
-				"— la respuesta se cortó; si es JSON, el pase la descartará"
+				f"LLM truncado (finish_reason=length, max_tokens={budget}, modelo={_body.get('model')}) "
+				"— sin margen: el pase decidirá (annotate aborta sin tocar disco)"
 			)
 		content = str(_choice.get("message", {}).get("content") or "").strip()
+		_usage = _body.get("usage") or {}
+		_LAST_CALL_STATS.update(
+			{
+				"served_model": _body.get("model"),
+				"finish_reason": _choice.get("finish_reason"),
+				"max_tokens": budget,
+				"prompt_tokens": _usage.get("prompt_tokens") or _timings.get("prompt_n"),
+				"completion_tokens": _usage.get("completion_tokens") or _timings.get("predicted_n"),
+				"elapsed_s": round(time.monotonic() - _LAST_CALL_STATS["started"], 2),
+				"degraded_prompt": truncated,
+			}
+		)
 		if truncated:
 			# Marca inequívoca (D-NB-03): el modelo vio solo una fracción del
 			# prompt; el consumidor (distill) debe sellar la sección `degraded`.
@@ -693,6 +965,29 @@ class TruncatedResponseError(RuntimeError):
 	sellaba la sesión con 0 notas (E-e03edb, 2026-11-19). Un corte es un fallo
 	del pase, no un resultado.
 	"""
+
+	def __init__(self, message: str, *, raw: Optional[str] = None) -> None:
+		super().__init__(message)
+		# 2026-12-02 23:00: la respuesta íntegra viaja con el error. El pase la
+		# persiste en disco al marcar el split `failed` (annotate._persist_failed_raw);
+		# sin ella la herida solo guardaba 300 chars y no se podía diagnosticar.
+		self.raw = raw
+
+
+class MalformedResponseError(ValueError):
+	"""JSON cerrado pero ilegible: la forma está, el contenido no parsea.
+
+	2026-12-02: el caso real de la noche 2 fue un objeto suelto
+	(`{"text": ...}`) con una comilla sin escapar dentro del texto. No es un
+	corte (el modelo terminó con `finish_reason=stop`) ni una lista vacía: es una
+	respuesta corrupta, y hasta hoy mataba la parte entera sin reintento porque
+	`extract_resilient` solo media para `TruncatedResponseError`. Hereda de
+	`ValueError` para no romper a quien ya capturaba el error de forma.
+	"""
+
+	def __init__(self, message: str, *, raw: Optional[str] = None) -> None:
+		super().__init__(message)
+		self.raw = raw
 
 
 def unclosed_json_array(text: str) -> bool:

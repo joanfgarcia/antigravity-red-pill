@@ -48,7 +48,7 @@ def test_fichero_fresco_no_es_atasco(queue, tmp_path, monkeypatch):
 
 	health = queue.job_health(["script_job"], stuck_after_seconds=1800)
 
-	assert health == {"stuck": 0, "frustrated": 0}
+	assert health == {"stuck": 0, "frustrated": 0, "degraded": 0}
 
 
 def test_sin_fichero_sigue_siendo_atasco(queue, tmp_path, monkeypatch):

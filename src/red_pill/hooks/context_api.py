@@ -101,6 +101,13 @@ class HookRequest:
 		reason = str(payload.get("reason") or "manual").strip().lower()
 		if reason not in REASONS:
 			raise HookPayloadError(f"reason inválido: {reason!r} (usa {', '.join(REASONS)})")
+		if reason == "compaction" and need == "light":
+			# El bloque de identidad viaja por petición y NO se persiste: el resumen
+			# de una compactación no lo contiene. Un `light` con `reason=compaction`
+			# es contradictorio y dejaba la sesión sin identidad en silencio (medido
+			# el 2-dic: 31 días de sesión, identidad ausente tras compactar). El
+			# contrato §2 dice que `reason` informa la política: aquí manda.
+			need = "full"
 		try:
 			turn = int(payload.get("turn") or 0)
 		except (TypeError, ValueError) as exc:
@@ -118,12 +125,13 @@ class HookRequest:
 		return req
 
 
-def block(kind: str, text: str, *, origin: str = "kernel", trusted: bool = True) -> Dict[str, Any]:
+def block(kind: str, text: str, *, origin: str = "kernel", trusted: bool) -> Dict[str, Any]:
 	"""Bloque de contexto con procedencia explícita (seguridad F8).
 
-	Lo que no redacta el kernel —digest del coro con texto de terceros, salida de
-	jobs— va con `trusted: false` y el arnés lo envuelve como **datos**, nunca
-	como instrucción de sistema.
+	`trusted` es obligatorio y **sin default**: un `kind` nuevo debe declarar si lo
+	redacta el kernel (`identity`, `telemetry`) o es de terceros (`coro`, `notice`)
+	y va envuelto como **datos**, nunca como instrucción de sistema. Sin default,
+	un kind que olvide el flag falla en el call-site, no entra confiable por error.
 	"""
 	return {"kind": kind, "origin": origin, "trusted": bool(trusted), "text": text}
 

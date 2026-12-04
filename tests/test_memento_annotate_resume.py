@@ -176,13 +176,22 @@ def test_no_borra_al_empezar_y_limpia_huerfanos_al_final(tmp_path):
 
 
 def test_contrato_distinto_resetea_el_parcial(tmp_path, monkeypatch):
-	"""Parcial de otro motor/prompt → reset automático (se re-extrae todo)."""
+	"""Con la task declarada, otro motor SÍ resetea (el parcial de K2 no vale).
+
+	Sin task el engine se hereda del parcial (el daemon no es fiable); con task,
+	la task manda y un cambio de perfil invalida el trabajo previo.
+	"""
+	from types import SimpleNamespace
+
 	from red_pill.memento.agentic import runtime
 
+	monkeypatch.setenv("RP_LLM_TASK", "annotate")
+	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
+	monkeypatch.setattr(runtime, "_resolved_for_task", lambda task: SimpleNamespace(profile_name="k2_horizon_7b"))
 	dir_rel = _tree(tmp_path, 3)
 	with pytest.raises(_Killed):
 		_run(tmp_path, dir_rel, _Transport(die_after_extracts=4))
-	monkeypatch.setattr(runtime, "engine_id", lambda *a, **k: "otro_motor")
+	monkeypatch.setattr(runtime, "_resolved_for_task", lambda task: SimpleNamespace(profile_name="otro_motor"))
 	retry = _Transport()
 	_run(tmp_path, dir_rel, retry)
 	assert retry.calls["extract"] == 6
@@ -259,3 +268,127 @@ def test_flash_attn_tri_estado():
 	assert mr.effective_flash_attn(r, "gpu") is True
 	r.flash_attn = "false"
 	assert mr.effective_flash_attn(r, "gpu") is False
+
+
+def test_served_engine_resuelve_la_task_antes_que_el_daemon(monkeypatch):
+	"""MECH-001 (a): con la task declarada, el contrato no depende de lo cargado.
+
+	`/v1/models` dice lo que el daemon tiene AHORA; tras un `distill` es bonsai.
+	Sellar eso envenenaba el parcial de annotate (28-nov 13:46; 29-nov 03:21).
+	"""
+	from types import SimpleNamespace
+
+	from red_pill.memento.agentic import runtime
+
+	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
+	monkeypatch.delenv("RP_LLM_MODEL", raising=False)
+	monkeypatch.setenv("RP_LLM_TASK", "annotate")
+	monkeypatch.setattr(runtime, "_resolved_for_task", lambda task: SimpleNamespace(profile_name="k2_horizon_7b"))
+	monkeypatch.setattr(runtime, "engine_id", lambda: "bonsai_25_27b_distill")
+
+	assert runtime.served_engine() == "k2_horizon_7b"
+
+
+def test_served_engine_sin_task_mantiene_el_comportamiento_historico(monkeypatch):
+	"""Sin `RP_LLM_TASK` se respeta lo que sirve el daemon (tests, arranques fríos)."""
+	from red_pill.memento.agentic import runtime
+
+	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
+	monkeypatch.delenv("RP_LLM_MODEL", raising=False)
+	monkeypatch.delenv("RP_LLM_TASK", raising=False)
+	monkeypatch.setattr(runtime, "engine_id", lambda: "granite_4_2_8b")
+
+	assert runtime.served_engine() == "granite_4_2_8b"
+
+
+def test_parcial_de_k2_sobrevive_a_un_daemon_con_bonsai(tmp_path, monkeypatch):
+	"""MECH-001 (a): parcial escrito con K2 + daemon con bonsai → se REUTILIZA.
+
+	Secuencia real del 28-nov: annotate escribe parcial con K2 → un distill deja
+	bonsai cargado → el reintento reseteaba el parcial (220 ideas del gigante).
+	"""
+	from types import SimpleNamespace
+
+	from red_pill.memento.agentic import runtime
+
+	dir_rel = _tree(tmp_path, 10)
+	monkeypatch.setenv("RP_LLM_TASK", "annotate")
+	monkeypatch.delenv("RP_LLM_MODEL", raising=False)
+	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
+	monkeypatch.setattr(runtime, "_resolved_for_task", lambda task: SimpleNamespace(profile_name="k2_horizon_7b"))
+	monkeypatch.setattr(runtime, "engine_id", lambda *a, **k: "granite_4_2_8b")
+
+	with pytest.raises(_Killed):
+		_run(tmp_path, dir_rel, _Transport(die_after_extracts=8))
+	partial = json.loads((tmp_path / dir_rel / "annotate" / _PARTIAL).read_text(encoding="utf-8"))
+	assert partial["contract"]["engine"] == "k2_horizon_7b"
+	hechos = sorted(partial["splits"])
+	assert len(hechos) == 4
+
+	monkeypatch.setattr(runtime, "engine_id", lambda *a, **k: "bonsai_25_27b_distill")
+	retry = _Transport()
+	_run(tmp_path, dir_rel, retry)
+	assert retry.calls["extract"] == 12  # solo los 6 splits pendientes × 2
+
+
+def test_un_split_hostil_no_tumba_el_pase(tmp_path):
+	"""MECH-001 (c): el truncado de UN split no pierde el resto de la sesión.
+
+	Antes: `TruncatedResponseError` subía y abortaba el pase sin podar (22 min el
+	28-nov, 18 el 29). Ahora: split `failed`, el resto se escribe, sus notas
+	viejas se conservan y el parcial reintenta solo ese split.
+	"""
+	from red_pill.memento.agentic import runtime
+
+	class _Hostil(_Transport):
+		def __call__(self, system, user, max_tokens):
+			if "del split 3" in user and system in (ANNOTATE_WORK_SYSTEM, ANNOTATE_SOCIAL_SYSTEM):
+				raise runtime.TruncatedResponseError("finish_reason=length (fixture)")
+			return super().__call__(system, user, max_tokens)
+
+	dir_rel = _tree(tmp_path, 4)
+	_run(tmp_path, dir_rel, _Hostil())
+	dir_ann = tmp_path / dir_rel / "annotate"
+	meta = json.loads((dir_ann / "_meta.json").read_text(encoding="utf-8"))
+	assert meta["degraded"] is True
+	assert list(meta["failed_splits"]) == ["0021-0030"]
+	nombres = sorted(p.name for p in dir_ann.glob("*.md"))
+	assert len(nombres) == 3
+	assert not any(n.startswith("003-") for n in nombres)
+	assert (dir_ann / _PARTIAL).exists()  # se conserva para reintentar solo el fallido
+
+	retry = _Transport()
+	_run(tmp_path, dir_rel, retry)
+	assert retry.calls["extract"] == 2  # solo el split 3 (work + social)
+	meta2 = json.loads((dir_ann / "_meta.json").read_text(encoding="utf-8"))
+	assert meta2["degraded"] is False
+	assert len(list(dir_ann.glob("*.md"))) == 4
+
+
+def test_presupuesto_de_tiempo_es_proporcional_al_tamano():
+	"""MECH-001 (e): techo por sesión, no fijo (7200 s convertía 685k en timeout)."""
+	from red_pill.memento.agentic import runtime
+
+	assert runtime.annotate_time_budget(685_000) >= int(685_000 * 0.025)
+	assert runtime.annotate_time_budget(1_000) == 1800  # suelo
+	assert runtime.annotate_time_budget(300_000) > 7200  # la antes imposible cabe
+
+
+def test_presupuesto_agotado_marca_el_resto_y_no_toca_notas_previas(tmp_path, monkeypatch):
+	"""MECH-001 (d): un server atascado no consume el step; el resto queda pendiente."""
+	from red_pill.memento.agentic import runtime
+
+	monkeypatch.setattr(runtime, "annotate_time_budget", lambda chars: -1)
+	dir_rel = _tree(tmp_path, 4)
+	dir_ann = tmp_path / dir_rel / "annotate"
+	dir_ann.mkdir(exist_ok=True)
+	(dir_ann / "003-previa.md").write_text("---\ntitle: previa\n---\n\nprevia\n", encoding="utf-8")
+
+	transport = _Transport()
+	_run(tmp_path, dir_rel, transport)
+
+	assert transport.calls["extract"] == 0  # no se gastó una sola llamada
+	meta = json.loads((dir_ann / "_meta.json").read_text(encoding="utf-8"))
+	assert meta["degraded"] is True
+	assert len(meta["failed_splits"]) == 4
+	assert (dir_ann / "003-previa.md").exists()  # nota previa conservada

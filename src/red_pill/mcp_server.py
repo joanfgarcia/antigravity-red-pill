@@ -27,7 +27,7 @@ from red_pill.soul import SoulManager
 from red_pill.swarm.agents.agent import AgentMinion
 from red_pill.swarm.agents.compressor import CompressorMinion
 from red_pill.swarm.agents.keymaker import KeymakerMinion
-from red_pill.swarm.agents.oracle import OracleMinion
+from red_pill.swarm.agents.oracle import OracleMinion, render_report
 from red_pill.swarm.agents.smith import SmithMinion
 from red_pill.swarm.orchestrator import GruOrchestrator
 from red_pill.telemetry import HardwareSentinel, get_telemetry_report, sentinel
@@ -374,6 +374,10 @@ async def handle_run_security_audit(arguments: Dict[str, Any]):
 				"type": "string",
 				"description": "Solo si hay varias sesiones en el workspace: el `leg=` de tu tag `<session …/>`, para que el aviso de fin de research llegue a tu alma.",
 			},
+			"synthesize": {
+				"type": "boolean",
+				"description": "Opcional (default false): añade un resumen lossy por el daemon. Por defecto se entrega el dossier en crudo (fuentes, score e id).",
+			},
 		},
 		"required": ["query"],
 	},
@@ -398,9 +402,11 @@ async def handle_search_memory_research(arguments: Dict[str, Any]):
 			oracle = OracleMinion()
 			if collections:
 				oracle.collections = collections
-			results = await GruOrchestrator().deploy_swarm(query, [oracle], trace=False)
+			results = await GruOrchestrator().deploy_swarm(
+				query, [oracle], trace=False, synthesize=bool(arguments.get("synthesize", False))
+			)
 			res = results[0]
-			content = f"ORACLE SYNTHESIS:\n{res.result.get('synthesis')}" if res.status == "success" else f"Research Failed: {res.error}"
+			content = render_report(res.result) if res.status == "success" else f"Research Failed: {res.error}"
 
 			def _deliver_report():
 				MinionInbox().drop_report(
@@ -1167,6 +1173,9 @@ async def handle_set_inbound(arguments: Dict[str, Any]):
 	return [types.TextContent(type="text", text=f"[INBOUND] {continuity[:8]}/{originator} → {state}")]
 
 
+# Tope de señales que enseña el lector oficial; por encima, se avisa del recorte.
+_MAX_VISIBLE_SIGNALS = 20
+
 @registry.register_action(
 	parent="metabolism_health_api",
 	action="fetch_signal_memories",
@@ -1179,12 +1188,19 @@ async def handle_fetch_signal_memories(arguments: Dict[str, Any]):
 
 		mgr = MemoryManager()
 		mgr.storage.ensure_collection("signal_memories")
-		points, _ = mgr.client.scroll(collection_name="signal_memories", limit=10, with_payload=True)
+		points, _ = mgr.client.scroll(collection_name="signal_memories", limit=200, with_payload=True)
 		if not points:
 			return [types.TextContent(type="text", text="[SYSTEM_SIGNAL] No signals detected. System optimal.")]
 
+		# 2-dic-2026: el lector pedía 10 puntos SIN orden, así que podía esconder un
+		# WARNING activo (se comió el `jobs_degraded` recién inyectado). Ahora manda
+		# la intensidad y, si se recorta, se dice: una lista corta no puede fingir
+		# que el tablón está vacío.
+		points = sorted(points, key=lambda _p: float((_p.payload or {}).get("intensity") or 0.0), reverse=True)
+		mostradas = points[:_MAX_VISIBLE_SIGNALS]
+
 		out = []
-		for p in points:
+		for p in mostradas:
 			if p.payload:
 				content = p.payload.get("content", "Unknown Signal")
 				intensity = p.payload.get("intensity", 1.0)
@@ -1193,6 +1209,8 @@ async def handle_fetch_signal_memories(arguments: Dict[str, Any]):
 				originator = p.payload.get("originator", "Legacy (Pre-Audit)")
 				out.append(f"- [{criticality}] [Int {intensity}] {content} | Origin: {originator} | Since: {created_at}")
 
+		if len(points) > len(mostradas):
+			out.append(f"- … y {len(points) - len(mostradas)} señal(es) más, de intensidad igual o menor")
 		return [types.TextContent(type="text", text="[SYSTEM_SIGNAL] Bünker Alerts:\n" + "\n".join(out))]
 	except Exception as e:
 		return [types.TextContent(type="text", text=f"[SYSTEM_SIGNAL] Failed to fetch signals: {e}")]
@@ -3831,6 +3849,12 @@ async def handle_redpill_call(arguments: Dict[str, Any]):
 		return [types.TextContent(type="text", text=json.dumps({"error": "invalid_arguments", "detail": "arguments debe ser un objeto"}))]
 	known = {tool.name for tool in registry.get_tools()}
 	actions = {action for parent in getattr(registry, "_actions", {}).values() for action in parent}
+	# `redpill_call` recibe los argumentos de la acción PLANOS. Las tools
+	# consolidadas esperan `{action, payload}`; sin este anidado, un `name` de la
+	# acción (p. ej. evaporate_signal) se perdía y el handler caía en su rama
+	# "sin payload" (llegó a evaporar TODAS las señales, 2026-12-04).
+	if name in known and isinstance(payload, dict) and payload.get("action") and "payload" not in payload:
+		payload = {"action": payload["action"], "payload": {k: v for k, v in payload.items() if k != "action"}}
 	if name not in known and name not in actions:
 		suggestions = sorted(n for n in known if name.split("_")[0][:4] in n)[:3]
 		return [
@@ -3970,7 +3994,7 @@ def _queue() -> Any:
 	return CognitiveQueueManager()
 
 
-_ALL_JOB_STATUSES = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "REVIEW", "CANCELLED", "COMPLETED"]
+_ALL_JOB_STATUSES = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "DEGRADED", "REVIEW", "CANCELLED", "COMPLETED"]
 
 
 def _has_mission_lease(task_or_source: Any) -> bool:

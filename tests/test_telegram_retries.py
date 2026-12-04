@@ -19,7 +19,9 @@ from unittest.mock import patch
 import pytest
 
 import red_pill.core.agent_worker as worker_module
+from red_pill.config import BridgeTarget
 from red_pill.core.agent_worker import IDEWorker, _is_bridge_timeout
+from red_pill.swarm.bridges import AllModelsExhausted
 
 
 @pytest.fixture
@@ -95,6 +97,24 @@ class TestBridgeTimeoutClassifier:
 	def test_generic_exception_not_timeout(self):
 		assert _is_bridge_timeout(ValueError("connection reset")) is False
 
+	def test_cascade_all_targets_timed_out_is_timeout(self):
+		exc = AllModelsExhausted(
+			[
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4.1-flash"), "opencode timed out after 600s"),
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4-pro"), "opencode timed out after 600s"),
+			]
+		)
+		assert _is_bridge_timeout(exc) is True
+
+	def test_cascade_with_transient_target_is_not_timeout(self):
+		exc = AllModelsExhausted(
+			[
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4.1-flash"), "opencode timed out after 600s"),
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4-pro"), "spawn failed: CLI not found"),
+			]
+		)
+		assert _is_bridge_timeout(exc) is False
+
 
 class TestRetryCap:
 	def test_timeout_cap1_dead_on_second(self, mock_db):
@@ -120,6 +140,33 @@ class TestRetryCap:
 		assert dl is not None and "timed out" in dl["error_reason"]
 		outbox = cursor.execute("SELECT payload FROM outbox").fetchone()
 		assert outbox is not None and "no pudo ser procesado" in json.loads(outbox["payload"])["text"]
+		conn.close()
+
+	def test_cascade_timeout_uses_cap1_and_no_pain_signal(self, mock_db):
+		worker = IDEWorker.__new__(IDEWorker)
+		conn = sqlite3.connect(str(mock_db))
+		conn.row_factory = sqlite3.Row
+		cursor = conn.cursor()
+		msg_id = _insert_msg(conn, retries=0)
+		exc = AllModelsExhausted(
+			[
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4.1-flash"), "opencode timed out after 600s"),
+				(BridgeTarget(backend="opencode", model="opencode-go/deepseek-v4-pro"), "opencode timed out after 600s"),
+			]
+		)
+
+		with patch.object(worker_module, "_emit_d24_pain_signal") as signal:
+			assert worker._handle_retry_failure([msg_id], "telegram", "user_a", cursor, exc=exc) is False
+			conn.commit()
+			row = cursor.execute("SELECT retries, status FROM inbox WHERE id = ?", (msg_id,)).fetchone()
+			assert row["retries"] == 1 and row["status"] == "PENDING"
+			signal.assert_not_called()
+
+			assert worker._handle_retry_failure([msg_id], "telegram", "user_a", cursor, exc=exc) is True
+			conn.commit()
+			row = cursor.execute("SELECT retries, status FROM inbox WHERE id = ?", (msg_id,)).fetchone()
+			assert row["status"] == "DEAD" and row["retries"] == 2
+			signal.assert_not_called()
 		conn.close()
 
 	def test_transient_cap3_dead_on_third(self, mock_db):

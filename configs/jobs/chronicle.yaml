@@ -21,12 +21,12 @@ title: Chronicle diario (ingesta de trayectorias)
 mission_id: chronicle-daily
 nightly_exempt: true
 control:
-  # NB-001 F3: techo de pared del compuesto (distill 45 + annotate 40). Es un
-  # techo REAL: este compuesto sí tiene fan-out (una hoja por sesión del delta).
-  # Capacidad medida (ciclo 4047324f, 2026-11-12): 74.6 s/hoja → ~34 sesiones
-  # caben en 85 min; con más, las hojas sobrantes quedan `deferred` y vuelven la
-  # noche siguiente por stale-first (D-NB-07/D-NB-13).
-  deadline_minutes: 85
+  # Techo de pared del compuesto. Se sube de 85 → 180 min (2026-11-27) porque
+  # el annotate nuevo (trozos + fusión + rewrite) mide ~12 min por sesión media,
+  # no los ~4,3 min del pipeline que truncaba: con 85 min solo cabían 5-6
+  # sesiones. Con 180 caben ~11-12 y el nightly (cap 600) lo absorbe. Las hojas
+  # que no entren siguen quedando `deferred` y vuelven por stale-first.
+  deadline_minutes: 180
 manifest:
   workdir: .
   stages:
@@ -42,10 +42,15 @@ manifest:
     # Fan-out por sesión (RFC-JOBDAG-002): `discover` lista el DELTA diario y
     # cada sesión es UN step → el progreso del job avanza por sesión (antes era
     # un único comando con el bucle de sesiones DENTRO → `job list` clavado).
+    #
+    # 2026-11-28 (Operador): sin tope nocturno (`NIGHT_LIMIT=0` y `MSG_LIMIT=0`).
+    # Se separa el discover por motivo para no re-destilar las sesiones que solo
+    # esperan notas: `--select distill` deja fuera las `annotate` (su destilado
+    # ya está al día) y `--select annotate`, tras el distill, las incluye todas.
     - id: discover
       type: command
       minion: command_runner
-      command: .venv/bin/python scripts/list_memento_agentic_pending.py
+      command: .venv/bin/python scripts/list_memento_agentic_pending.py --select distill
       on_fail: warn
       depends_on: [memento]
     # ── El pase va POR FASES, no por sesión (2026-10-30) ──────────────────
@@ -54,8 +59,8 @@ manifest:
     # el daemon cambia de modelo DOS VECES por sesión: medido el 2026-10-30,
     # 40 cargas en una noche de 20 sesiones (~1,7 min tirados, y crece con
     # modelos grandes tipo K2-7B Q5 o Spark a 262K). Por fases: 2 por corrida.
-    # Ambas etapas comparten la MISMA lista congelada de `discover` (una
-    # sesión por step) y se serializan con depends_on.
+    # Cada fase tiene su propia lista congelada de discover (una sesión por
+    # step) y se serializan con depends_on.
     - id: memento-distill
       type: command
       minion: command_runner
@@ -67,15 +72,40 @@ manifest:
       # AD-030 (v3): `llm:` POR ETAPA — aquí manda la task distill (bonsai_2_27b).
       llm:
         task: distill
+      # 2026-11-27 (ciclo 8a315ef2): el nocturno arrancó con 3,2 GB libres, el
+      # 27B no cupo, el daemon devolvió 503 en los 60 pasos y el DAG lo reportó
+      # `success`. `requires_gpu` activa el probe por etapa (VRAM del PERFIL,
+      # no el umbral global) y `defer_exit_code` convierte el 77 del pase en
+      # JobDeferred: el ciclo se aplaza y se reintenta, no se finge completado.
+      requires_gpu: true
+      defer_exit_code: 77
       timeout: 5400
       on_fail: warn
       depends_on: [discover]
+    - id: discover-annotate
+      type: command
+      minion: command_runner
+      # Tras el distill: todas las pendientes de notas — las recién destiladas y
+      # las que ya tenían polaroids de una noche anterior.
+      command: .venv/bin/python scripts/list_memento_agentic_pending.py --select annotate
+      on_fail: warn
+      depends_on: [memento-distill]
+    # T-01: con MEMENTO_CYCLES_ENABLED, el fan-out de notas son HOJAS (una por
+    # parte pendiente), no sesiones. `--expand-parts` emite
+    # `source:ses#cycle-NNN/part-MM`; sin el flag es el contrato de siempre.
+    - id: discover-parts
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/list_memento_agentic_pending.py --select annotate --expand-parts
+      on_fail: warn
+      depends_on: [discover-annotate]
+
     - id: memento-annotate
       type: command
       minion: command_runner
-      fan_out_from: discover
+      fan_out_from: discover-parts
       fanout_stepwise: true
-      fanout_label: notas
+      fanout_label: partes
       progress_file: true
       command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target {{item}}
       # El juez es otra decisión, no la del destilador: hoy granite_8b por la
@@ -83,9 +113,41 @@ manifest:
       # el benchset), se cambia AQUÍ y en task_profiles — sin tocar código.
       llm:
         task: annotate
-      timeout: 5400
+      requires_gpu: true
+      defer_exit_code: 77
+      # La sesión más grande medida (817k chars, 63 splits) tarda ~80 min solo
+      # en extracción; 90 min dejaba el margen justo. 120 min.
+      # MECH-001 (e): techo holgado. El pase se autolimita con
+      # `annotate_time_budget` (max(1800, chars×0,025)) y sella `degraded`; este
+      # valor solo evita que el driver corte antes que el propio pase.
+      timeout: 28800
       on_fail: warn
-      depends_on: [memento-distill]
+      depends_on: [discover-parts]
+    # Tras anotar las hojas, las sesiones no tienen `_meta.json`: se cierran sin
+    # GPU. Si una hoja falló, NO se cierra (queda pendiente y T-06 la señala);
+    # la etapa sale 1 → soft failure en el job.
+    - id: memento-close-parts
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/close_memento_parts.py
+      timeout: 1800
+      on_fail: warn
+      depends_on: [memento-annotate]
+    - id: memento-titles
+      type: command
+      minion: command_runner
+      fan_out_from: discover-annotate
+      fanout_stepwise: true
+      fanout_label: títulos
+      progress_file: true
+      command: .venv/bin/python scripts/memento_agentic.py --phase titles --target {{item}}
+      llm:
+        task: titles
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 900
+      on_fail: warn
+      depends_on: [memento-close-parts]
     # Reconciliación de huérfanos (2026-11-20, E-97e9d2): re-anotar cambia los
     # títulos → stems nuevos → puntos nuevos en Qdrant; los viejos quedaban vivos
     # apuntando a notas podadas. Medido antes de cablearlo: 1.969 puntos muertos
@@ -97,7 +159,7 @@ manifest:
       command: .venv/bin/python scripts/memento_ascend.py --reconcile-only
       timeout: 1800
       on_fail: warn
-      depends_on: [memento-annotate]
+      depends_on: [memento-titles]
     # Contador del backlog (2026-11-03): lo que el tope dejó fuera de esta noche.
     # Acumulativo por naturaleza — lo que no se procesa sigue pendiente — y
     # visible en el tablón (`memento_backlog`, clase `sed`: escala con el tiempo
@@ -109,3 +171,12 @@ manifest:
       command: .venv/bin/python scripts/report_memento_backlog.py
       on_fail: warn
       depends_on: [memento-reconcile]
+
+    # MECH-001 (g): el job cuenta steps, no cobertura. Read-only, sin GPU.
+    - id: memento-invariants
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_invariants.py --recent 2
+      timeout: 1800
+      on_fail: warn
+      depends_on: [memento-backlog]

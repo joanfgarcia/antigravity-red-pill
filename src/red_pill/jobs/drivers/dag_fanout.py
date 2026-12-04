@@ -54,18 +54,27 @@ class DagFanoutMixin:
 	"""Fan-out hooks mixed into `DagJobDriver` (kept as methods: call sites unchanged)."""
 
 	@staticmethod
-	def _read_report_items(workdir: Path, src_path: str) -> List[Any]:
+	def _read_report_items(workdir: Path, src_path: str, job_prefix: str = "") -> List[Any]:
 		"""Lee la lista `items` del reporte de la etapa fuente (command → .json,
-		agent → .envelope.json). Vacía si el reporte no existe o no trae items."""
-		reports_dir = workdir / ".cell" / "reports"
-		for suffix in (".json", ".envelope.json"):
-			p = reports_dir / f"{src_path}{suffix}"
+		agent → .envelope.json). Vacía si el reporte no existe o no trae items.
+
+		`job_prefix` (1-dic): los informes viven en `.cell/reports/<job>/` para no
+		pisarse entre jobs. Se mira primero ahí; si no está, en la ruta plana
+		(compat con checkpoints y jobs anteriores).
+		"""
+		dirs = [workdir / ".cell" / "reports" / job_prefix] if job_prefix else []
+		dirs.append(workdir / ".cell" / "reports")
+		candidates = [d / f"{src_path}{suffix}" for d in dirs for suffix in (".json", ".envelope.json")]
+		data = None
+		for p in candidates:
 			if not p.exists():
 				continue
 			try:
 				data = json.loads(p.read_text(encoding="utf-8"))
 			except Exception:
 				continue
+			break
+		if data is not None:
 			items = data.get("items") if isinstance(data, dict) else None
 			if isinstance(items, list):
 				return items
@@ -88,6 +97,8 @@ class DagFanoutMixin:
 		fanout_items: Dict[str, List[Any]],
 		id_map: Dict[str, str],
 		workdir: Path,
+		prefix: str = "",
+		job_prefix: str = "",
 	) -> Tuple[List[Dict[str, Any]], Dict[str, List[Any]], List[str]]:
 		"""Expande las hojas `fan_out_from` cuyas fuentes ya están completadas.
 
@@ -99,13 +110,22 @@ class DagFanoutMixin:
 
 		Devuelve (árbol expandido, fanout_items actualizado, paths de plantillas con
 		lista vacía que se marcan done sin ejecutar).
+
+		`prefix` es la ruta del compuesto contenedor. Sin él, un fan-out vacío
+		dentro de un compuesto devolvía la plantilla SIN prefijo (`fan` en vez de
+		`c/fan`), el nodo desaparecía del árbol y la etapa que dependía de él
+		(`c/after` → `depends_on: [fan]` → `c/fan`) quedaba imposible: el DAG se
+		cerraba con «deps imposibles» (nocturno 2599ac56, 1-dic; y cualquier noche
+		sin partes pendientes).
 		"""
 		new_stages: List[Dict[str, Any]] = []
 		skipped: List[str] = []
 		for s in stages:
-			path = s["id"]
+			path = f"{prefix}/{s['id']}" if prefix else s["id"]
 			if s.get("type") == _TYPE_COMPOUND:
-				sub, sub_items, sub_skip = cls._expand_fanout(s.get("sub_etapas", []), completed, fanout_items, id_map, workdir)
+				sub, sub_items, sub_skip = cls._expand_fanout(
+					s.get("sub_etapas", []), completed, fanout_items, id_map, workdir, prefix=path, job_prefix=job_prefix
+				)
 				ns = dict(s)
 				ns["sub_etapas"] = sub
 				new_stages.append(ns)
@@ -125,7 +145,12 @@ class DagFanoutMixin:
 				new_stages.append(ns)
 				continue
 			if path not in fanout_items:
-				fanout_items[path] = cls._read_report_items(workdir, src_path)
+				# Compat: checkpoints congelados antes del prefijo guardaban la
+				# clave sin la ruta del compuesto.
+				if path != s["id"] and s["id"] in fanout_items:
+					fanout_items[path] = fanout_items[s["id"]]
+				else:
+					fanout_items[path] = cls._read_report_items(workdir, src_path, job_prefix=job_prefix)
 			items = fanout_items[path]
 			if not items:
 				skipped.append(path)

@@ -36,7 +36,7 @@ _CORE_CACHE: Dict[str, Dict[str, Any]] = {}
 _INFLIGHT: set[str] = set()
 
 
-def _write_bridge(harness: str, session_id: str, workdir: str) -> None:
+def _write_bridge(harness: str, session_id: str, workdir: str, project_dir: str = "") -> None:
 	"""Puente del arnés: lo único que el hook sabe y el kernel (cwd=repo) no.
 
 	Sin esto, las llamadas MCP de `pi` no resuelven cuerpo: su identidad sólo
@@ -51,17 +51,19 @@ def _write_bridge(harness: str, session_id: str, workdir: str) -> None:
 		import time as _time
 
 		bridge = state / f"{prov}_session.json"
+		try:
+			prev = json.loads(bridge.read_text(encoding="utf-8"))
+		except (OSError, ValueError, TypeError):
+			prev = None
+		if not isinstance(prev, dict):
+			prev = {}
 		if not workdir:
 			# El contrato (§2) no lleva `workdir`: opencode no lo manda nunca, y
 			# `_write_bridge("")` borraba el bueno que escribe el scribe. El daño
 			# no es cosmético: `open_loops_line()` resuelve el workspace con este
 			# puente, y en el mismo request ya lee el "" — así que cuenta shards
 			# y ramas del workspace de otro arnés (o del cwd del backend).
-			try:
-				prev = json.loads(bridge.read_text(encoding="utf-8"))
-				prev_dir = str(prev.get("workdir") or "") if isinstance(prev, dict) else ""
-			except (OSError, ValueError, TypeError):
-				prev_dir = ""
+			prev_dir = str(prev.get("workdir") or "")
 			if prev_dir and os.path.isdir(prev_dir):
 				workdir = prev_dir
 
@@ -71,6 +73,13 @@ def _write_bridge(harness: str, session_id: str, workdir: str) -> None:
 			"workdir": workdir,
 			"updated_at": _time.time(),
 		}
+		if project_dir:
+			payload["project_dir"] = project_dir
+		elif prev.get("session_id") == session_id and prev.get("project_dir"):
+			# En Claude Code el latido (`redpill_turn_start.py`) escribe este mismo
+			# puente con `project_dir` —de ahí sale la misión— y corre en paralelo
+			# con el hook del arnés. Reescribirlo sin el campo movía la misión.
+			payload["project_dir"] = prev["project_dir"]
 		bridge.write_text(json.dumps(payload), encoding="utf-8")
 	except OSError:
 		pass
@@ -81,9 +90,9 @@ def _ledger() -> AckLedger:
 
 
 def _identity_mode() -> str:
-	"""Modo de identidad: `low` para modelos pequeños, `full` para grandes."""
+	"""Modo de identidad: `minimal`/`low` para modelos pequeños, `full` para grandes."""
 	mode = os.getenv("REDPILL_IDENTITY_MODE", "").strip().lower()
-	return mode if mode in ("low", "medium", "full") else "full"
+	return mode if mode in ("minimal", "low", "medium", "full") else "full"
 
 
 def generation() -> int:
@@ -204,6 +213,26 @@ def _kernel_telemetry_text() -> str:
 	return " · ".join(parts)
 
 
+def _clock_line() -> str:
+	"""Reloj del turno: hora, delta desde el turno anterior y edad de la sesión.
+
+	El arnés sólo entrega la **fecha** (`Today's date is…`). Con la fecha y sin la
+	hora, un turno a las 00:14 del domingo se lee como "domingo de día" y el agente
+	habla del futuro como si hubiera pasado (pasó el 22-11: pregunté por una comida
+	que aún no se había hecho). Misma fuente y mismo formato que el interceptor de
+	telemetría (`pulse.time_line`): un solo reloj, no dos.
+
+	Best-effort y nunca lanza: sin `pulse.json` la línea se queda en la hora sola,
+	y si ni eso, vacía (el turno sigue sin reloj).
+	"""
+	try:
+		from red_pill.utils.pulse import time_line
+
+		return time_line()
+	except Exception:  # noqa: BLE001 — el reloj no puede tumbar el turno
+		return ""
+
+
 def _wake_text(mode: str, continuity: str) -> str:
 	"""Texto de identidad: el mismo `wake_up_v6` que usa la tool. Bloqueante."""
 	from red_pill.mcp_server import GET_PYTHON, PROJECT_ROOT
@@ -263,13 +292,13 @@ async def handle_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 	hint = "none"
 	originator = str(identity.get("originator") or req.originator)
 	continuity = str(identity.get("continuity_id") or "")
-	_write_bridge(req.harness, req.session_id, str(payload.get("workdir") or ""))
+	_write_bridge(req.harness, req.session_id, str(payload.get("workdir") or ""), str(payload.get("project_dir") or ""))
 
 	if req.need == "full":
 		key = _cache_key(originator, req.model)
 		cached = _CORE_CACHE.get(key)
 		if cached and cached.get("generation") == generation():
-			blocks.append(block("identity", str(cached["text"])))
+			blocks.append(block("identity", str(cached["text"]), trusted=True))
 		else:
 			# En frío NO se responde con las manos vacías: el wake completo tarda
 			# 2,3-2,7 s y se calcula en segundo plano, pero mientras tanto se sirve la
@@ -278,13 +307,13 @@ async def handle_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 			# presenta como el arnés (pasó el 19-11: "Soy Pi" / "Soy Aleth").
 			fast = _fast_identity_text()
 			if fast:
-				blocks.append(block("identity", fast))
+				blocks.append(block("identity", fast, trusted=True))
 			_start_full(originator, req.model, continuity)
 			hint = "retry_full"
 
 	if req.need in ("full", "light"):
 		if "error" in identity:
-			blocks.append(block("notice", f"identidad no resuelta: {identity['error']}", origin="kernel"))
+			blocks.append(block("notice", f"identidad no resuelta: {identity['error']}", origin="kernel", trusted=False))
 		try:
 			from red_pill.registry import registry as _tool_registry  # noqa: F401 — sólo para tipar
 			from red_pill.session.store import SessionRegistry
@@ -309,8 +338,14 @@ async def handle_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 			# aquí. Sin esto `light` sólo devolvía el digest del coro y el agente
 			# se enteraba de OPEN LOOPS y del dolor únicamente llamando a la tool.
 			line = _kernel_telemetry_text()
+		# El reloj va delante y viaja con CUALQUIER telemetría (contadores del
+		# arnés o recuento del kernel): no es un contador, es el marco temporal
+		# sin el cual "ayer", "hoy" y "hace dos turnos" se confunden.
+		clock = _clock_line()
+		if clock:
+			line = f"{clock} · {line}" if line else clock
 		if line:
-			blocks.append(block("telemetry", line, origin="telemetry"))
+			blocks.append(block("telemetry", line, origin="telemetry", trusted=True))
 
 	return {
 		"delivery_id": req.delivery,

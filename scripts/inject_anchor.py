@@ -19,6 +19,7 @@ Seeds live in ``seeds/anchors/<anchor>.md`` and are passed through the shared
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -38,6 +39,9 @@ from _config_common import agent_core_vars, build_vars, subst  # noqa: E402
 # Canonical order + roster: the SINGLE source every deployer imports. `inject_opencode`
 # used to hardcode a different subset (missing `identity_pact`, adding `frontmatter_docs`
 # only there), so each target drifted to a different rule set.
+# `minimal` NO entra en el roster: es un bloque opt-in para perfiles pequeños
+# (p. ej. Dokimé) que arrancan sólo con identidad. Añadirlo aquí lo sembraría en
+# todos los arneses y duplicaría la identidad que ya inyecta el hook.
 BLOCK_ANCHORS = (
 	"sovereign_handshake",
 	"agent_core",
@@ -45,20 +49,78 @@ BLOCK_ANCHORS = (
 	"frontmatter_docs",
 	"job_dag_execution",
 	"identity_pact",
+	"plan_anchor",
 )
 
 BLOCK_VERSION = {
-	"sovereign_handshake": 5,
+	"sovereign_handshake": 6,
 	"agent_core": 2,
-	"knowledge_access": 5,
-	"frontmatter_docs": 3,
-	"job_dag_execution": 2,
-	"identity_pact": 1,
+	"knowledge_access": 6,
+	"frontmatter_docs": 4,
+	"job_dag_execution": 3,
+	"identity_pact": 2,
+	"plan_anchor": 1,
 }
+
+
+# Anclas que red-pill sembró y ya no siembra. Sin esta lista su bloque marcado se
+# quedaba para siempre en el fichero del IDE (el `git_workflow` de opencode seguía
+# en AGENTS.md meses después de salir del roster). Sólo se poda lo que está aquí:
+# un bloque REDPILL desconocido puede ser de otro sembrador (p. ej. `desk`), y ese
+# se avisa en la auditoría, no se borra.
+RETIRED_ANCHORS = frozenset({"git_workflow"})
+
+# Anclas que red-pill conoce y puede podar. Fuera de este conjunto no se toca nada
+# (un bloque desconocido puede ser de otro sembrador, p. ej. el desk).
+KNOWN_BLOCKS = frozenset(BLOCK_ANCHORS) | RETIRED_ANCHORS | frozenset({"minimal"})
+
+_ANY_BEGIN_RE = re.compile(r"<!-- REDPILL:BEGIN (\S+)(?: v=\d+)? -->")
+
+
+def resolve_profile(profile):
+	"""Resuelve `rol:capacidad:egress` → Bundle. `full` (o vacío) → None.
+
+	Vive aquí, y no en cada inyector, para que el contrato de `--profile` sea uno:
+	Pi y opencode leerán el mismo bundle y el rol no dependerá de por dónde entró
+	la siembra.
+	"""
+	import sys as _sys
+
+	_inject = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inject")
+	if _inject not in _sys.path:
+		_sys.path.insert(0, _inject)
+	# La resolución vive en `scripts/inject/_profiles.py`, que sí puede importar
+	# `red_pill`: este script es pre-seed y el guard de soberanía prohíbe que lo
+	# haga (`test_preseed_scripts_son_standalone`).
+	from _profiles import resolve_profile as _resolve_profile  # noqa: PLC0415
+
+	return _resolve_profile(profile)
 
 
 def _version(anchor):
 	return BLOCK_VERSION.get(anchor, 1)
+
+
+def block_names(content):
+	"""Anclas marcadas en `content`, en orden y con repeticiones (para auditar)."""
+	return _ANY_BEGIN_RE.findall(content or "")
+
+
+def prune_retired_blocks(path, backup=True):
+	"""Quita los bloques de anclas retiradas de `path`. Devuelve los nombres podados."""
+	path = os.path.expanduser(path) if path else path
+	if not path or not os.path.exists(path):
+		return []
+	with open(path, encoding="utf-8") as f:
+		content = f.read()
+	pruned = [a for a in dict.fromkeys(block_names(content)) if a in RETIRED_ANCHORS]
+	if not pruned:
+		return []
+	for a in pruned:
+		content = _marker_re(a).sub("", content)
+	content = re.sub(r"\n{3,}", "\n\n", content).strip()
+	_atomic_write(path, content + "\n" if content else "", backup=backup)
+	return pruned
 
 
 # ── IDE → anchor-file registry (everything is merge; no "owner" files) ────────
@@ -137,6 +199,79 @@ def ide_seed_path(seeds_dir: str, ide: str, anchor: str) -> str:
 	return override if os.path.exists(override) else os.path.join(seeds_dir, anchor + ".md")
 
 
+# ── Variante del ancla de handshake: `hook` sólo donde alguien inyecta de verdad ──
+# opencode (`redpill-harness.js`) y pi (`red-pill-context.ts`) traen su cliente de
+# `/hook/context` en la propia siembra. Claude Code lo tiene por `settings.json`
+# (`redpill_harness.py` en SessionStart/UserPromptSubmit): sembrar el ancla `hook`
+# sin ese hook cableado deja la sesión SIN identidad —el ancla le dice al modelo
+# que no la pida y nadie se la da—. Por eso se mira el cableado, no el nombre.
+# `claude-desktop-project` (instrucciones de un Project del chat de Desktop) NO
+# tiene hooks: la pestaña Code de Desktop es Claude Code y usa `~/.claude`.
+HOOK_NATIVE = frozenset({"opencode", "pi"})
+CLAUDE_HOOKED = frozenset({"claude-code", "claude-code-project"})
+CLAUDE_HARNESS_HOOK = "redpill_harness.py"
+
+
+def _settings_has_harness(path):
+	try:
+		with open(os.path.expanduser(path), encoding="utf-8") as f:
+			hooks = json.load(f).get("hooks") or {}
+	except (OSError, ValueError, AttributeError):
+		return False
+	if not isinstance(hooks, dict):
+		return False
+	events = set()
+	for event, blocks in hooks.items():
+		if not isinstance(blocks, list):
+			continue
+		for block in blocks:
+			inner = block.get("hooks") if isinstance(block, dict) else None
+			for h in inner if isinstance(inner, list) else []:
+				if isinstance(h, dict) and CLAUDE_HARNESS_HOOK in str(h.get("command") or ""):
+					events.add(event)
+	# Sin SessionStart no hay identidad completa; sin UserPromptSubmit no hay turno.
+	return {"SessionStart", "UserPromptSubmit"} <= events
+
+
+def hook_wired(ide, workspace=None):
+	"""¿Inyecta alguien la identidad en este arnés? Decide la variante `auto`."""
+	if ide in HOOK_NATIVE:
+		return True
+	if ide not in CLAUDE_HOOKED:
+		return False
+	if not os.path.exists(os.path.expanduser(os.path.join("~/.claude/hooks", CLAUDE_HARNESS_HOOK))):
+		return False
+	candidates = ["~/.claude/settings.json"]
+	if workspace:
+		candidates += [os.path.join(workspace, ".claude", "settings.json"), os.path.join(workspace, ".claude", "settings.local.json")]
+	return any(_settings_has_harness(p) for p in candidates)
+
+
+def anchor_variant(ide, workspace=None, mode="auto"):
+	"""`hook` (identidad inyectada por el arnés) o `prompt` (el modelo la pide)."""
+	if mode in ("prompt", "hook"):
+		return mode
+	return "hook" if hook_wired(ide, workspace) else "prompt"
+
+
+def anchor_seed_path(seeds_dir, ide, anchor, variant="prompt"):
+	"""Seed de un ancla para un IDE: override propio > variante `hook` > genérico.
+
+	La variante `<anchor>.hook.md` existe para las anclas que sobran cuando el arnés
+	ya inyecta la identidad (handshake, pacto). Vive aquí, y no en cada inyector,
+	porque opencode y pi siembran por su propio camino: antes sólo `main()` la
+	aplicaba y el inyector de opencode devolvía el handshake a `prompt`.
+	"""
+	own = os.path.join(os.path.dirname(seeds_dir), ide, "anchors", anchor + ".md")
+	if os.path.exists(own):
+		return own
+	if variant == "hook":
+		hook_seed = os.path.join(seeds_dir, anchor + ".hook.md")
+		if os.path.exists(hook_seed):
+			return hook_seed
+	return os.path.join(seeds_dir, anchor + ".md")
+
+
 def ide_call_vars(ide):
 	"""Per-IDE tool-call phrasing for the handshake (${RELAY_CALL}/${WAKE_CALL}).
 	Antigravity is lax — the server's compatibility shim resolves the flat action name.
@@ -162,6 +297,14 @@ def ide_call_vars(ide):
 			"RELAY_CALL": "el handshake automático de la extensión `red-pill.ts` (no hay tool que llamar)",
 			"WAKE_CALL": "`bunker_search` para leer / `bunker_save` para escribir",
 			"RELAY_INSTRUCTION": "No hace falta ninguna llamada: la extensión inyecta identidad/RAG y encola el turno automáticamente.",
+		}
+	# El chat de Claude Desktop (instrucciones de Project) no tiene hooks: como en
+	# Antigravity, el handshake ES el relay y el turno sólo se guarda si viaja en él.
+	if ide == "claude-desktop-project":
+		return {
+			"RELAY_CALL": "the `sovereign_handshake` tool",
+			"WAKE_CALL": 'the `bunker_memory_api` tool with `{"action": "refresh_session_context", "payload": {}}`',
+			"RELAY_INSTRUCTION": "Call passing `user_prompt`, `previous_prompt` and `previous_response` (no editor hook here — the handshake is the persistence relay).",
 		}
 	# Claude Code / OpenCode have editor hooks that capture prompt+response automatically.
 	return {
@@ -311,11 +454,27 @@ def remove_block(path, anchor, backup=True):
 	return "removed-block"
 
 
-def splice_ide(ide, anchors, seeds_dir, workspace, variables, backup=True, update=False, remove=False):
+def splice_ide(
+	ide,
+	anchors,
+	seeds_dir,
+	workspace,
+	variables,
+	backup=True,
+	update=False,
+	remove=False,
+	mode="auto",
+	prune=(),
+	known_blocks=None,
+):
 	"""Splice (or remove) the anchors for one IDE. Returns the number of blocks written/modified.
 
 	Shared by ``main()`` and the per-IDE adapters (e.g. ``scripts/inject/pi``) so the
 	per-IDE seed override + ``ide_call_vars`` resolution lives in exactly one place.
+
+	`prune` son anclas conocidas que NO van en `anchors` y deben salir del fichero.
+	Es lo que hace posible el filtro por rol: opencode sustituye su roster fijo por
+	los `rules_blocks` del bundle y poda el resto en la misma pasada.
 	"""
 	target = REGISTRY_BY_IDE[ide]
 	path = resolve_target_path(target, workspace)
@@ -323,17 +482,67 @@ def splice_ide(ide, anchors, seeds_dir, workspace, variables, backup=True, updat
 		logger.warning(f"• {ide}: requiere --workspace; omitido.")
 		return 0
 	changed = 0
+	variant = anchor_variant(ide, workspace, mode)
+	for a in prune:
+		if a in anchors:
+			continue
+		status = remove_block(path, a, backup=backup)
+		if status not in ("unchanged", "absent"):
+			changed += 1
+		logger.info(f"✓ {ide}:{a} [{path}] → {status} (fuera del rol)")
 	for a in anchors:
 		if remove:
 			status = remove_block(path, a, backup=backup)
 		else:
-			with open(ide_seed_path(seeds_dir, ide, a), encoding="utf-8") as f:
+			with open(anchor_seed_path(seeds_dir, ide, a, variant), encoding="utf-8") as f:
 				body = subst(f.read(), {**variables, **ide_call_vars(ide)})
 			status = splice_block(path, a, body, _version(a), backup=backup, update=update)
 		if status not in ("unchanged", "absent"):
 			changed += 1
 		logger.info(f"✓ {ide}:{a} [{path}] → {status}")
+	if not remove:
+		changed += _log_pruned(ide, path, prune_retired_blocks(path, backup=backup))
+		if known_blocks is not None:
+			changed += _log_pruned(ide, path, prune_blocks_not_in(path, known_blocks, backup=backup))
 	return changed
+
+
+def prune_blocks_not_in(path, keep, backup=True):
+	"""Poda las anclas conocidas que no están en `keep`. Devuelve las podadas.
+
+	El destino de las anclas es un fichero compartido (un `AGENTS.md` para todos los
+	roles de un arnés no puede tener las reglas de varios a la vez). Por eso sembrar
+	un rol **sustituye** el juego anterior: las que sobran se retiran en la misma
+	pasada en vez de quedar huérfanas.
+	"""
+	path = os.path.expanduser(path)
+	if not os.path.exists(path):
+		return []
+	try:
+		with open(path, encoding="utf-8") as f:
+			present = set(block_names(f.read()))
+	except OSError:
+		return []
+	pruned = [a for a in sorted(present & KNOWN_BLOCKS) if a not in set(keep)]
+	if not pruned:
+		return []
+	with open(path, encoding="utf-8") as f:
+		content = f.read()
+	for a in pruned:
+		content = re.sub(r"\n{3,}", "\n\n", _marker_re(a).sub("", content)).strip()
+	if not content:
+		if backup:
+			shutil.copy2(path, path + ".bak")
+		os.remove(path)
+	else:
+		_atomic_write(path, content + "\n", backup=backup)
+	return pruned
+
+
+def _log_pruned(ide, path, pruned):
+	for a in pruned:
+		logger.info(f"✓ {ide}:{a} [{path}] → retirado (ancla fuera del roster)")
+	return len(pruned)
 
 
 def _csv(value):
@@ -362,6 +571,16 @@ def main():
 		choices=["auto", "prompt", "hook"],
 		help="Variante del block de handshake: `hook` (identidad inyectada por el arnés), `prompt` (el modelo llama a la tool) o `auto` (hook donde el arnés lo soporte).",
 	)
+	parser.add_argument(
+		"--prune-unlisted",
+		action="store_true",
+		help="Retira las anclas conocidas que NO están en --anchor. Para siembras por rol: el destino es un fichero compartido y el rol vigente manda.",
+	)
+	parser.add_argument(
+		"--profile",
+		default=None,
+		help="Perfil `rol:capacidad:egress`: sus `rules_blocks` manda sobre --anchor (sustituye, no suma) y el resto de anclas conocidas se poda.",
+	)
 	parser.add_argument("--print", dest="print_only", action="store_true", help="Print resolved anchor(s) to stdout; touch no files.")
 	parser.add_argument("--remove", action="store_true", help="Remove red-pill anchor block(s) instead of writing.")
 	args = parser.parse_args()
@@ -372,8 +591,21 @@ def main():
 		seeds_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "seeds", "anchors"))
 
 	anchors = _csv(args.anchor)
-	if not anchors:
-		parser.error("--anchor vacío")
+	prune_unlisted = args.prune_unlisted
+	if args.profile:
+		# El perfil manda: `rules_blocks` del rol sustituye la lista de anclas.
+		# Un rol sin `rules_blocks` (p. ej. `none`) significa roster completo, no
+		# "ninguna ancla": es la instalación estándar, no una instalación desnuda.
+		try:
+			bundle = resolve_profile(args.profile)
+		except ValueError as exc:
+			parser.error(str(exc))
+		if bundle is not None:
+			anchors = list(bundle.rules_blocks) or list(BLOCK_ANCHORS)
+			prune_unlisted = True
+			logger.info(f"perfil {bundle.role} × {bundle.capability} × {bundle.egress} → anclas: {', '.join(anchors)}")
+	if not anchors and not args.remove:
+		parser.error("--anchor vacío (¿perfil sin rules_blocks?)")
 	if not args.remove:
 		for a in anchors:
 			seed = os.path.join(seeds_dir, a + ".md")
@@ -399,34 +631,8 @@ def main():
 	variables = build_vars(args)
 	variables.update(agent_core_vars())
 
-	# Arneses con hook (D8: 5/5). `claude-desktop` = Claude Code embebido.
-	HOOK_CAPABLE = {"opencode", "pi", "claude-code", "claude-code-project", "claude-desktop-project"}
-
-	def _variant(ide: str) -> str:
-		if args.mode == "prompt":
-			return "prompt"
-		if args.mode == "hook":
-			return "hook"
-		return "hook" if ide in HOOK_CAPABLE else "prompt"
-
 	def _body(ide: str, anchor: str) -> str:
-		"""Per-IDE seed override: seeds/<ide>/anchors/<anchor>.md wins over seeds/anchors/<anchor>.md.
-
-		Para `sovereign_handshake` existe una variante `hook` (identidad inyectada):
-		se usa cuando el arnés la soporta y no hay override propio del IDE.
-		"""
-		specific = ide_seed_path(seeds_dir, ide, anchor)
-		# Override propio del IDE = fichero EN su carpeta (no el fallback genérico).
-		# Override propio del IDE = distinto del seed genérico. (Ojo: buscar "/{ide}/"
-		# en la ruta da falsos positivos — el checkout vive en .../opencode/worktree.)
-		generic = os.path.join(seeds_dir, anchor + ".md")
-		ide_own = specific if os.path.abspath(specific) != os.path.abspath(generic) else ""
-		if anchor == "sovereign_handshake" and _variant(ide) == "hook" and not os.path.exists(ide_own):
-			hook_seed = os.path.join(seeds_dir, "sovereign_handshake.hook.md")
-			if os.path.exists(hook_seed):
-				with open(hook_seed, encoding="utf-8") as f:
-					return f.read()
-		with open(specific, encoding="utf-8") as f:
+		with open(anchor_seed_path(seeds_dir, ide, anchor, anchor_variant(ide, args.workspace, args.mode)), encoding="utf-8") as f:
 			return f.read()
 
 	backup = not args.no_backup
@@ -475,6 +681,10 @@ def main():
 			if status not in ("unchanged", "absent"):
 				changed += 1
 			logger.info(f"✓ {ide}:{a} [{path}] → {status}")
+		if not args.remove:
+			changed += _log_pruned(ide, path, prune_retired_blocks(path, backup=backup))
+			if prune_unlisted:
+				changed += _log_pruned(ide, path, prune_blocks_not_in(path, anchors, backup=backup))
 
 	tail = f" · {reminders} recordatorio(s) de pegado manual" if reminders else ""
 	logger.info(f"Hecho. {changed} bloque(s) escrito(s)/modificado(s){tail}.")

@@ -220,7 +220,8 @@ Plugins 05–10. Each is independently toggleable.
 | `TELEGRAM_INLINE_TIMEOUT` | `120` | Fast-path inline timeout (s) for Telegram conversational messages (D3). Passed as the method timeout to `CascadeBridge.prompt()`; a per-target `timeout` in `TELEGRAM_BRIDGE_CASCADE` overrides it for that target (D14). |
 | `AWAKENING_BRIDGE_CASCADE` | `[]` | JSON-encoded fallback cascade of model targets for autonomous awakening runs. |
 | `AWAKENING_PLANNER_ACCESS` | `planner` | Qué puede tocar el despertar autónomo en el desk: CSV de zonas (`ideas`, `research`, `design`, `pending`, `in_progress`, `awakening`) o `planner` (todas) / `none` (solo lectura). |
-| `AWAKENING_TIMEOUT` | `600` | Techo duro (s) del despertar autónomo (A-5, AWAKEN-002). Recomendado `2700`-`3600` (45-60 min) una vez el despertar herede el latido (heartbeat D21); sin latido un techo alto deja colgado al agente. El despertar auto-empaqueta lo largo en `dag_job`. |
+| `AWAKENING_TIMEOUT` | `900` | Techo **total** (s) del despertar autónomo, compartido por los targets del cascade y los retries (A-5, AWAKEN-002/003). El retry hereda el `deadline_at` persistido; no reinicia el reloj. `900` sale de la medición V-03 (2026-12-02, n=70 de 30 días: media 336 s, mediana 300 s, p95 781 s, máx 875 s). Parametrizable: si la distribución se mueve, se cambia aquí. El despertar auto-empaqueta lo largo en `dag_job`. |
+| `AWAKENING_MIN_REMAINING_RATIO` | `0.5` | Regla del 50 % (AWAKEN-003): antes de arrancar otro target/retry, si `deadline_at - now < ratio × AWAKENING_TIMEOUT`, no se lanza otro intento y el despertar se da por fallido. Evita quemar un segundo modelo con las sobras. |
 | `AWAKENING_SILENCE_COUNTS` | `False` | Si `False`, un despertar que ejerce el Derecho al Silencio (la respuesta TERMINA con la frase canónica —aunque la preceda narración intermedia— o EMPIEZA por ella y mide < 400 caracteres; un informe que solo la cita a mitad no lo es) no consume el tope diario de 8 (`execution_ledger.counted=0`); los productivos y los errores sí. `True` restaura el cómputo antiguo (todo despertar cuenta). El día se corta a medianoche local (AWAKEN-002). |
 | `SESSION_ACTIVE_MIN` | `10` | Umbral (min) del latido de sesión (RFC-DESPERTAR-001 P4): un `.start` más nuevo que su `.end` dentro de esta ventana = turno en vuelo. |
 | `SESSION_LIVENESS_TTL_H` | `48` | Retención (h) de los ficheros de latido de sesión antes de que el Janitor (`session_liveness`) los limpie. |
@@ -270,8 +271,8 @@ Plugins 05–10. Each is independently toggleable.
 | `MEMENTO_QUEUE_RETENTION_DAYS` | `7` | Safety margin before purging completed memory_queue rows whose group is already rendered. |
 | `MEMENTO_REFINE_MIN_SIGNIFICANCE` | `0.3` | Below this, refine writes no file for the section (permissive selection). |
 | `MEMENTO_GATE_MIN_SIGNIFICANCE` | `0.5` | **Provisional (Q4 open)**: threshold of the shadow would-ingest decision. |
-| `MEMENTO_AGENTIC_NIGHT_LIMIT` | `30` | Tope de **sesiones** por ciclo nocturno (coste fijo: una llamada de distill + una de annotate por sesión, ~2,6 min de mediana). Medido (82 días): mediana 8/día, media 10,8, p90 20, máx 59. El orden es stale-first (backlog viejo antes que lo de anoche). `0` = sin tope. |
-| `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT` | `3000` | Tope de **mensajes** por ciclo nocturno (coste variable: ~2 s/msg medidos). Se aplica junto al de sesiones y gana el que se cruce primero; la primera sesión entra siempre. 3.000 deja en una noche el 79/81 de los días; el peor (8.731 msgs) cae en 3. `0` = sin tope. |
+| `MEMENTO_AGENTIC_NIGHT_LIMIT` | `0` | Tope de **sesiones** por ciclo nocturno. **0 = sin tope** (política desde 2026-11-28: procesar todo lo pendiente, tarde lo que tarde). Antes 30; acumuló 79 pendientes en dos meses porque el orden stale-first ponía delante los monstruos y el `break` dejaba la noche a medias. El runner es secuencial y el nightly `--singleton`. |
+| `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT` | `0` | Tope de **mensajes** por ciclo nocturno. **0 = sin tope** (misma decisión). Antes 3.000: una sesión de 2.539 msgs se comía el presupuesto y la noche acababa con 1-2 sesiones. Para escala: la entrada normal es 5 sesiones / 76 mensajes en 2 días; 25 / 1.685 en 7. |
 | `MEMENTO_ANNOTATE_FROM_RAW` | `False` | **MEM-006 stage switch.** ON: the agentic pass writes `annotate/` (idea-level notes from the RAW, one compression) instead of the legacy `refine/` (re-summaries of distill sections). OFF keeps legacy — but `--phase annotate` **requires** the flag ON: with OFF there is no notes phase (legacy `refine` needs the sections distilled in the same run, i.e. no `--phase`), so the CLI refuses at startup and the runner skips without touching disk (E-97e9d2). |
 | `MEMENTO_ANNOTATE_VOICE_REWRITE` | `False` | Within annotate: rewrite notes that are not first-person (MEM-006 Q8 lever). The identity Bio alone does not fix voice with granite; pilot: 36% → 100% first person. |
 | `MEMENTO_ANNOTATE_DEAD_ZONE` | `0.05` | Dual routing dead zone: margin below this over the gate → `dual_route: none` (unstable/noise; it does NOT ascend, stays in the tree for future re-scoring). |
@@ -326,7 +327,7 @@ Plugins 05–10. Each is independently toggleable.
 | `RHIZODB_S_MAX` | `365.0` | Techo de estabilidad (días) del término `b(s_v)` del washout. |
 | `RHIZODB_PRUNE_MIN_ACTIVATION` | `0.1` | Candidato de poda: desde RFC-OLV-001 **ya no borra**; se registra y decide la escalera. |
 | `RHIZODB_PRUNE_MAX_STABILITY_DAYS` | `5.0` | Umbral de estabilidad (días) de la poda estructural. |
-| `RHIZODB_WASHOUT_SKIP_CURATED` | `True` | El washout genérico no toca curados (`memento_engram`/`origin=memento`/`hubbed`): su olvido va por la escalera (RFC-OLV-001). OFF = comportamiento previo a AD-048. |
+| `RHIZODB_WASHOUT_SKIP_CURATED` | `True` | **DEPRECATED (RFC-OLV-001).** El washout ya no borra; la clave solo evita renormalizar los miembros curados (`memento_engram`/`origin=memento`/`hubbed`), cuyo olvido decide la escalera en días activos. Se conserva por compatibilidad: OFF restaura el comportamiento previo a AD-048, pero no hay borrado que revertir. |
 
 > ℹ️ **Agentic pass backend.** The file-based distill/refine (`memento/agentic/`)
 > talks to the local llama-server via `EDGE_ENGINE_URL`
@@ -356,9 +357,17 @@ primeros viven en `.env.example`; los otros tres son tunables de `config.py`
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `MEMENTO_ANNOTATE_SINGLE_CALL_ENABLED` | `False` | F4 — fusión work+social en UNA llamada. ON: la extracción emite una sola llamada combinada (prompt con `scope` por idea) en vez de dos; `scope` se persiste en idea, parcial y frontmatter. Paridad medida en el banco (`docs/BENCHMARKS/ANNOTATE_BENCH.md`). OFF: dos llamadas por split. |
+| `MEMENTO_ANNOTATE_SINGLE_CALL_ENABLED` | `False` | F4 — fusión work+social en UNA llamada. ON: la extracción emite una sola llamada combinada (prompt con `scope` por idea) en vez de dos; `scope` se persiste en idea, parcial y frontmatter. Paridad medida en el banco con granite (`docs/BENCHMARKS/ANNOTATE_BENCH.md`). **Medido 2026-11-27: con K2 hacía falta `repeat_penalty=1.1` (el modelo entraba en bucle) y un suelo de 3.072; con eso la fusión completa trozos reales de 8k (AD-147).** OFF: dos llamadas por split. |
 | `MEMENTO_NIGHT_COST_MODEL_ENABLED` | `False` | F5 — presupuesto por coste real por etapa. ON: la selección presupuesta en la divisa de cada fase (chars de work-unit en distill; unidades + notas esperadas en annotate) en vez de mensajes. Conserva `MEMENTO_AGENTIC_NIGHT_LIMIT` y el anti-hambruna. OFF: msg_limit (byte-idéntico). |
 | `MEMENTO_DISTILL_REUSE_ENABLED` | `False` | F2a — reuso incremental por unidad en distill. ON: `distill/_meta.json` persiste por `unit_key` (rango de mensajes) el `content_hash` + `prompt_version`/`engine`/fragmentación y reusa las secciones intactas entre noches en vez de borrar y rehacer. Una sección `degraded` jamás se reusa. OFF: regeneración completa. |
+| `MEMENTO_TITLES_MAX_CHARS` | `120` | Límite duro del título (AD-148): la instrucción pide ≤80; hasta 120 se acepta sin truncar; por encima salta `TitleTooLongError`. |
+| `MEMENTO_TITLES_CONCURRENCY` | `4` | Batches de títulos en vuelo (AD-149). Con el modelo en 4 slots: 2,6× sobre secuencial; más no mejora. |
+| `MEMENTO_TITLES_BATCH` | `12` | Notas por llamada del pase de títulos (AD-148). 12 medido con Bonsai 2-9B: 5,8 s/batch, 24/24 títulos válidos; 935 notas → ~7,5 min. |
+| `MEMENTO_ANNOTATE_REPEAT_PENALTY` | `1.15` | Penalización de repetición de annotate (AD-147). K2 entraba en bucle con contenido denso (repetía la misma idea hasta agotar el presupuesto); 1.15 cierra también los trozos densos que 1.1 no cerraba. Se envía **por request** solo en annotate porque el daemon no aplica el `sampling` del perfil a peticiones con `task`. `0` desactiva. |
+| `MEMENTO_ANNOTATE_RETRY_TEMPERATURE` | `0.3` | Temperatura del **reintento** de annotate tras `finish_reason=length`. K2 puede seguir en bucle al subir solo el presupuesto (4.096); con 0.3 el muestreo escapa. El primer intento sigue a 0.1. |
+| `MEMENTO_ANNOTATE_REPEAT_LAST_N` | `256` | Ventana de la penalización de repetición de annotate. |
+| `MEMENTO_ANNOTATE_CHUNK_CHARS` | `8000` | Troceo de annotate (AD-146). Sus unidades son los splits de `memento/` (p50 12,2k chars, p99 24,1k): el pase los parte en `ceil(chars/tope)` trozos de tamaño **similar** (corte en cabecera de turno), ninguno mayor que este tope. `0` desactiva el troceo (split entero; solo válido si el contexto y la latencia del modelo lo soportan). Entra en `annotate_prompt_version`, así que cambiarlo invalida el reuso. |
+| `MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR` | `3072` | Suelo del presupuesto de salida de annotate (2026-11-28). El crecimiento `(chars−8000)//8` no se activa con trozos ≤8.000 (los que produce AD-146), así que todo se quedaba en el `max_tokens` del perfil (2.048) y el único margen era el reintento ×1,5 (3.072). K2 en bucle se corta igual: el suelo se aplica **siempre**. Si aun así trunca, `extract_resilient` parte el trozo por la mitad (hasta 1.200 chars) antes de abortar. |
 | `MEMENTO_ANNOTATE_REUSE_ENABLED` | `False` | F2b — reuso incremental por unidad en annotate. ON: `annotate/_meta.json` persiste por `unit_key` el `content_hash` + `annotate_prompt_version`/`engine` + notas por unidad y reusa las unidades intactas sin llamar al modelo. `_partial.json` sigue como checkpoint intra-run. OFF: extracción completa, sin `units` en el meta. |
 | `JOB_COMPOUND_DEADLINE_ENABLED` | `False` | F3 — techo de pared por compuesto en `dag_job`. ON: `control.deadline_minutes` (o `deadline_minutes` por compuesto, clamp `[0,720]`) acota el fan-out de cada compuesto; agotado → `JobDeferred("budget_exhausted")` + `deferred_by_budget` en el checkpoint. Solo corta fan-out; la cola del sueño nunca se difiere. Un compuesto SIN fan-out (el sueño: 16 etapas atómicas) no queda acotado por más que declare minutos. OFF: comportamiento actual exacto. |
 | `NIGHTLY_DEFERRED_FIRST_ENABLED` | `False` | F3.2 — lo diferido por techo vuelve **primero** en el ciclo siguiente: `noches desc · coste asc · stale-first`. ON: el driver anota la unidad (`source:session`) en `state/nightly_deferred.json` al diferir y la limpia al procesarla; la selección la pone delante. El contador vive fuera del job porque cada noche es un job nuevo y el checkpoint no cruza. El desempate por **coste ascendente** evita que el monstruo vuelva a comer la noche entera (la selección corta con `break`: el orden decide quién queda fuera). OFF: el driver no escribe y la selección no lee (orden byte-idéntico). |
@@ -370,7 +379,7 @@ Presupuestos de la fase F5 (`MEMENTO_NIGHT_COST_MODEL_ENABLED` ON):
 | `MEMENTO_NIGHT_DISTILL_CHAR_LIMIT` | `200000` | Presupuesto de chars para la fase distill (suma de chars de work-unit). |
 | `MEMENTO_NIGHT_ANNOTATE_UNIT_LIMIT` | `100` | Presupuesto de unidades (splits) para la fase annotate. |
 | `MEMENTO_NIGHT_ANNOTATE_NOTE_LIMIT` | `800` | Presupuesto de notas esperadas para annotate (acota la cola, no decide qué ideas entran). |
-| `MEMENTO_NIGHT_ANNOTATE_NOTES_PER_UNIT` | `8` | Heurística de predicción de notas por unidad (calibrada: 519 notas / 65 splits ≈ 8). |
+| `MEMENTO_NIGHT_ANNOTATE_NOTES_PER_UNIT` | `18` | Heurística de predicción de notas por unidad. Con refine: 519/65 ≈ 8; desde 2026-11-28 el annotate desde RAW produce notas por idea: medido **504 notas / 28 unidades de 13,5k chars = 18** (8 subestimaba 2,25×). |
 
 ---
 
@@ -541,6 +550,8 @@ Code-default value shown; override by the field name via env.
 | `MEMENTO_ANNOTATE_EMBED_DEDUP_THRESHOLD` | `0.90  # medido 2026-09-25: 0,90-0,93 = mismo hecho` |
 | `MEMENTO_ANNOTATE_FRAGMENT_VIEW` | `"raw"` |
 | `MEMENTO_ANNOTATE_GATE` | `False` |
+| `MEMENTO_ANNOTATE_CHUNK_CHARS` | `8000` |
+| `MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR` | `3072  # suelo de salida; el troceo ≤8.000 lo hacía inerte` |
 | `MEMENTO_ANNOTATE_POST_REWRITE_DEDUP` | `False` |
 | `MEMENTO_ANNOTATE_VOICE_V2` | `False` |
 | `MEMENTO_CATEGORY_WORK_THRESHOLD` | `0.5` |

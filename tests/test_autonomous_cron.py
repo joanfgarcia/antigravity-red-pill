@@ -32,6 +32,7 @@ def silent_world(tmp_path, monkeypatch):
 	monkeypatch.setattr(autonomous_cron, "OPENCODE_DATA_DIR", opencode)
 	monkeypatch.setattr(autonomous_cron, "PI_SESSIONS_DIR", pi)
 	monkeypatch.setattr(autonomous_cron, "read_origins", lambda _provider=None: {})
+	monkeypatch.setattr(autonomous_cron, "read_opencode_origins", lambda: {})
 	return {"state": state, "brain": brain, "claude": claude, "opencode": opencode, "pi": pi}
 
 
@@ -61,6 +62,49 @@ def test_fresh_claude_code_transcript_means_operator_present(silent_world):
 
 def test_fresh_opencode_db_means_operator_present(silent_world):
 	(silent_world["opencode"] / "opencode.db-wal").write_text("wal", encoding="utf-8")
+	assert autonomous_cron.is_ide_idle(3600) is False
+
+
+def _opencode_db(data_dir, v2_rows=(), legacy_rows=()):
+	"""BD mínima de OpenCode: la tabla V2 viva y la `session` legacy congelada."""
+	import sqlite3
+
+	con = sqlite3.connect(data_dir / "opencode.db")
+	try:
+		con.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_updated INTEGER)")
+		con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER)")
+		con.executemany("INSERT INTO session_v2 VALUES (?, ?)", v2_rows)
+		con.executemany("INSERT INTO session VALUES (?, ?)", legacy_rows)
+		con.commit()
+	finally:
+		con.close()
+
+
+def test_fresh_opencode_v2_session_means_operator_present(silent_world):
+	"""OpenCode V2 guarda las sesiones en `session_v2`: una viva es presencia."""
+	now_ms = int(time.time() * 1000)
+	_opencode_db(silent_world["opencode"], v2_rows=[("ses_viva", now_ms - 60_000)])
+	assert autonomous_cron.is_ide_idle(3600) is False
+
+
+def test_stale_opencode_v2_session_is_idle(silent_world):
+	now_ms = int(time.time() * 1000)
+	_opencode_db(silent_world["opencode"], v2_rows=[("ses_rancia", now_ms - 2 * 3600 * 1000)])
+	assert autonomous_cron.is_ide_idle(3600) is True
+
+
+def test_fresh_opencode_v2_awakening_does_not_count(silent_world, monkeypatch):
+	"""Un run headless escribe en `session_v2`; su origen lo delata."""
+	now_ms = int(time.time() * 1000)
+	_opencode_db(silent_world["opencode"], v2_rows=[("ses_despertar", now_ms - 60_000)])
+	monkeypatch.setattr(autonomous_cron, "read_opencode_origins", lambda: {"ses_despertar": {"origin": "awakening"}})
+	assert autonomous_cron.is_ide_idle(3600) is True
+
+
+def test_legacy_session_table_still_counts(silent_world):
+	"""Instalaciones sin migrar a V2 conservan la señal por la tabla `session`."""
+	now_ms = int(time.time() * 1000)
+	_opencode_db(silent_world["opencode"], legacy_rows=[("ses_legacy", now_ms - 60_000)])
 	assert autonomous_cron.is_ide_idle(3600) is False
 
 
@@ -136,6 +180,20 @@ def test_worked_awakening_touch_counts_and_is_reported(silent_world):
 	message = autonomous_cron.describe_activity(state)
 	assert "último despertar trabajó" in message
 	assert "Operador sigue activo" not in message
+
+
+def test_worked_awakening_record_alone_reserves_the_hour(silent_world):
+	"""Con V2 el run headless no toca el handshake: su registro basta para el turno."""
+	_awakening_record(silent_world["state"], "worked", started_ago=600, ended_ago=300)
+	state = autonomous_cron.activity_state(3600)
+	assert state["idle"] is False
+	assert state["reason"] == "awakening_worked"
+
+
+def test_silence_awakening_record_alone_lets_the_next_run(silent_world):
+	"""El Silencio no gastó trabajo: no reserva la hora siguiente."""
+	_awakening_record(silent_world["state"], "silence", started_ago=600, ended_ago=300)
+	assert autonomous_cron.is_ide_idle(3600) is True
 
 
 def test_operator_touch_after_silence_still_counts(silent_world):

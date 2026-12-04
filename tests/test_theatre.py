@@ -195,6 +195,7 @@ class TestElDespertarEnElTablon:
 		assert "task:awakening" in block, "una suspensión activa lo para aunque ya esté corriendo"
 		assert "not a diary" in block, "sin esto, cada despertar inunda el digest"
 		assert "awakening/<your log file>" in block, "el acta apunta al log: no lo duplica"
+		assert "redpill_call" in block, "en surface=gateway coro_api se alcanza por la puerta única"
 
 	async def test_el_acta_del_despertar_es_legible_por_cualquier_alma(self, db):
 		from red_pill.coro import service

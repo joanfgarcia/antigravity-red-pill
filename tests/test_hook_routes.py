@@ -74,17 +74,91 @@ async def test_light_cuenta_la_telemetria_en_el_kernel(monkeypatch):
 	venía a ahorrar.
 	"""
 	monkeypatch.setattr(routes, "_kernel_telemetry_text", lambda: "OPEN LOOPS: 11 shards OPEN · dolor 7")
+	monkeypatch.setattr(routes, "_clock_line", lambda: "- Ahora: 2026-11-22 00:14 (dom)")
 	res = await routes.handle_context(
 		{"session_id": "ses_test_light", "harness": "opencode", "need": "light", "turn": 2, "model": "m"}
 	)
 	telemetria = [b["text"] for b in res["blocks"] if b["kind"] == "telemetry"]
-	assert telemetria == ["OPEN LOOPS: 11 shards OPEN · dolor 7"]
+	assert telemetria == ["- Ahora: 2026-11-22 00:14 (dom) · OPEN LOOPS: 11 shards OPEN · dolor 7"]
+
+
+@pytest.mark.asyncio
+async def test_light_tras_compactar_re_entrega_identidad(monkeypatch):
+	"""Compactar borra la identidad del transcript: `light` no puede dejarla fuera.
+
+	2-dic-2026: el arnés de opencode seguía pidiendo `light` después de compactar
+	porque su `identitySeen` no se reseteaba; la sesión se quedó sin identidad en
+	silencio. Un `light` con `reason=compaction` es contradictorio: el kernel lo
+	normaliza a `full` (contrato §2: `reason` informa la política). El cliente que
+	lo declara ya no puede perder la identidad ni olvidándose de pedirla.
+	"""
+	monkeypatch.setattr(routes, "_fast_identity_text", lambda: "IDENTIDAD VIGENTE")
+	monkeypatch.setattr(routes, "_start_full", lambda *a, **k: None)
+
+	res = await routes.handle_context(
+		{
+			"session_id": "ses_test_compaction",
+			"harness": "opencode",
+			"need": "light",
+			"reason": "compaction",
+			"turn": 7,
+			"model": "m",
+		}
+	)
+
+	assert [b["kind"] for b in res["blocks"]].count("identity") == 1
+	assert "IDENTIDAD VIGENTE" in res["blocks"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_light_normal_no_re_entrega_identidad(monkeypatch):
+	"""La regla es `reason=compaction`, no «siempre identidad»: sin compactar, no."""
+	monkeypatch.setattr(routes, "_fast_identity_text", lambda: "IDENTIDAD VIGENTE")
+
+	res = await routes.handle_context(
+		{
+			"session_id": "ses_test_no_compaction",
+			"harness": "opencode",
+			"need": "light",
+			"reason": "kernel_trigger",
+			"turn": 7,
+			"model": "m",
+		}
+	)
+
+	assert all(b["kind"] != "identity" for b in res["blocks"])
+
+
+@pytest.mark.asyncio
+async def test_light_lleva_el_reloj_del_turno(monkeypatch, tmp_path):
+	"""Sin hora, el agente confunde el domingo de madrugada con el domingo de día.
+
+	El arnés sólo manda la fecha. El reloj del turno (`pulse.time_line`) tiene que
+	viajar en el bloque `telemetry` aunque no haya contadores ni estado del Búnker.
+	"""
+	monkeypatch.setattr(routes, "_kernel_telemetry_text", lambda: "")
+	heartbeat = tmp_path / "pulse.json"
+	heartbeat.write_text(json.dumps({"last_interaction": time.time(), "session_start": time.time()}), encoding="utf-8")
+	monkeypatch.setattr("red_pill.utils.pulse.HEARTBEAT_FILE", str(heartbeat))
+	res = await routes.handle_context(
+		{"session_id": "ses_test_clock", "harness": "opencode", "need": "light", "turn": 2, "model": "m"}
+	)
+	telemetria = [b["text"] for b in res["blocks"] if b["kind"] == "telemetry"]
+	assert telemetria, "el reloj no llegó al agente"
+	assert telemetria[0].startswith("- Ahora: ")
+	assert "turno anterior" in telemetria[0]
+
+
+def test_el_reloj_no_tumba_el_turno_si_falta_el_heartbeat(monkeypatch):
+	monkeypatch.setattr("red_pill.utils.pulse.HEARTBEAT_FILE", "/nonexistent/pulse.json")
+	assert routes._clock_line().startswith("- Ahora: ")
 
 
 @pytest.mark.asyncio
 async def test_light_respeta_los_contadores_si_el_cliente_los_manda(monkeypatch):
 	"""Compatibilidad: un cliente que sí manda números manda él."""
 	monkeypatch.setattr(routes, "_kernel_telemetry_text", lambda: "no debería usarse")
+	monkeypatch.setattr(routes, "_clock_line", lambda: "- Ahora: 2026-11-22 00:14 (dom)")
 	res = await routes.handle_context(
 		{
 			"session_id": "ses_test_light2",
@@ -206,3 +280,22 @@ async def test_el_hook_escribe_el_bridge_del_arnes(monkeypatch, tmp_path):
 	# y el kernel lo lee por el canal de confianza
 	entry = mcp_server._harness_bridge("pi")
 	assert entry["originator"] == "pi:ses_pi_bridge"
+
+
+def test_el_puente_conserva_project_dir_de_la_misma_sesion(monkeypatch, tmp_path):
+	"""En Claude Code el latido escribe `project_dir` (la misión) en este puente y
+	corre en paralelo con el hook del arnés: reescribirlo sin el campo movía la misión."""
+	monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+	ws = tmp_path / "ws"
+	ws.mkdir()
+	bridge = routes.get_state_dir() / "claude_code_session.json"
+	bridge.parent.mkdir(parents=True, exist_ok=True)
+	bridge.write_text(json.dumps({"provider": "claude_code", "session_id": "s1", "workdir": str(ws), "project_dir": "/p/uno"}), encoding="utf-8")
+	routes._write_bridge("claude-code", "s1", str(ws))
+	assert json.loads(bridge.read_text(encoding="utf-8"))["project_dir"] == "/p/uno"
+	# Otra sesión no hereda el project_dir ajeno.
+	routes._write_bridge("claude-code", "s2", str(ws))
+	assert "project_dir" not in json.loads(bridge.read_text(encoding="utf-8"))
+	# El que manda el hook gana.
+	routes._write_bridge("claude-code", "s2", str(ws), "/p/dos")
+	assert json.loads(bridge.read_text(encoding="utf-8"))["project_dir"] == "/p/dos"

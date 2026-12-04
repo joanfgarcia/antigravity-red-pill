@@ -39,6 +39,8 @@ from red_pill.swarm.bridges import (  # noqa: E402
 	AgentBridge,  # noqa: E402
 	AllModelsExhausted,
 	BridgeCapabilities,
+	BudgetExhausted,
+	CascadeBridge,
 	NoModelsConfigured,
 	create_cascade_bridge,
 )
@@ -59,6 +61,8 @@ AWAKENING_MAX_TOOL_CALLS = 40
 # Regla de oro: el acta es un PUNTERO para la siguiente alma, no un diario.
 AWAKENING_THEATRE_INSTRUCTIONS = (
 	"TEATRO (the theatre's book of acts): at the start, call `coro_api` action `fetch` "
+	"(in `gateway` surface `coro_api` is not declared directly: reach it with `redpill_call`, "
+	"name `coro_api`, arguments `{action: ...}`) "
 	'with payload {"scope": "teatro"} — it carries suspensions, decisions and notices from '
 	"other souls (including previous awakenings). An active `suspension` with subject "
 	"`task:awakening` means you must not be running: stop and answer with the Silence line. "
@@ -288,9 +292,23 @@ def get_connection():
 	# los que ejercen el Derecho al Silencio (estos no consumen el tope salvo
 	# AWAKENING_SILENCE_COUNTS=true). DEFAULT 1 preserva el cómputo previo.
 	ledger_cols = {row[1] for row in conn.execute("PRAGMA table_info(execution_ledger)")}
-	if "counted" not in ledger_cols:
+	# AWAKEN-003: el ledger guarda la evidencia del fallo y el deadline total.
+	# `counted` conserva su DEFAULT 1 para las filas antiguas (cuentan como antes).
+	_ledger_columns = (
+		("counted", "INTEGER DEFAULT 1"),
+		("message_id", "INTEGER"),
+		("deadline_at", "REAL"),
+		("failure_class", "TEXT"),
+		("failure_detail", "TEXT"),
+		("tokens_in", "INTEGER"),
+		("tokens_out", "INTEGER"),
+		("consumed", "INTEGER"),
+	)
+	for column, ddl in _ledger_columns:
+		if column in ledger_cols:
+			continue
 		try:
-			conn.execute("ALTER TABLE execution_ledger ADD COLUMN counted INTEGER DEFAULT 1")
+			conn.execute(f"ALTER TABLE execution_ledger ADD COLUMN {column} {ddl}")
 		except sqlite3.OperationalError as e:
 			# Carrera entre conexiones (heartbeat + pulse, o dos procesos): otra
 			# migró entre el PRAGMA y el ALTER. La columna ya está: nada que hacer.
@@ -316,13 +334,124 @@ def _is_bridge_timeout(exc: Exception) -> bool:
 	Bridge backends surface timeouts as `RuntimeError("... timed out after Ns")`
 	(raised from `subprocess.TimeoutExpired`). Anything else — spawn failures,
 	network errors, 5xx, quota messages — is transient, NOT a timeout.
+
+	A cascade wraps its targets in `AllModelsExhausted` (not a RuntimeError).
+	There, the class is only a timeout when **every** target failed by timeout:
+	if one target failed for another reason, a retry could still succeed and the
+	failure stays transient (cap 3).
 	"""
 	import subprocess
 
 	if isinstance(exc, subprocess.TimeoutExpired):
 		return True
 	text = str(exc).lower()
-	return isinstance(exc, RuntimeError) and ("timed out" in text or "timeout" in text)
+	if isinstance(exc, RuntimeError):
+		return "timed out" in text or "timeout" in text
+	if isinstance(exc, AllModelsExhausted):
+		errors = getattr(exc, "errors", None) or []
+		if errors:
+			return all("timed out" in str(msg).lower() or "timeout" in str(msg).lower() for _target, msg in errors)
+		return "timed out" in text or "timeout" in text
+	return False
+
+
+# ── AWAKEN-003: evidencia del fallo y presupuesto por consumo ────────────────
+# Clases que, sin sesión ni tokens, prueban que NO se consumió LLM. El resto
+# (timeout, respuesta vacía, error desconocido) cuenta: es la regla conservadora.
+_NO_CONSUMPTION_FAILURES = frozenset({"spawn_error", "auth_quota", "network", "model_unavailable", "no_consumption"})
+
+
+def _classify_failure_text(text: str) -> str:
+	"""Clase del fallo a partir del texto, con el mismo vocabulario que el bridge."""
+	try:
+		from red_pill.swarm.bridges.opencode import classify_failure
+
+		return classify_failure(text)
+	except Exception:
+		return "bridge_error"
+
+
+def _failure_info_result(result) -> tuple[str, bool, Optional[int], Optional[int], str]:
+	"""`(failure_class, consumed, tokens_in, tokens_out, detail)` de un result."""
+	failure_class = getattr(result, "failure_class", None) or _classify_failure_text(getattr(result, "error", "") or "")
+	consumed = getattr(result, "consumed", None)
+	if consumed is None:
+		consumed = failure_class not in _NO_CONSUMPTION_FAILURES
+	detail = (getattr(result, "error", None) or "")[:500]
+	return failure_class, bool(consumed), getattr(result, "tokens_in", None), getattr(result, "tokens_out", None), detail
+
+
+def _failure_info_failures(failures, *, default_class: Optional[str] = None) -> tuple[str, bool, Optional[int], Optional[int], str]:
+	"""Agrega los resultados de varios targets.
+
+	`consumed` es True si alguno consumió, False solo si TODOS lo niegan con
+	evidencia, y True si hay empate/desconocido (conservador). La clase dominante
+	es la del último target, salvo que el corte sea por presupuesto.
+	"""
+	if not failures:
+		# Cero intentos = cero consumo. El "desconocido cuenta" aplica a un
+		# intento del que no hay evidencia, no al arranque que se corta antes.
+		return default_class or "unknown", False, None, None, default_class or ""
+	classes: list[str] = []
+	consumed_flags: list[bool] = []
+	tokens_in = tokens_out = 0
+	details: list[str] = []
+	for _target, result in failures:
+		fc, consumed, ti, to, detail = _failure_info_result(result)
+		classes.append(fc)
+		consumed_flags.append(consumed)
+		tokens_in += int(ti or 0)
+		tokens_out += int(to or 0)
+		if detail:
+			details.append(detail)
+	if any(consumed_flags):
+		consumed = True
+	elif all(not flag for flag in consumed_flags):
+		consumed = False
+	else:  # pragma: no cover - consumed_flags siempre tiene bools
+		consumed = True
+	failure_class = "budget_exhausted" if default_class == "budget_exhausted" else (classes[-1] if classes else "unknown")
+	return failure_class, consumed, (tokens_in or None), (tokens_out or None), " | ".join(details)[:500]
+
+
+def _failure_info_exception(exc: Exception) -> tuple[str, bool, Optional[int], Optional[int], str]:
+	"""Clasifica la excepción que agotó el intento (cascade o bridge único)."""
+	if isinstance(exc, BudgetExhausted):
+		return _failure_info_failures(exc.failures, default_class="budget_exhausted")
+	if isinstance(exc, AllModelsExhausted):
+		return _failure_info_failures(getattr(exc, "failures", []))
+	if isinstance(exc, NoModelsConfigured):
+		return "spawn_error", False, None, None, str(exc)[:500]
+	failure_class = "generation_timeout" if _is_bridge_timeout(exc) else _classify_failure_text(str(exc))
+	consumed = failure_class not in _NO_CONSUMPTION_FAILURES
+	return failure_class, bool(consumed), None, None, str(exc)[:500]
+
+
+def _read_awakening_deadline(cursor, message_id) -> Optional[float]:
+	"""Deadline del mensaje, escrito por su primer intento (AWAKEN-003).
+
+	El retry corre en otro proceso y hereda el mismo reloj: sin esto, cada
+	intento reiniciaría el techo total por la puerta de atrás.
+	"""
+	if message_id is None:
+		return None
+	row = cursor.execute(
+		"SELECT deadline_at FROM execution_ledger WHERE exec_type = 'awakening' AND message_id = ? AND deadline_at IS NOT NULL ORDER BY id LIMIT 1",
+		(message_id,),
+	).fetchone()
+	if not row:
+		return None
+	try:
+		return float(row[0])
+	except (TypeError, ValueError):
+		return None
+
+
+def _budget_blocks(deadline_at: Optional[float], total_timeout: int, min_ratio: float) -> bool:
+	"""True si ya no queda el mínimo (ratio × T) para otro intento."""
+	if deadline_at is None:
+		return False
+	return (deadline_at - time.time()) < (min_ratio * total_timeout)
 
 
 def _emit_pain_signal_once(name: str, *, source: str, originator: str, message: str) -> None:
@@ -662,6 +791,44 @@ class IDEWorker:
 		conn.commit()
 		conn.close()
 
+	def _mark_dead(self, msg_ids, channel, channel_user_id, cursor, reason: str) -> bool:
+		"""Marca los mensajes DEAD + dead_letter (D12) y avisa si es Telegram.
+
+		Idempotente para el mismo lote: el despertar y el corte por presupuesto
+		(AWAKEN-003) lo usan cuando no tiene sentido otro intento.
+		"""
+		reason = (reason or "unknown error")[:500]
+		for m_id in msg_ids:
+			row = cursor.execute("SELECT retries FROM inbox WHERE id = ?", (m_id,)).fetchone()
+			retries = (row["retries"] if row else 0) + 1
+			cursor.execute("UPDATE inbox SET status = 'DEAD', retries = ? WHERE id = ?", (retries, m_id))
+			try:
+				orig = cursor.execute("SELECT payload FROM inbox WHERE id = ?", (m_id,)).fetchone()
+				payload = orig["payload"] if orig else None
+				cursor.execute(
+					"INSERT INTO dead_letters (original_table, original_id, channel, channel_user_id, payload, error_reason) "
+					"VALUES ('inbox', ?, ?, ?, ?, ?)",
+					(m_id, channel, channel_user_id, payload, reason),
+				)
+			except Exception as e:
+				logger.warning(f"[{msg_ids}] Failed to write dead_letter for {m_id}: {e}")
+		if channel != "system":
+			cursor.execute(
+				"INSERT INTO outbox (channel, channel_user_id, cascade_id, payload) VALUES (?, ?, ?, ?)",
+				(
+					channel,
+					channel_user_id,
+					None,
+					json.dumps(
+						{
+							"text": "⚠️ Tu mensaje no pudo ser procesado. Reintenta con /new o revisa la cola con /queue. "
+							f"Para prompts ambiciosos, considera prefijar con `/mission` o `#mission`. Motivo: {reason}",
+						}
+					),
+				),
+			)
+		return True
+
 	def _handle_retry_failure(
 		self,
 		msg_ids,
@@ -670,6 +837,7 @@ class IDEWorker:
 		cursor,
 		exc: Optional[Exception] = None,
 		error_text: Optional[str] = None,
+		failure_class: Optional[str] = None,
 	) -> bool:
 		"""Increment retries with a cap by error class (D24).
 
@@ -683,7 +851,7 @@ class IDEWorker:
 		Returns True when the message was killed (DEAD), False otherwise.
 		"""
 		text = error_text or (str(exc) if exc else "unknown error")
-		is_timeout = _is_bridge_timeout(exc) if exc else "timed out" in (text or "").lower()
+		is_timeout = (failure_class == "generation_timeout") or (_is_bridge_timeout(exc) if exc else "timed out" in (text or "").lower())
 
 		# D24 signal de dolor: if the failure LOOKS like a timeout but was NOT
 		# classified as one (classifier miss), the cap would wrongly be higher → flag it.
@@ -701,38 +869,10 @@ class IDEWorker:
 			retries = (row["retries"] if row else 0) + 1
 			if retries >= cap:
 				logger.error(f"[{msg_ids}] Retries exhausted (cap={cap}, class={'timeout' if is_timeout else 'transient'}) for msg {m_id}: {text}")
-				cursor.execute("UPDATE inbox SET status = 'DEAD', retries = ? WHERE id = ?", (retries, m_id))
-				# D12: write to the dead_letters table (neon-link events.db)
-				try:
-					orig = cursor.execute("SELECT payload FROM inbox WHERE id = ?", (m_id,)).fetchone()
-					payload = orig["payload"] if orig else None
-					cursor.execute(
-						"INSERT INTO dead_letters (original_table, original_id, channel, channel_user_id, payload, error_reason) "
-						"VALUES ('inbox', ?, ?, ?, ?, ?)",
-						(m_id, channel, channel_user_id, payload, text[:500]),
-					)
-				except Exception as e:
-					logger.warning(f"[{msg_ids}] Failed to write dead_letter for {m_id}: {e}")
-				if channel != "system":
-					cursor.execute(
-						"INSERT INTO outbox (channel, channel_user_id, cascade_id, payload) VALUES (?, ?, ?, ?)",
-						(
-							channel,
-							channel_user_id,
-							None,
-							json.dumps(
-								{
-									"text": "⚠️ Tu mensaje no pudo ser procesado tras "
-									f"{retries} intento(s). Reintenta con /new o revisa la cola con /queue. "
-									"Para prompts ambiciosos, considera prefijar con `/mission` o `#mission`."
-								}
-							),
-						),
-					)
-			else:
-				logger.warning(f"[{msg_ids}] Retry {retries}/{cap} for msg {m_id}: {text}")
-				cursor.execute("UPDATE inbox SET retries = ? WHERE id = ?", (retries, m_id))
-		return retries >= cap
+				return self._mark_dead(msg_ids, channel, channel_user_id, cursor, text)
+			logger.warning(f"[{msg_ids}] Retry {retries}/{cap} for msg {m_id}: {text}")
+			cursor.execute("UPDATE inbox SET retries = ? WHERE id = ?", (retries, m_id))
+		return False
 
 	def _signal_samantha_worker(self):
 		"""NON-BLOCKING: recover orphans and signal the worker if there are pending tasks."""
@@ -1497,10 +1637,16 @@ class IDEWorker:
 		routed to the Telegram outbox so the user sees the result, but
 		the conversation history is never mixed with user sessions.
 
-		A failed attempt counts against the daily cap (it consumed resources)
-		and is retried with the same D24 policy as Telegram messages: a timeout
-		gets one retry, a transient error up to three attempts; then the message
-		goes DEAD (+ dead_letters) so an outage cannot burn the whole day's cap.
+		The whole awakening has ONE total time ceiling (AWAKEN-003) shared by the
+		cascade targets and the retries: the deadline is persisted on the first
+		attempt and a retry inherits it. No new target starts with less than
+		`AWAKENING_MIN_REMAINING_RATIO × AWAKENING_TIMEOUT` left.
+
+		A failed attempt counts against the daily cap only if it consumed LLM
+		(evidence: assistant turns/tokens in the local session DB); a
+		spawn/quota/network failure that never reached the model does NOT. Retries keep the D24 policy
+		(timeout → one retry, transient → up to three) until the deadline gate
+		or the retry cap sends the message DEAD (+ dead_letters).
 		"""
 		import re
 
@@ -1544,8 +1690,12 @@ class IDEWorker:
 		# el lock. Se libera en el commit previo a la llamada al puente (D23).
 		if not conn.in_transaction:
 			conn.execute("BEGIN IMMEDIATE")
+		# AWAKEN-003: la unidad es el MENSAJE, no el intento. Un despertar con
+		# retry deja varias filas counted=1; COALESCE da identidad propia a las
+		# filas antiguas sin message_id (se cuentan como antes).
 		today_count = cursor.execute(
-			"SELECT COUNT(*) FROM execution_ledger WHERE exec_type = 'awakening' "
+			"SELECT COUNT(DISTINCT COALESCE(CAST(message_id AS TEXT), 'legacy-' || id)) "
+			"FROM execution_ledger WHERE exec_type = 'awakening' "
 			"AND date(started_at, 'localtime') = date('now', 'localtime') AND counted = 1"
 		).fetchone()[0]
 
@@ -1557,8 +1707,41 @@ class IDEWorker:
 
 		logger.info(f"[{msg_ids}] AWAKENING budget: {today_count + 1}/{MAX_AWAKENINGS_PER_DAY}")
 
+		# ── Techo TOTAL y deadline del mensaje (AWAKEN-003) ──
+		# El deadline se persiste en el ledger y lo hereda el retry: el techo es
+		# del mensaje, no del proceso. Si ya no queda el 50 % (ratio × T), no se
+		# arranca ni este intento: se marca DEAD sin gastar otro modelo.
+		cfg_inst = cfg.get_config()
+		total_timeout = int(cfg_inst.AWAKENING_TIMEOUT)
+		min_ratio = float(cfg_inst.AWAKENING_MIN_REMAINING_RATIO)
+		first_msg_id = msg_ids[0] if msg_ids else None
+		deadline_at = _read_awakening_deadline(cursor, first_msg_id)
+		if deadline_at is None:
+			deadline_at = time.time() + total_timeout
+		remaining = max(0.0, deadline_at - time.time())
+		if remaining < (min_ratio * total_timeout):
+			logger.warning(
+				f"[{msg_ids}] AWAKENING sin presupuesto antes de arrancar: "
+				f"{remaining:.0f}s restantes < {min_ratio * total_timeout:.0f}s "
+				f"(techo {total_timeout}s) → DEAD"
+			)
+			self._mark_dead(
+				msg_ids,
+				"system",
+				channel_user_id,
+				cursor,
+				f"budget exhausted before start: {remaining:.0f}s left < {min_ratio * total_timeout:.0f}s (total {total_timeout}s)",
+			)
+			return
+
 		# ── Register in ledger (status=started) ──
-		cursor.execute("INSERT INTO execution_ledger (exec_type, status) VALUES ('awakening', 'started')")
+		# counted/consumed nacen a 0: se cierran al conocer el resultado. El tope
+		# diario cuenta MENSAJES distintos (no intentos), así un retry no suma.
+		cursor.execute(
+			"INSERT INTO execution_ledger (exec_type, status, message_id, deadline_at, counted, consumed) "
+			"VALUES ('awakening', 'started', ?, ?, 0, 0)",
+			(first_msg_id, deadline_at),
+		)
 		ledger_id = cursor.lastrowid
 		start_time = time.time()
 		_record_awakening_state("running", started_at=start_time)
@@ -1566,6 +1749,9 @@ class IDEWorker:
 		# ── Build prompt: agent loads identity via the kernel handshake (mode=headless) ──
 		# Provider-agnostic: no client-specific tool names; each bridge adapts the
 		# RedPill-Kernel tool names to its own client.
+		# AWAKEN-003: el prompt declara los segundos QUE QUEDAN en este intento,
+		# no el techo nominal; un retry ve el remanente real del mensaje.
+		attempt_seconds = max(1, int(max(0.0, deadline_at - time.time())))
 		prompt = (
 			f"<user_rules>\n"
 			f"<RULE[user_global]>\n"
@@ -1573,6 +1759,10 @@ class IDEWorker:
 			f"CRITICAL: You are running HEADLESS in an autonomous background session — nobody is there to approve anything.\n"
 			f"BUDGET: You have a HARD LIMIT of {AWAKENING_MAX_TOOL_CALLS} tool calls for this session. "
 			f"Plan your work efficiently. If the task requires more, stop and leave a summary for the next awakening.\n"
+			f"TIME BUDGET: you have {attempt_seconds} seconds REMAINING for this attempt "
+			f"(total ceiling {total_timeout}s; a previous attempt may have consumed part of it). "
+			f"Reserve the last ~20 % for writing your log and the final summary. If at 80 % you are not done, "
+			f"stop and package the remaining work as a `dag_job` (resumable) — do not let the harness kill you mid-work.\n"
 			f"TOOLS: NEVER use a tool or command that waits for user approval or input (it hangs until the timeout). "
 			f"PERMITTED: file read/edit tools, the RedPill-Kernel MCP tools, and non-interactive shell commands "
 			f"scoped to your worktree (including the `git worktree add` that creates it) or to the desk "
@@ -1625,10 +1815,11 @@ class IDEWorker:
 		if not self._bridge_awakening:
 			logger.error(f"[{msg_ids}] No bridge available for AWAKENING")
 			cursor.execute(
-				"UPDATE execution_ledger SET status = 'error', duration_s = 0 WHERE id = ?",
+				"UPDATE execution_ledger SET status = 'error', duration_s = 0, failure_class = 'spawn_error', "
+				"failure_detail = 'no bridge available', consumed = 0, counted = 0 WHERE id = ?",
 				(ledger_id,),
 			)
-			self._handle_retry_failure(msg_ids, "system", channel_user_id, cursor, error_text="no bridge available")
+			self._mark_dead(msg_ids, "system", channel_user_id, cursor, "no bridge available")
 			return
 
 		# D23: commit-pre-prompt — release the events.db write-lock (execution_ledger
@@ -1639,35 +1830,85 @@ class IDEWorker:
 
 		try:
 			with self._lease_keeper():
-				result = self._bridge_awakening.prompt(prompt, timeout=cfg.get_config().AWAKENING_TIMEOUT)
+				if isinstance(self._bridge_awakening, CascadeBridge):
+					result = self._bridge_awakening.prompt(
+						prompt,
+						timeout=total_timeout,
+						deadline_at=deadline_at,
+						min_remaining_ratio=min_ratio,
+					)
+				else:
+					remaining = max(0.0, deadline_at - time.time())
+					if remaining < (min_ratio * total_timeout):
+						raise BudgetExhausted(
+							[],
+							remaining_s=remaining,
+							total_s=total_timeout,
+							threshold_s=min_ratio * total_timeout,
+						)
+					result = self._bridge_awakening.prompt(prompt, timeout=max(1, int(remaining)))
 		except Exception as e:
 			duration = time.time() - start_time
-			logger.error(f"[{msg_ids}] AWAKENING execution failed after {duration:.0f}s: {e}")
+			failure_class, consumed, tokens_in, tokens_out, detail = _failure_info_exception(e)
+			logger.error(f"[{msg_ids}] AWAKENING execution failed after {duration:.0f}s [{failure_class}]: {e}")
 			cursor.execute(
-				"UPDATE execution_ledger SET status = 'error', duration_s = ? WHERE id = ?",
-				(duration, ledger_id),
+				"UPDATE execution_ledger SET status = 'error', duration_s = ?, failure_class = ?, failure_detail = ?, "
+				"tokens_in = ?, tokens_out = ?, consumed = ?, counted = ? WHERE id = ?",
+				(duration, failure_class, detail, tokens_in, tokens_out, int(consumed), int(consumed), ledger_id),
 			)
-			self._handle_retry_failure(msg_ids, "system", channel_user_id, cursor, exc=e)
+			if isinstance(e, BudgetExhausted) or _budget_blocks(deadline_at, total_timeout, min_ratio):
+				self._mark_dead(msg_ids, "system", channel_user_id, cursor, f"{failure_class}: {e}")
+			else:
+				self._handle_retry_failure(
+					msg_ids,
+					"system",
+					channel_user_id,
+					cursor,
+					exc=e,
+					failure_class=failure_class,
+				)
 			return
 
 		duration = time.time() - start_time
 
 		if not result.ok:
-			logger.error(f"[{msg_ids}] AWAKENING returned error after {duration:.0f}s: {result.error}")
+			failure_class, consumed, tokens_in, tokens_out, detail = _failure_info_result(result)
+			logger.error(f"[{msg_ids}] AWAKENING returned error after {duration:.0f}s [{failure_class}]: {result.error}")
 			_record_awakening_state("error", started_at=start_time, ended_at=time.time())
 			cursor.execute(
-				"UPDATE execution_ledger SET status = 'error', duration_s = ? WHERE id = ?",
-				(duration, ledger_id),
+				"UPDATE execution_ledger SET status = 'error', duration_s = ?, failure_class = ?, failure_detail = ?, "
+				"tokens_in = ?, tokens_out = ?, consumed = ?, counted = ? WHERE id = ?",
+				(duration, failure_class, detail, tokens_in, tokens_out, int(consumed), int(consumed), ledger_id),
 			)
-			self._handle_retry_failure(msg_ids, "system", channel_user_id, cursor, error_text=result.error or "unknown error")
+			if _budget_blocks(deadline_at, total_timeout, min_ratio):
+				self._mark_dead(msg_ids, "system", channel_user_id, cursor, f"{failure_class}: {detail}")
+			else:
+				self._handle_retry_failure(
+					msg_ids,
+					"system",
+					channel_user_id,
+					cursor,
+					error_text=result.error or "unknown error",
+					failure_class=failure_class,
+				)
 			return
 
 		response = result.response
 
 		# ── Update ledger with success ──
+		# Un run con respuesta consumió LLM: counted=1 (el silencio lo baja luego
+		# a 0 salvo política). El tope cuenta mensajes distintos, no reintentos.
 		cursor.execute(
-			"UPDATE execution_ledger SET status = 'completed', duration_s = ?, response_len = ?, conversation_id = ? WHERE id = ?",
-			(duration, len(response), result.conversation_id or "", ledger_id),
+			"UPDATE execution_ledger SET status = 'completed', duration_s = ?, response_len = ?, conversation_id = ?, "
+			"consumed = 1, counted = 1, tokens_in = ?, tokens_out = ? WHERE id = ?",
+			(
+				duration,
+				len(response),
+				result.conversation_id or "",
+				getattr(result, "tokens_in", None),
+				getattr(result, "tokens_out", None),
+				ledger_id,
+			),
 		)
 		logger.info(f"[{msg_ids}] AWAKENING completed in {duration:.0f}s ({len(response)} chars)")
 
@@ -1700,7 +1941,7 @@ class IDEWorker:
 		)
 
 		# El silencio no consume el tope diario salvo política explícita. Los
-		# errores sí cuentan (consumieron recursos) — el INSERT ya dejó counted=1.
+		# errores cuentan solo si consumieron LLM (AWAKEN-003, `counted=consumed`).
 		if is_silence and not cfg.get_config().AWAKENING_SILENCE_COUNTS:
 			cursor.execute("UPDATE execution_ledger SET counted = 0 WHERE id = ?", (ledger_id,))
 			logger.info(f"[{msg_ids}] AWAKENING silence — no consume tope (counted=0)")
@@ -1882,14 +2123,14 @@ class IDEWorker:
 		pendientes de entrega y los escribe al outbox (D18/D19).
 
 		- mission_id prefijo `telegram:` (D18).
-		- Solo COMPLETED/FRUSTRATED (no existe FAILED en la cola — v0.9).
+		- Solo COMPLETED/FRUSTRATED/DEGRADED (no existe FAILED en la cola — v0.9).
 		- Dedup: tras entregar, `set_checkpoint_key('telegram_delivered', True)`.
 		"""
 		from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
 		queue = CognitiveQueueManager()
 		try:
-			jobs = queue.list_tasks(statuses=["COMPLETED", "FRUSTRATED"], mission_prefix="telegram:", limit=50)
+			jobs = queue.list_tasks(statuses=["COMPLETED", "FRUSTRATED", "DEGRADED"], mission_prefix="telegram:", limit=50)
 		except Exception as e:
 			logger.error(f"[TelegramJobs] list_tasks failed: {e}")
 			return
@@ -1910,6 +2151,9 @@ class IDEWorker:
 			if detail.get("status") == "COMPLETED":
 				response = (checkpoint.get("response") or "").strip()
 				text = response or "✅ Misión completada (sin respuesta de texto)."
+			elif detail.get("status") == "DEGRADED":
+				response = (checkpoint.get("response") or "").strip()
+				text = response or "⚠️ Misión completada con incidencias (job DEGRADED: algo quedó degradado)."
 			else:  # FRUSTRATED
 				err = detail.get("error_log") or "fallo del driver tras 3 intentos"
 				text = f"⚠️ La misión falló tras los reintentos: {err}"

@@ -151,6 +151,34 @@ def test_dag_command_stage(tmp_path, monkeypatch):
 	assert o.new_checkpoint["results"]["gen"] == "ok"
 
 
+def test_dag_stage_defer_exit_code_difiere_en_vez_de_fallar(tmp_path, monkeypatch):
+	"""2026-11-27 (ciclo 8a315ef2): una etapa que no puede arrancar (503/VRAM)
+	sale con `defer_exit_code`; el DAG debe APLAZAR, no marcar fallo y seguir."""
+	from red_pill.jobs.drivers.base import JobDeferred
+
+	d = DagJobDriver()
+	ws = tmp_path / "ws"
+	(ws / ".cell" / "reports").mkdir(parents=True)
+
+	class _DeferCommand:
+		async def execute(self, task, **kwargs):
+			return {"status": "error", "returncode": 77, "stderr": "VRAM insuficiente", "summary": ""}
+
+	monkeypatch.setattr("red_pill.swarm.factory.MinionFactory.create", staticmethod(lambda *a, **kw: _DeferCommand()))
+	monkeypatch.setattr("red_pill.jobs.drivers.dag_types.base._resolve_minion_kind", lambda mid: "command")
+
+	payload = _payload(
+		str(ws),
+		[
+			{"id": "distill", "type": "command", "minion": "command_runner", "command": "x", "defer_exit_code": 77},
+		],
+	)
+	with pytest.raises(JobDeferred) as exc:
+		d.step(payload, {})
+	assert "77" in str(exc.value)
+	assert "VRAM" in str(exc.value)
+
+
 # ── Ejecución: compuesto con fan-out paralelo ─────────────────────────────────
 def test_dag_compound_parallel_runs_all(tmp_path, monkeypatch):
 	d = DagJobDriver()
@@ -506,35 +534,36 @@ def test_gpu_health_probe_exit_nonzero(monkeypatch):
 
 
 def test_gpu_health_probe_ok_con_ngl(monkeypatch):
-	"""nvidia-smi OK (8192 MB) y llama-server con -ngl 33 → (True, 8192, 33)."""
+	"""nvidia-smi OK (8192 MB) y NUESTRO llama-server con -ngl 33 → (True, 8192, 33)."""
+	import red_pill.core.llama_identity as llama_identity
 	import red_pill.jobs.drivers.dag_exec as dag_exec
 
 	monkeypatch.setattr(dag_exec.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
-	responses = iter(
-		[
-			type("R", (), {"returncode": 0, "stdout": "8192\n"})(),
-			type("R", (), {"returncode": 0, "stdout": "llama-server ... -ngl 33\n"})(),
-		]
+	monkeypatch.setattr(
+		dag_exec.subprocess,
+		"run",
+		lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": "8192\n"})(),
 	)
-	monkeypatch.setattr(dag_exec.subprocess, "run", lambda *a, **kw: next(responses))
+	monkeypatch.setattr(llama_identity, "own_ngl", lambda unit=None: 33)
 	usable, free_mb, ngl = dag_exec._gpu_health_probe()
 	assert (usable, free_mb, ngl) == (True, 8192, 33)
 
 
-def test_gpu_health_probe_ngl_malformado(monkeypatch):
-	"""llama-server con -ngl no numérico → ngl=0 (CPU disfrazada detectada)."""
+def test_gpu_health_probe_ngl_ajeno_no_bloquea(monkeypatch):
+	"""Un `llama-server` vecino en CPU no decide por nosotros: sin proceso propio
+	identificable el `-ngl` es desconocido (-1) y el probe NO inventa `-ngl 0`."""
+	import red_pill.core.llama_identity as llama_identity
 	import red_pill.jobs.drivers.dag_exec as dag_exec
 
 	monkeypatch.setattr(dag_exec.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
-	responses = iter(
-		[
-			type("R", (), {"returncode": 0, "stdout": "4096\n"})(),
-			type("R", (), {"returncode": 0, "stdout": "llama-server ... -ngl abc\n"})(),
-		]
+	monkeypatch.setattr(
+		dag_exec.subprocess,
+		"run",
+		lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": "4096\n"})(),
 	)
-	monkeypatch.setattr(dag_exec.subprocess, "run", lambda *a, **kw: next(responses))
+	monkeypatch.setattr(llama_identity, "own_ngl", lambda unit=None: -1)
 	usable, _free_mb, ngl = dag_exec._gpu_health_probe()
-	assert usable is True and ngl == 0
+	assert usable is True and ngl == -1
 
 
 def test_gpu_health_probe_excepcion(monkeypatch):

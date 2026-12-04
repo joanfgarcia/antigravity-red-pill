@@ -118,6 +118,20 @@ class TestBuildCommand:
 		assert cmd[cmd.index("-ngl") + 1] == "-1"
 		assert "9999" in cmd
 
+	def test_num_parallel_desde_hardware_affinity(self, mod, monkeypatch):
+		"""AD-149: `-np` sale del perfil (default 1)."""
+		monkeypatch.setattr(_FakeModelRegistry, "hardware", {"n_ctx": 16384, "n_gpu_layers": -1, "num_parallel": 3})
+		srv = mod.RuntimeServer("bonsai_2_27b", port=9999)
+		resolved = {"profile": {}, "runtime": {}, "server_binary": "/b", "model_path": "/m.gguf"}
+		cmd = srv._build_command(resolved)
+		assert cmd[cmd.index("-np") + 1] == "3"
+
+	def test_num_parallel_override_para_calibracion(self, mod):
+		srv = mod.RuntimeServer("bonsai_2_27b", port=9999, num_parallel=5)
+		resolved = {"profile": {}, "runtime": {}, "server_binary": "/b", "model_path": "/m.gguf"}
+		cmd = srv._build_command(resolved)
+		assert cmd[cmd.index("-np") + 1] == "5"
+
 	def test_kv_type_adds_cache_flags(self, mod):
 		srv = mod.RuntimeServer("bonsai_2_27b", port=9999, kv_type="q8_0")
 		resolved = {"profile": {}, "runtime": {}, "server_binary": "/b", "model_path": "/m.gguf"}
@@ -130,6 +144,28 @@ class TestBuildCommand:
 		resolved = {"profile": {}, "runtime": {}, "server_binary": "/b", "model_path": "/m.gguf"}
 		cmd = srv._build_command(resolved)
 		assert cmd[-2:] == ["--reasoning-budget", "2048"]
+
+	def test_los_extra_server_args_del_perfil_se_aplican(self, mod):
+		"""Un perfil con thinking off no puede arrancar el servidor pensando."""
+		srv = mod.RuntimeServer("bonsai_2_27b", port=9999)
+		resolved = {
+			"profile": {"extra_server_args": ["--reasoning", "off", "--reasoning-budget", "0", "--min-p", "0"]},
+			"runtime": {}, "server_binary": "/b", "model_path": "/m.gguf",
+		}
+		cmd = srv._build_command(resolved)
+		assert cmd[-6:] == ["--reasoning", "off", "--reasoning-budget", "0", "--min-p", "0"]
+
+	def test_el_override_del_llamante_gana_por_orden(self, mod):
+		"""`extra_args` del llamante va después: llama.cpp se queda con el último."""
+		srv = mod.RuntimeServer("bonsai_2_27b", port=9999, extra_args=["--reasoning-budget", "2048"])
+		resolved = {
+			"profile": {"extra_server_args": ["--reasoning-budget", "4096"]},
+			"runtime": {}, "server_binary": "/b", "model_path": "/m.gguf",
+		}
+		cmd = srv._build_command(resolved)
+		assert cmd.count("--reasoning-budget") == 2
+		assert cmd[-2:] == ["--reasoning-budget", "2048"]
+		assert cmd.index("--reasoning-budget") < len(cmd) - 2
 
 	def test_profile_reasoning_budget_flag(self, mod):
 		srv = mod.RuntimeServer("bonsai_2_27b", port=9999)
@@ -383,3 +419,10 @@ class TestChat:
 		assert captured["body"]["max_tokens"] == 128
 		assert captured["body"]["chat_template_kwargs"] == {"reasoning_effort": "medium"}
 		assert resp["choices"][0]["message"]["content"] == "hola"
+
+
+def test_fork_backend_se_marca_como_http():
+	"""AD-150: el daemon puede soltar el lock solo si el backend es HTTP."""
+	from red_pill.inference.local_backend import ForkChatBackend
+
+	assert ForkChatBackend.http_backend is True

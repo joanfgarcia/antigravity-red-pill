@@ -1,0 +1,27 @@
+# Re-título de la sesión validada (2026-11-28, AD-153).
+#
+# El annotate de f7df55b2 produjo 504 notas con `title_version: ""` y el pase de
+# títulos abortó por un título de 135 chars (límite 120). Tras el arreglo (el
+# largo se deja pendiente y el lote lo reintenta con instrucción de acortar),
+# este job sella los títulos para que el gate pueda ascender las notas.
+source: dag_job
+priority: 9
+title: "Re-título AD-153: 504 notas de ses_f7df55b2"
+mission_id: memento-annotate-fix
+nightly_exempt: true
+gpu_desk_preempt: true
+gpu_desk_idle_s: 600
+control:
+  max_step_minutes: 60
+manifest:
+  workdir: .
+  stages:
+    - id: titles
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_agentic.py --phase titles --target opencode:opencode:ses_f7df55b29ffezd1m8ujFWydhm8
+      llm: {task: titles}
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 3600
+      on_fail: stop

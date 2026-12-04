@@ -182,12 +182,14 @@ You are actively receiving this telemetry via IDE rule injection (`00_bunker_tel
 </bunker_led_panel>
 """
 
-		# 1. Antigravity rules
-		from red_pill.core.paths import get_antigravity_rules_dir
+		# 1. Antigravity rules — solo si el IDE está instalado. Un ~/.gemini
+		# residual (telemetría) no debe mantener viva la siembra.
+		from red_pill.core.paths import antigravity_installed, get_antigravity_rules_dir
 
-		ag_dir = get_antigravity_rules_dir()
-		ag_dir.mkdir(parents=True, exist_ok=True)
-		self._atomic_write(ag_dir / "00_bunker_telemetry.md", md)
+		if antigravity_installed():
+			ag_dir = get_antigravity_rules_dir()
+			ag_dir.mkdir(parents=True, exist_ok=True)
+			self._atomic_write(ag_dir / "00_bunker_telemetry.md", md)
 
 		# 2. Cursor IDE
 		try:

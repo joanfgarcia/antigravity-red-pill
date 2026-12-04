@@ -68,15 +68,42 @@ def _seed_events_db(db_path: Path) -> None:
 
 
 class _Bridge:
-	def __init__(self, response="", ok=True, error="boom", exc=None):
+	def __init__(
+		self,
+		response="",
+		ok=True,
+		error="boom",
+		exc=None,
+		*,
+		failure_class=None,
+		consumed=None,
+		tokens_in=None,
+		tokens_out=None,
+	):
 		self.response, self.ok, self.error, self.exc = response, ok, error, exc
+		self.failure_class, self.consumed = failure_class, consumed
+		self.tokens_in, self.tokens_out = tokens_in, tokens_out
 		self.calls = 0
+		self.last_prompt = None
+		self.last_timeout = None
 
 	def prompt(self, text, timeout=None, **kw):
 		self.calls += 1
+		self.last_prompt = text
+		self.last_timeout = timeout
 		if self.exc is not None:
 			raise self.exc
-		return SimpleNamespace(ok=self.ok, response=self.response, error=self.error, model="m", conversation_id="conv")
+		return SimpleNamespace(
+			ok=self.ok,
+			response=self.response,
+			error=self.error,
+			model="m",
+			conversation_id="conv",
+			failure_class=self.failure_class,
+			consumed=self.consumed,
+			tokens_in=self.tokens_in,
+			tokens_out=self.tokens_out,
+		)
 
 
 @pytest.fixture
@@ -92,21 +119,38 @@ def awaken(events_db, monkeypatch):
 	"""Ejecuta un despertar con la respuesta dada y devuelve (fila del ledger, outbox, bridge)."""
 	monkeypatch.setattr(aw, "_awakening_channel_directive", lambda operator=None: "CANAL")
 
-	def _run(response="", ok=True, exc=None):
+	def _run(response="", ok=True, exc=None, failure_class=None, consumed=None, tokens_in=None, tokens_out=None):
 		worker = IDEWorker.__new__(IDEWorker)
 		worker._touch_lease = lambda: None
-		worker._bridge_awakening = _Bridge(response=response, ok=ok, exc=exc)
+		worker._bridge_awakening = _Bridge(
+			response=response,
+			ok=ok,
+			exc=exc,
+			failure_class=failure_class,
+			consumed=consumed,
+			tokens_in=tokens_in,
+			tokens_out=tokens_out,
+		)
 		conn = aw.get_connection()
 		conn.execute("INSERT INTO inbox (channel, channel_user_id, payload) VALUES ('system', 'autonomous_awakening', '{}')")
 		msg_id = conn.execute("SELECT max(id) FROM inbox").fetchone()[0]
 		conn.commit()
 		worker._process_awakening("despierta", [msg_id], conn.cursor(), conn)
 		conn.commit()
-		ledger = conn.execute("SELECT status, counted FROM execution_ledger ORDER BY id DESC LIMIT 1").fetchone()
+		ledger = conn.execute(
+			"SELECT status, counted, failure_class, failure_detail, consumed, tokens_in, tokens_out, "
+			"message_id, deadline_at FROM execution_ledger ORDER BY id DESC LIMIT 1"
+		).fetchone()
 		outbox = [json.loads(r["payload"])["text"] for r in conn.execute("SELECT payload FROM outbox")]
 		inbox = conn.execute("SELECT status, retries FROM inbox WHERE id = ?", (msg_id,)).fetchone()
 		conn.close()
-		return SimpleNamespace(ledger=ledger, outbox=outbox, inbox=inbox, bridge=worker._bridge_awakening)
+		return SimpleNamespace(
+			ledger=ledger,
+			outbox=outbox,
+			inbox=inbox,
+			bridge=worker._bridge_awakening,
+			msg_id=msg_id,
+		)
 
 	return _run
 
@@ -354,7 +398,7 @@ class _ProbeCursor:
 
 	def execute(self, sql, *args):
 		result = self._cursor.execute(sql, *args)
-		if "COUNT(*) FROM execution_ledger" in sql:
+		if "COUNT(DISTINCT" in sql and "FROM execution_ledger" in sql:
 			other = sqlite3.connect(str(self._db_path), timeout=0)
 			try:
 				other.execute("BEGIN IMMEDIATE")
@@ -478,3 +522,163 @@ def test_awakening_prompt_is_provider_agnostic(events_db, monkeypatch):
 	assert "run them from the worktree root" in prompt
 	for stale in ("run_command", "write_to_file", "replace_file_content", "mcp_RedPill-Kernel_"):
 		assert stale not in prompt
+
+
+# ── AWAKEN-003: presupuesto por consumo real ────────────────────────────────
+
+
+def test_timeout_with_consumption_counts(awaken):
+	run = awaken(ok=False, failure_class="generation_timeout", consumed=True, tokens_in=900, tokens_out=40)
+	assert run.ledger["status"] == "error"
+	assert run.ledger["failure_class"] == "generation_timeout"
+	assert run.ledger["consumed"] == 1 and run.ledger["counted"] == 1
+	assert run.ledger["tokens_in"] == 900
+
+
+def test_quota_without_consumption_does_not_count(awaken):
+	run = awaken(ok=False, failure_class="auth_quota", consumed=False)
+	assert run.ledger["status"] == "error"
+	assert run.ledger["failure_class"] == "auth_quota"
+	assert run.ledger["consumed"] == 0 and run.ledger["counted"] == 0, "sin sesión/tokens no consume tope"
+
+
+def test_spawn_error_does_not_count(awaken):
+	from red_pill.swarm.bridges import NoModelsConfigured
+
+	run = awaken(exc=NoModelsConfigured("sin modelos"))
+	assert run.ledger["failure_class"] == "spawn_error"
+	assert run.ledger["counted"] == 0
+
+
+def test_cascade_failure_aggregates_consumption_evidence(awaken):
+	"""Un target sin consumo + otro con tokens: el intento consumió (cuenta 1)."""
+	from red_pill.config import BridgeTarget
+	from red_pill.swarm.bridges.base import ConversationResult
+	from red_pill.swarm.bridges.cascade import AllModelsExhausted
+
+	t1 = BridgeTarget(backend="opencode", model="a")
+	t2 = BridgeTarget(backend="opencode", model="b")
+	failures = [
+		(t1, ConversationResult("", "", error="429 quota", failure_class="auth_quota", consumed=False)),
+		(
+			t2,
+			ConversationResult("", "", error="timed out", failure_class="generation_timeout", consumed=True, tokens_in=10, tokens_out=5),
+		),
+	]
+	run = awaken(exc=AllModelsExhausted([(t1, "429 quota"), (t2, "timed out")], failures))
+	assert run.ledger["failure_class"] == "generation_timeout"
+	assert run.ledger["consumed"] == 1 and run.ledger["counted"] == 1
+	assert run.ledger["tokens_in"] == 10 and run.ledger["tokens_out"] == 5
+
+
+# ── AWAKEN-003: deadline total heredado por el retry ────────────────────────
+
+
+def _run_same_message(worker, msg_id, conn):
+	worker._process_awakening("despierta", [msg_id], conn.cursor(), conn)
+	conn.commit()
+
+
+def test_retry_inherits_deadline_and_half_rule_marks_dead(events_db, monkeypatch):
+	monkeypatch.setattr(aw, "_awakening_channel_directive", lambda operator=None: "CANAL")
+	worker = IDEWorker.__new__(IDEWorker)
+	worker._touch_lease = lambda: None
+	worker._bridge_awakening = _Bridge(response=REPORT)
+	conn = aw.get_connection()
+	conn.execute("INSERT INTO inbox (channel, channel_user_id, payload) VALUES ('system', 'autonomous_awakening', '{}')")
+	msg_id = conn.execute("SELECT max(id) FROM inbox").fetchone()[0]
+	conn.commit()
+	_run_same_message(worker, msg_id, conn)
+
+	# Quedan 100 s de 900 (11 %) → por debajo del 50 %: no hay segundo intento.
+	conn.execute(
+		"UPDATE execution_ledger SET deadline_at = ? WHERE message_id = ?",
+		(time.time() + 100, msg_id),
+	)
+	conn.commit()
+	retry_bridge = _Bridge(response=REPORT)
+	worker._bridge_awakening = retry_bridge
+	_run_same_message(worker, msg_id, conn)
+
+	row = conn.execute("SELECT status FROM inbox WHERE id = ?", (msg_id,)).fetchone()
+	conn.close()
+	assert row["status"] == "DEAD"
+	assert retry_bridge.calls == 0, "no se quema otro intento con las sobras"
+
+
+def test_retry_prompt_reports_remaining_seconds(events_db, monkeypatch):
+	import re
+
+	monkeypatch.setattr(aw, "_awakening_channel_directive", lambda operator=None: "CANAL")
+	worker = IDEWorker.__new__(IDEWorker)
+	worker._touch_lease = lambda: None
+	worker._bridge_awakening = _Bridge(response=REPORT)
+	conn = aw.get_connection()
+	conn.execute("INSERT INTO inbox (channel, channel_user_id, payload) VALUES ('system', 'autonomous_awakening', '{}')")
+	msg_id = conn.execute("SELECT max(id) FROM inbox").fetchone()[0]
+	conn.commit()
+	_run_same_message(worker, msg_id, conn)
+
+	conn.execute(
+		"UPDATE execution_ledger SET deadline_at = ? WHERE message_id = ?",
+		(time.time() + 600, msg_id),
+	)
+	conn.commit()
+	retry_bridge = _Bridge(response=REPORT)
+	worker._bridge_awakening = retry_bridge
+	_run_same_message(worker, msg_id, conn)
+	conn.close()
+
+	match = re.search(r"TIME BUDGET: you have (\d+) seconds", retry_bridge.last_prompt or "")
+	assert match, "el prompt del retry declara los segundos que quedan"
+	assert 590 <= int(match.group(1)) <= 600
+	assert 590 <= int(retry_bridge.last_timeout) <= 600
+
+
+def test_expired_deadline_before_start_marks_dead(events_db, monkeypatch):
+	monkeypatch.setattr(aw, "_awakening_channel_directive", lambda operator=None: "CANAL")
+	worker = IDEWorker.__new__(IDEWorker)
+	worker._touch_lease = lambda: None
+	worker._bridge_awakening = _Bridge(response=REPORT)
+	conn = aw.get_connection()
+	conn.execute("INSERT INTO inbox (channel, channel_user_id, payload) VALUES ('system', 'autonomous_awakening', '{}')")
+	msg_id = conn.execute("SELECT max(id) FROM inbox").fetchone()[0]
+	conn.execute(
+		"INSERT INTO execution_ledger (exec_type, status, message_id, deadline_at, counted, consumed) VALUES ('awakening', 'error', ?, ?, 0, 0)",
+		(msg_id, time.time() - 10),
+	)
+	conn.commit()
+	_run_same_message(worker, msg_id, conn)
+
+	row = conn.execute("SELECT status FROM inbox WHERE id = ?", (msg_id,)).fetchone()
+	conn.close()
+	assert row["status"] == "DEAD"
+	assert worker._bridge_awakening.calls == 0
+
+
+# ── AWAKEN-003: el tope diario cuenta mensajes, no intentos ──────────────────
+
+
+def _seed_retry_rows(db_path: Path, messages: int, attempts: int = 2) -> None:
+	conn = aw.get_connection()
+	for message_id in range(100000, 100000 + messages):
+		for _ in range(attempts):
+			conn.execute(
+				"INSERT INTO execution_ledger (exec_type, status, counted, message_id) VALUES ('awakening', 'completed', 1, ?)",
+				(message_id,),
+			)
+	conn.commit()
+	conn.close()
+
+
+def test_retries_do_not_multiply_the_daily_budget(awaken, events_db):
+	"""4 mensajes × 2 intentos = 8 filas, pero solo 4 despertares: no bloquea."""
+	_seed_retry_rows(events_db, messages=4)
+	run = awaken(response=REPORT)
+	assert run.bridge.calls == 1
+
+
+def test_eight_messages_with_retries_do_block(awaken, events_db):
+	_seed_retry_rows(events_db, messages=MAX_AWAKENINGS_PER_DAY)
+	run = awaken(response=REPORT)
+	assert run.bridge.calls == 0

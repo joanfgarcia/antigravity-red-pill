@@ -74,11 +74,16 @@ def pending_agentic(
 				# (o están viejas). Nunca re-destilar desde aquí.
 				if not agentic:
 					continue
+				fresh = annotate_version is not None and root is not None and _annotate_fresh(root, entry["dir"], annotate_version)
 				if force:
 					pending.append((source, session_id, "annotate"))
-				elif agentic.get("annotate_pending"):
+				elif agentic.get("annotate_pending") and not fresh:
+					# El flag lo pone distill/annotate y NADA lo limpia al cerrar
+					# por partes: una sesión ya fresca quedaba en la cola para
+					# siempre (dd2a82, 1-dic). Si la frescura real lo desmiente,
+					# el flag es un fantasma.
 					pending.append((source, session_id, "annotate"))
-				elif annotate_version is not None and root is not None and not _annotate_fresh(root, entry["dir"], annotate_version):
+				elif not fresh and annotate_version is not None and root is not None:
 					pending.append((source, session_id, "annotate"))
 				continue
 			if not agentic:
@@ -104,6 +109,14 @@ def pending_agentic(
 					pending.append((source, session_id, "annotate"))
 				else:
 					pending.append((source, session_id, "stale"))
+			elif not force and root is not None and _has_degraded_part(root, entry["dir"]):
+				# 2026-12-03: una hoja herida no puede quedar huérfana solo porque
+				# el hash de la sesión cuadre. `_annotate_fresh` ya niega la
+				# frescura de una hoja degradada (S-06), pero el discover del
+				# nocturno corre sin `phase="annotate"` y esta rama no la miraba:
+				# `e87060c6` bloqueaba `close-parts` cada noche sin volver nunca
+				# a la cola (intentos congelados en 2 de 3).
+				pending.append((source, session_id, "annotate"))
 			elif force:
 				# Re-procesado explícito: incluir las ya destiladas válidas
 				# (p.ej. --only-long para re-distillar las truncadas).
@@ -120,8 +133,17 @@ def _distill_refine_present(root: Path, dir_rel: str) -> bool:
 
 
 def _annotate_fresh(root: Path, dir_rel: str, current_version: str) -> bool:
-	"""MEM-006: `annotate/_meta.json` con el prompt_version vigente → la sesión ya
-	pasó por el pase annotate (rebuild o nocturno); el nocturno no debe repetirla."""
+	"""`annotate/_meta.json` con prompt_version e **input_hash** vigentes.
+
+	MEM-006: la sesión ya pasó por el pase annotate (rebuild o nocturno); el
+	nocturno no debe repetirla.
+
+	MECH-001 (b), 2026-11-30: antes solo miraba la versión del prompt, así que
+	un turno añadido al final de una sesión anotada la dejaba "fresca" y el
+	delta **nunca se anotaba** (pérdida silenciosa). Ahora el contenido cuenta:
+	huella distinta → no fresca. Sin huella guardada (árboles viejos) se
+	mantiene el criterio histórico para no re-anotar el corpus entero.
+	"""
 	meta = root / dir_rel / "annotate" / "_meta.json"
 	if not meta.exists():
 		return False
@@ -129,7 +151,81 @@ def _annotate_fresh(root: Path, dir_rel: str, current_version: str) -> bool:
 		data = json.loads(meta.read_text(encoding="utf-8"))
 	except (OSError, json.JSONDecodeError):
 		return False
-	return bool(data.get("annotate_prompt_version") == current_version)
+	if data.get("annotate_prompt_version") != current_version:
+		return False
+	# MECH-001 (c): una sesión `degraded` no está terminada: hay splits sin anotar
+	# que el parcial debe reintentar. Si se diera por fresca, se perderían.
+	if data.get("degraded") or data.get("failed_splits"):
+		return False
+	# S-06 (2-dic): en modo parte la `_meta` puede ser vieja y sana mientras las
+	# hojas están heridas. La frescura es de las hojas: si alguna tiene unidades
+	# fallidas sin cuarentena, la sesión no está hecha (y sin esto no vuelve a
+	# la cola ni se cierra: `close-parts` se bloqueaba con ella cada noche).
+	from red_pill.memento.cycles import degraded_parts
+
+	if degraded_parts(root, dir_rel):
+		return False
+	stored = data.get("input_hash")
+	if not stored:
+		return True
+	from .annotate import session_input_hash
+
+	actual, _source = session_input_hash(root, dir_rel, [])
+	return actual is not None and stored == actual
+
+
+def _has_degraded_part(root: Path, dir_rel: str) -> bool:
+	"""¿La sesión tiene una hoja con unidades fallidas sin cuarentena?
+
+	2026-12-03: `_annotate_fresh` ya niega la frescura de una hoja herida (S-06),
+	pero el discover del nocturno corre sin `phase="annotate"` y no llegaba a
+	mirarla: una sesión con el hash al día y una hoja degradada quedaba fuera de
+	la cola para siempre (`e87060c6` bloqueando `close-parts` cada noche).
+	"""
+	try:
+		from red_pill.memento.cycles import degraded_parts
+
+		return bool(degraded_parts(root, dir_rel))
+	except Exception:
+		return False
+
+
+def annotate_fresh(root: Path, dir_rel: str) -> bool:
+	"""Frescura canónica de annotate (prompt vigente + `input_hash` del index).
+
+	Así el cierre por partes y el pase nocturno NO pueden divergir en el criterio
+	de "ya está hecha": antes el cierre daba por fresca cualquier `_meta` que
+	existiera y no estuviera degradado, y sellaba sesiones a medias (1-dic).
+	"""
+	from . import runtime
+
+	return _annotate_fresh(root, dir_rel, runtime.annotate_prompt_version())
+
+
+def annotate_delta_pending(root: Path, dir_rel: str, current_version: str) -> bool:
+	"""¿La sesión está anotada pero su contenido ha crecido? (delta, D-13)
+
+	`True` cuando `_meta.json` tiene la versión de prompt vigente y una huella
+	distinta de la actual: la sesión recibió turnos nuevos. Mientras no exista el
+	pase incremental (SESSION-002), un delta **no** puede re-destilar la sesión
+	entera: se aparta de la cola con aviso y se reintenta cuando haya soporte.
+	"""
+	meta = root / dir_rel / "annotate" / "_meta.json"
+	if not meta.exists():
+		return False
+	try:
+		data = json.loads(meta.read_text(encoding="utf-8"))
+	except (OSError, json.JSONDecodeError):
+		return False
+	if data.get("annotate_prompt_version") != current_version:
+		return False
+	stored = data.get("input_hash")
+	if not stored:
+		return False
+	from .annotate import session_input_hash
+
+	actual, _source = session_input_hash(root, dir_rel, [])
+	return actual is not None and actual != stored
 
 
 def session_max_work_unit_chars(root: Path, dir_rel: str) -> int:
@@ -168,9 +264,22 @@ def _is_llm_connection_error(exc: Exception) -> bool:
 		return True
 	if "timed out" in msg or "timedout" in msg.lower():
 		return True
+	low = msg.lower()
 	# GPU ocupada sin alternativa (device_fallback=[gpu]): no es fallo del trabajo,
 	# es entorno → deferral (2026-10-05, pin GPU-only de jobs de memoria).
-	if "insufficient free vram" in msg.lower():
+	if "insufficient free vram" in low:
+		return True
+	# 2026-11-27 (ciclo 8a315ef2): el daemon VIVO pero incapaz de cargar el modelo
+	# responde 503 — "VRAM insuficiente ... ningún KV cabe a ctx=..." o "No usable
+	# device". `/v1/models` contesta 200, así que `llm_available()` lo daba por
+	# bueno y los 60 pasos del nocturno se contaron como fallos de trabajo,
+	# marcados `success`. Es entorno, no la sesión: se difiere.
+	response = getattr(exc, "response", None)
+	if getattr(response, "status_code", None) == 503:
+		return True
+	if "service unavailable" in low:
+		return True
+	if "vram insuficiente" in low or "ningún kv cabe" in low or "no usable device" in low:
 		return True
 	return False
 
@@ -239,7 +348,7 @@ def run_agentic(
 	use_annotate = bool(getattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", False))
 	if use_annotate:
 		from .annotate import annotate_session
-	stats = {"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0}
+	stats: Dict[str, Any] = {"processed": 0, "failed": 0, "would_ingest": 0, "static_ascended": 0}
 	# E-97e9d2 (2026-11-19): la fase de notas con el flag OFF no tenía material.
 	# `sections` solo existe si ESTA corrida destiló (`phase in (None, "distill")`),
 	# así que el camino legacy acababa en `refine_session(sections=[])`: refine
@@ -272,6 +381,29 @@ def run_agentic(
 	for source, session_id in targets:
 		entry = registry.get(source, session_id)
 		if not entry or not entry.get("dir"):
+			continue
+		if phase == "titles":
+			# AD-148: fase propia, independiente de distill/annotate. Trabaja sobre
+			# las notas ya escritas y solo renombra/sella; si falla a medias, el
+			# checkpoint por nota permite reanudar sin volver a llamar al modelo.
+			from . import titles as titles_mod
+
+			result = titles_mod.run_titles(root, entry["dir"], session_id, source, transport)
+			prev = entry.get("agentic") or {}
+			entry["agentic"] = {
+				**prev,
+				"titles_version": titles_mod.title_prompt_version(),
+				"titles_notes": int(result.get("titled") or 0),
+				"titles_pending": int(result.get("pending") or 0),
+				# AD-151: una nota ilegible se queda quieta y visible; si esto no
+				# aparece en el registro, la sesión parece titulada al día.
+				"titles_corrupt": int(result.get("corrupt") or 0),
+			}
+			stats["processed"] += 1
+			if hasattr(registry, "save"):
+				registry.save()
+			if checkpoint_path is not None:
+				_advance_checkpoint(checkpoint_path, registry, len(targets), redistill_since=redistill_since)
 			continue
 		if phase == "annotate" and not _distill_current(root, entry):
 			# Fase de notas sin polaroids al día: no anotar sobre material viejo.
@@ -314,10 +446,16 @@ def run_agentic(
 			stats["failed"] += 1
 			if _is_llm_connection_error(e):
 				consecutive_failures += 1
-				if consecutive_failures >= CONSECUTIVE_CONNECTION_FAILURES:
+				# El fan-out del nocturno corre UN proceso por sesión (`--target`):
+				# ahí no hay "3 consecutivos" que esperar. Un solo 503/VRAM ya dice
+				# que el modelo no se puede cargar; si no, cada una de las 60 hojas
+				# quema su step y el ciclo acaba en `success` sin producir nada
+				# (ciclo 8a315ef2, 2026-11-27).
+				if consecutive_failures >= CONSECUTIVE_CONNECTION_FAILURES or len(targets) == 1:
 					stats["aborted_llm_down"] = True
+					stats["defer_reason"] = f"{type(e).__name__}: {e}"
 					logger.error(
-						f"LLM local caído tras {CONSECUTIVE_CONNECTION_FAILURES} fallos consecutivos de conexión "
+						f"LLM local caído tras {consecutive_failures} fallo(s) consecutivo(s) "
 						f"({session_id}) — abortando con deferral; {stats['processed']} ya procesadas quedan marcadas."
 					)
 					return stats
@@ -349,6 +487,15 @@ def run_agentic(
 				consecutive_failures = 0
 				continue
 		prev_agentic = entry.get("agentic") or {}
+		# MECH-001 (c): una sesión `degraded` NO se cierra como anotada — el
+		# siguiente pase debe reintentar los splits que fallaron.
+		meta_now: Dict[str, Any] = {}
+		if use_annotate:
+			try:
+				meta_now = json.loads((root / entry["dir"] / "annotate" / "_meta.json").read_text(encoding="utf-8"))
+			except Exception:
+				meta_now = {}
+		meta_degraded = bool(meta_now.get("degraded") or meta_now.get("failed_splits"))
 		entry["agentic"] = {
 			"distilled_at": datetime.now(timezone.utc).isoformat(),
 			"hash": entry.get("memento_hash"),
@@ -370,18 +517,12 @@ def run_agentic(
 			# Quién juzgó. Con el pase por fases puede NO ser quien puso la voz —
 			# es justo el dato que hace falta para decidir si K2-7B es mejor juez.
 			"engine_annotate": runtime.served_engine() if use_annotate else prev_agentic.get("engine_annotate"),
-			"annotate_pending": False,
+			"annotate_pending": meta_degraded,
 		}
 		if use_annotate:
 			# Trazabilidad del pase real (MEM-006): versión de prompt y notas del
 			# meta por sesión, para que el registry diga la verdad con el flag ON.
-			meta_notes = None
-			try:
-				import json as _json
-
-				meta_notes = _json.loads((root / entry["dir"] / "annotate" / "_meta.json").read_text(encoding="utf-8")).get("notas")
-			except Exception:
-				pass
+			meta_notes = meta_now.get("notas")
 			entry["agentic"]["annotate_prompt_version"] = runtime.annotate_prompt_version()
 			entry["agentic"]["annotate_notes"] = meta_notes
 		stats["processed"] += 1

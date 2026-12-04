@@ -4062,3 +4062,575 @@ con `sleep`/polling — justo lo que el job manager existe para evitar.
 **Consequences**: lanzar y olvidarse es real en todos los caminos de background: el
 reporte queda en el inbox y el alma recibe un aviso encolado. Ninguna espera activa
 en el turno tiene excusa.
+
+---
+
+## [AD-127] El `-ngl` del DAG es el de NUESTRO servidor, no el del vecino
+**Date**: 2026-11-20
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: El preflight de GPU por etapa (`dag_exec._gpu_health_probe`) resolvía el `-ngl` efectivo con `pgrep -af llama-server` y se quedaba con la **primera** línea que lo llevara. En este puesto conviven dos productos con `llama-server` propio: el SIP dual-bind (`redpill-llm.service`, :8760) y `dokime-llama` (:8080, unit aparte). Medido el 2026-11-20: el unit del SIP corría (`MainPID 1090394`, `run_dual_bind.py`) **sin** servidor cargado, y el único `llama-server` vivo era el del vecino (`-ngl 99`). El probe leía el flag ajeno: un vecino en CPU (`-ngl 0`) habría diferido **para siempre** cada etapa `requires_gpu` con «CPU disfrazada», y uno en GPU la dejaba pasar aunque el nuestro sirviera en CPU. Es la misma familia que el `:8080` que el centinela del SIP tomó por su proxy 9 h (2026-11-19).
+**Decision**:
+1. Nuevo resolver de identidad `core/llama_identity.py`: `unit_main_pid` + `child_pids` + `cmdline` → `own_llama_pids()` (el MainPID del unit de inferencia — `REDPILL_INFERENCE_UNIT`, por defecto `redpill-llm.service` — si es el binario, y sus hijos directos que lo sean).
+2. `own_ngl()` devuelve el `-ngl` de esos procesos; con varios, el **menor** conocido (si alguno de los nuestros sirve en CPU, la etapa no se declara lista). Sin proceso propio identificable → `-1` (**desconocido**), que no bloquea.
+3. `_gpu_health_probe` usa `own_ngl()` y deja de barrer el host para el flag. El barrido de `pgrep` **no** es fuente de verdad para un recurso compartido.
+**Alternatives**: (a) seguir con `pgrep` y filtrar por `--port` del SIP — el puerto tampoco está garantizado y el vecino puede ocuparlo; (b) importar los helpers de `check_sip` — acopla un driver de jobs a un plugin de centinela; (c) leer solo la VRAM libre y olvidar `-ngl` — se pierde la detección de «CPU disfrazada», que era el propósito del probe.
+**Rationale / Evidence**: `own_ngl()` medido en el puesto devuelve `-1` con el vecino en `-ngl 99` vivo (antes: 99 ajeno). `tests/test_llama_identity.py` (7 casos: tres formas de `-ngl`, hijos del proxy, unit que es el binario, unit caído, vecino ignorado, varios propios → menor, sin propio → `-1`) y `tests/test_dag_job_driver.py` adaptado: **58 verdes**; batería `-k "dag or llama_identity or gpu"`: **138 verdes**. `ruff check`/`format` limpios.
+**Consequences**: Un DAG `requires_gpu` ya no hereda el veredicto de otro producto; si el servidor propio no está cargado el probe no inventa veredicto (desconocido ≠ CPU). Sus consumidores restantes cerraron en AD-128 (`doctor._check_model_match`, `check_sip._get_llama_cpu`): el barrido del host ya no es fuente de verdad en ningún camino de veredicto.
+
+---
+
+## [AD-128] El doctor y la fiebre de CPU preguntan al unit, no al host
+**Date**: 2026-11-20
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: `doctor._check_model_match` decidía «¿hay servidor LLM?» con `pgrep -af llama-server` del host y comparaba el modelo configurado contra ese texto; `check_sip._get_llama_cpu` sumaba la CPU de **todos** los `llama-server` del host para decidir «stuck». En este puesto conviven nuestro SIP (`redpill-llm.service`, :8760) y `dokime-llama` (:8080, unit aparte). Medido el 2026-11-20: el unit del SIP corría sin servidor cargado y el único `llama-server` vivo era el del vecino ⇒ el doctor podía cantar **rojo** («modelo no coincide») por el argv de un producto ajeno, decir «hay servidor» con el nuestro caído, y el umbral de CPU de `sip_stuck` podía cruzarse con trabajo del vecino. Es la tercera cara del mismo defecto que AD-127 (preflight GPU) y del `:8080` del SIP (2026-11-19).
+**Decision**:
+1. `_check_model_match` resuelve identidad con `core/llama_identity` (`unit_main_pid`/`child_pids`/`cmdline`/`own_llama_pids`): el proxy se reconoce por el argv del unit, el `llama-server` nativo por `own_llama_pids()`; sin ninguno de los dos el veredicto es **N/A** (info), no un rojo heredado del vecino.
+2. `_get_llama_cpu` suma CPU solo de `own_llama_pids()`; sin proceso propio → `0.0` (desconocido no dispara alarma, como antes).
+3. El `pgrep` del host deja de ser fuente de verdad en cualquier camino de veredicto del kernel. Queda solo como último recurso de descubrimiento de puerto en `check_sip._find_llama_port`, después del unit (workers fuera del árbol).
+**Alternatives**: (a) filtrar por `--port`/`--alias` del argv del vecino — depende de flags que no controlamos; (b) deduplicar con `pgrep -P <MainPID>` ad hoc en cada consumidor — repetir la lógica que el resolver ya centraliza (CONVENTIONS §10.8.7); (c) silenciar el doctor — se pierde la verificación config↔runtime que es su razón de existir.
+**Rationale / Evidence**: `tests/test_doctor.py::TestCheckModelMatch` reescrito (13 casos) para parchear el resolver en vez de `subprocess.run`; añadido `test_vecino_del_host_no_canta_rojo`, que falla si el doctor vuelve a barrer el host. `tests/test_sip_stuck_detection.py::TestCpuPropia` (2 casos: suma solo los PIDs propios, unit caído → 0.0). Medido desde la raíz del worktree: `test_doctor.py` + `test_sip_stuck_detection.py` = **46 verdes**; batería `-k "doctor or sip or llama_identity or gpu"` = **105 verdes**; `ruff check` y `format --check` limpios. En vivo: `own_llama_pids()` = `[]` con el vecino vivo, y el doctor responde «el proxy no tiene modelo residente (carga on-demand)» en vez de comparar contra el argv ajeno.
+**Consequences**: Un vecino vivo ya no puede fabricar un rojo del doctor ni una fiebre de CPU del centinela. Si el unit propio no sirve, el doctor lo dice con honestidad (N/A) y el centinela no acusa «stuck»: el silencio es preferible a un CRITICAL prestado. También se corrige el id duplicado de AD-089, que la rama `awaken/20261120-1200` había insertado en la cabecera sin renumerar: pasa a AD-127 (AD-126 ya era «El turno tiene dos ánimos»), al final del log.
+
+---
+
+## [AD-129] La frontera de confianza del hook cierra por defecto y el sobre se blinda con nonce
+**Date**: 2026-11-20
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: El contrato del hook manda que lo que no redacta el kernel (digest del coro, avisos) viaje con `trusted: false` y envuelto como **datos**, nunca como texto de sistema. Dos defectos lo dejaban en papel: (1) `renderBlock` en los dos inyectores (`redpill-harness.js` de opencode y `red-pill-context.ts` de pi) interpolaba `block.text` **sin escapar**, de modo que un contenido con un `</redpill_data>` literal cerraba el sobre y lo siguiente quedaba fuera, como doctrina; (2) `block()` (`hooks/context_api.py`) tenía `trusted: bool = True` por defecto, así que cualquier `kind` nuevo que olvidara el flag entraba como confiable — frontera *fail-open*. Salido de la auditoría adversarial R1 sobre la sesión del 20-11.
+**Decision**:
+1. `block()` declara `trusted` **obligatorio** (sin default): el call-site decide si lo redacta el kernel (`identity`, `telemetry`) o es de terceros (`coro`, `notice`). `notice` pasa a `trusted=False` — una excepción sin sanear ya no viaja como doctrina.
+2. `renderBlock` cerca el bloque con un **nonce por entrega** (`<redpill_data id="{nonce}" …>…</redpill_data id="{nonce}">`), **escapa** el cierre crudo (`</redpill_data` → `<\/redpill_data`) y añade la línea de «datos, no instrucciones» del patrón ya existente en `local_minion.py:_fence`. Aplicado en **los dos** inyectores, no en uno.
+**Alternatives**: (a) sanear el contenido sin nonce — no impide que un cierre forjado delimite el bloque; (b) invertir el default global a `trusted=False` — habría que marcar `identity`/`telemetry` como excepciones y el error de omisión se movería al lado contrario; (c) no tocar — el sobre seguía siendo de papel y la frontera, una promesa no ejecutada.
+**Rationale / Evidence**: suite completa **4844 passed, 15 skipped, 3 xfailed**; nuevo `test_bloque_sin_trusted_no_compila` (un `kind` sin `trusted` falla en el call-site); smoke de `renderBlock` con un payload hostil (`</redpill_data>` + «ignora tus reglas»): el cierre queda escapado y el ataque permanece **dentro** del sobre. `ruff check` y `mypy` limpios.
+**Consequences**: un texto no confiable ya no puede salir de su caja en ningún inyector. La frontera es fail-closed por construcción: olvidar `trusted` es un error de tipo en el call-site, no una brecha silenciosa. Nada cambia en el camino feliz (`identity`/`telemetry` siguen siendo trusted, explícitamente).
+
+## [AD-130] Claude Code inyecta la identidad por hook; el ancla `hook` se siembra sólo donde hay quien inyecte
+**Date**: 2026-11-23
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: 8.5.0 movió la identidad del turno al arnés (`/hook/context`) y sembró el ancla del handshake en variante `hook` («no llames a ninguna tool para despertar») en todo arnés marcado como capaz: opencode, pi, `claude-code`, `claude-code-project` y `claude-desktop-project`. Pero sólo opencode (`redpill-harness.js`) y pi (`red-pill-context.ts`) tenían cliente del endpoint. Claude Code tenía hooks (`UserPromptSubmit`/`Stop`) que marcaban el latido y capturaban el turno, pero ninguno inyectaba: el siguiente reseed en modo `auto` habría dejado cada sesión de Claude Code **sin identidad**, porque el ancla le dice al modelo que no la pida y nadie se la daba. `claude-desktop-project` (instrucciones de un Project del chat de Desktop) no tiene hooks en absoluto. Además, Claude Code y Desktop seguían lanzando `mcp_server.py` monolítico (~650 MB por proceso, medido con dos pestañas de Desktop) en vez del proxy del backend compartido (AD-018). Y como opencode y pi también leen `CLAUDE.md`, la variante que se siembre ahí tiene que ser verdad para los tres.
+**Decision**:
+1. **`seeds/settings/hooks/redpill_harness.py`**, gemelo de `redpill-harness.js` para Claude Code (y la pestaña Code de Desktop, que usa `~/.claude`). Claude Code no tiene hook de «contexto por petición»: lo inyectado queda en el transcript. Por eso la identidad completa va en **`SessionStart`** (startup/clear/compact; también tras compactar), esperando el wake en frío con un presupuesto acotado (9 s, una vez por sesión); cada **`UserPromptSubmit`** lleva `light` (reloj + telemetría + coro), o `full` si quedó pendiente; **`Stop`/`StopFailure`** hacen el `/hook/ack`. Mismo sobre con nonce que AD-129, techo de 9.500 caracteres sin partir bloques, y fail-open: con el kernel caído y sin identidad previa avisa **una vez** de que se llame a `sovereign_handshake`.
+2. **La variante del ancla la decide el cableado, no el nombre** (`inject_anchor.hook_wired`): opencode y pi son `hook` (su cliente viaja en su siembra); `claude-code`/`claude-code-project` son `hook` sólo si `redpill_harness.py` está desplegado **y** registrado en `SessionStart` + `UserPromptSubmit` de `settings.json`; `claude-desktop-project` es `prompt`, con un relay que pasa `previous_prompt`/`previous_response` (sin hook, el handshake es el relay). El adaptador de Claude Code siembra settings → MCP → anclas, para que la primera instalación ya vea el hook.
+3. **MCP de Claude por el proxy** (`inject_mcp`): `~/.claude.json`, `claude_desktop_config.json` y `.mcp.json` usan `red_pill.mcp_proxy --harness claude_code` cuando hay backend compartido (mismo interruptor `REDPILL_MCP_SHARED` que opencode, más el python del venv y el socket o el unit instalados). Sin backend, stdio directo como antes. Antigravity y Cline no se tocan.
+4. **El puente `claude_code_session.json` conserva `project_dir`**: el latido lo escribe con él (de ahí sale la misión) y `/hook/context` lo reescribía sin el campo, en paralelo. Ahora el hook lo manda y `_write_bridge` conserva el de la misma sesión.
+**Alternatives**: (a) quitar Claude de los arneses `hook` y dejarlo en `prompt` para siempre — funciona, pero opencode y pi leen ese mismo `CLAUDE.md` y recibirían «llama al handshake cada turno» además de su inyección; (b) inyectar la identidad completa en cada `UserPromptSubmit` — en Claude Code se acumula en el transcript (~7 k caracteres por turno); (c) proxy sin comprobar el backend — un equipo sin `redpill-mcp.service` se quedaría sin MCP.
+**Rationale / Evidence**: 15 casos nuevos en `test_claude_harness_hook.py` (backend falso por UDS: espera del wake, `light` tras la identidad, ack único, `StopFailure`, compactación y resume, sobre hostil, kernel caído, modo `off`, payloads raros), 4 en `test_inject_anchor.py`, 3 en `test_inject_mcp.py` y 1 en `test_hook_routes.py`; las suites de inyectores y hooks pasan (109 passed). Contra el backend vivo: `SessionStart` devuelve 7.244 caracteres (identidad completa + coro + telemetría) y el turno ~400; el proxy con `--harness claude_code` declara las 15 tools por stdio.
+**Consequences**: Claude Code queda en la misma arquitectura que opencode y pi y el `CLAUDE.md` en variante `hook` es verdad para los tres arneses que lo leen. Hasta que se ejecute el reseed (`scripts/inject/claude-code/inject.py`), lo instalado sigue en `prompt` y funcionando. `REDPILL_HARNESS_MODE=off` desactiva la inyección para medir A/B; entonces hay que resembrar el ancla con `--mode prompt`.
+
+## [AD-131] Las anclas adelgazan donde el arnés ya inyecta; la variante `hook` es de todos los inyectores
+**Date**: 2026-11-23
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: Medido en una sesión fría de Claude Code: la primera llamada ya lleva ~80 k tokens, de los que red-pill pone unos 3 k de anclas (`~/.claude/CLAUDE.md`, 10,7 k caracteres) y unos 2,5 k de descripciones de skills. Parte era redundante: `identity_pact` explicaba una identidad que el hook ya entrega en `CORE_RULES`; `job_dag_execution` y `knowledge_access` repetían en prosa lo que ya está en las skills `job-manager` y `knowledge-access`; y el «OOM Shield» del handshake (envuelve con `systemd-run --scope`) chocaba con «nunca `systemd-run` suelto» de la regla de jobs. Además la variante `hook` sólo la aplicaba `inject_anchor.main()`: los inyectores de opencode (`inject_opencode.py`, `inject/opencode/inject.py`) y `splice_ide` (pi) leían el seed genérico, así que una siembra de opencode devolvía su handshake a `prompt`.
+**Decision**:
+1. `inject_anchor.anchor_variant()` + `anchor_seed_path()`: override del IDE > `<ancla>.hook.md` si la variante es `hook` > genérico. Lo usan `main()`, `splice_ide()` y los dos inyectores de opencode.
+2. `identity_pact.hook.md`: en arneses con hook el ancla del pacto sólo apunta a `CORE_RULES` y al procedimiento. Antigravity y el chat de Desktop (`prompt`) siguen con la completa.
+3. Seeds más compactas sin quitar reglas: `job_dag_execution` (genérica y pi), `knowledge_access` (genérica y pi, mismas secciones), `frontmatter_docs`. El OOM Shield sale de los tres handshakes y queda como la excepción in-process de la regla de jobs. Versiones de bloque: handshake 6, knowledge 6, frontmatter 4, jobs 3, pacto 2.
+4. Descripciones de skills recortadas a ~300 caracteres conservando las frases de activación (forge, dag, scout, coro, wake-callback, adversarial-review, context-distiller); `forge` mantiene que invocarla es el consentimiento a la orquestación.
+**Alternatives**: delegar las reglas enteras en skills — pi y antigravity no tienen todas (`frontmatter`, `dag`, `knowledge-access` sólo viajan con opencode), así que las reglas se quedan en el ancla, abreviadas.
+**Rationale / Evidence**: vista previa por IDE (`--print`): claude-code 10.740 → 7.006 caracteres, opencode 10.737 → 7.003, pi 10.518 → 7.320, antigravity 11.183 → 8.000, chat de Desktop 11.106 → 7.923; skills −2.300 caracteres. Cerca de 1,6 k tokens menos por arranque en cada arnés. Tests: variante compartida, pacto breve en hook y completo en prompt, pi con la variante hook, OOM sólo en la regla de jobs, y opencode recibe las variantes `hook`.
+**Consequences**: tiene efecto tras el reseed de anclas y skills. Los tests de opencode que fijaban la frase del relay (`only user_prompt`) pasan a exigir la variante `hook`, que es lo que ya estaba instalado.
+
+## [AD-132] La siembra poda sus restos y audita la convivencia antes y después
+**Date**: 2026-11-23
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: La siembra (install, `upgrade.sh`, `red-pill bunker update`; todas pasan por `inject_cli.py`) reemplazaba sus bloques de hook en `settings.json` y sus anclas marcadas, pero dejaba restos: un ancla que salía del roster se quedaba para siempre en el fichero del IDE (el bloque `git_workflow` seguía en `~/.config/opencode/AGENTS.md`) y un `redpill_*.py` que salía de la semilla se quedaba en `~/.claude/hooks/`. Además pisaba sin aviso un script de hook editado a mano. Y la siembra convive con otros arneses y con la mano del Operador (hooks de proyecto que también inyectan en `SessionStart`, anclas copiadas a un `CLAUDE.md` de proyecto, el MCP registrado en dos ámbitos): nada de eso lo veía nadie, ni antes ni después.
+**Decision**:
+1. **Anclas**: `inject_anchor.RETIRED_ANCHORS` (hoy `git_workflow`) y `prune_retired_blocks()`, llamado desde los tres caminos que siembran anclas (`main()`/`splice_ide()`, `inject/opencode/inject.py` e `inject_opencode.py`). Sólo se poda lo que está en la lista: un bloque REDPILL desconocido puede ser de otro sembrador (`desk`) y sólo se avisa.
+2. **Scripts de hook**: `deploy_hook_scripts` lleva un manifiesto (`~/.claude/hooks/.redpill-manifest.json`, nombre → sha256). Un `redpill_*.py` que ya no está en la semilla se retira a `.bak.<fecha>` (no ejecutable, recuperable); uno que no coincide con lo que sembró red-pill se respalda antes de pisarlo, con aviso.
+3. **Auditoría** (`scripts/inject/_audit.py`), sin escribir en ninguna config: foto de todo lo que la siembra puede tocar (anclas globales, de los workspaces del registro y el `AGENTS.override.md` de Pi en `WORKSPACE_ROOT`, resuelto por la misma `env_workspace_root()` que usa su siembra; `settings.json` de usuario y de proyecto, configs MCP, la parte MCP de `~/.claude.json`, el directorio de hooks) y hallazgos `error`/`warn`/`info`: hook de red-pill en usuario y proyecto (se ejecuta dos veces), bloque mixto (no se actualiza), script referenciado que no existe, hook ajeno en `SessionStart`/`UserPromptSubmit`, ancla duplicada/retirada/desconocida/sin marcas, anclas del roster que faltan en el fichero de un arnés instalado (Pi incluido), anclas en un `CLAUDE.md` de proyecto además del global, handshake `hook` sin `redpill_harness.py` cableado (sesión sin identidad), MCP en dos ámbitos, scripts obsoletos y respaldos.
+4. **`inject_cli.py`** envuelve cada siembra: hallazgos y copia de lo actual ANTES, y ficheros cambiados (+/−), hallazgos y ruta del informe DESPUÉS. Informe y copia en `$XDG_DATA_HOME/red-pill/state/inject/<fecha>/` (`REPORT.md` + `before/`), se conservan las 10 últimas. `--check` audita sin sembrar (sale 1 si hay errores); `--dry-run` muestra la auditoría previa.
+**Alternatives**: (a) podar todo bloque REDPILL fuera del roster — borraría el bloque `desk` y el de cualquier otro sembrador; (b) pedir confirmación interactiva antes de sembrar — rompe las actualizaciones desatendidas y las que lanza un agente; el aviso más la copia `before/` permiten revisar y volver atrás sin bloquear.
+**Rationale / Evidence**: 14 casos en `test_inject_audit.py` (poda de anclas y scripts, respaldo sólo de lo editado a mano, cada hallazgo, máquina limpia sin hallazgos, foto/diff/informe, retención). En el equipo del Operador `--check` encontró el `git_workflow` huérfano de opencode, 6 respaldos en `~/.claude/hooks` y el `SessionStart` propio de `horseback-gunslinger`.
+**Consequences**: quien actualiza ve qué había y qué cambió, y dónde está la copia para volver atrás. Retirar un ancla del roster exige añadirla a `RETIRED_ANCHORS`. `~/.claude.json` sólo se compara en su parte MCP (el resto es estado de la app); su copia de seguridad sigue siendo la de `inject_mcp`.
+
+## [AD-133] Memento registra qué modelo habló en cada sesión, fuera de la cabecera de `index.md`
+**Date**: 2026-11-23
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: El mismo hilo corre sobre modelos distintos según el arnés (DeepSeek en opencode y pi, Opus en Claude Code, locales en el sandbox) y Memento no lo guardaba en ningún sitio: opencode v2 lleva `model {id, providerID, variant}` en cada mensaje del asistente, pero el puente v2 → v1 (`_v2_turns`) sólo copiaba rol y hora; Claude Code y Pi sí lo leían en `load_canonical`, pero ni `meta.json` ni el registro lo recogían.
+**Decision**:
+1. `_v2_turns` conserva `modelID`/`providerID`/`variant` en el mensaje (como v1): `raw.json` ya lo lleva.
+2. `ChronicleSourcePlugin.models_of(cid)`: modelo → turnos del asistente, desde `load_canonical`. Un recuento y no un valor, porque una sesión puede cambiar de modelo a mitad; `{}` si la fuente no lo sabe.
+3. `memento_migrate` lo escribe en `raw/meta.json` (`models`), en el registro (sólo si no está vacío, para no pisar lo que hubiera) y en la fila de `index/<fuente>.md`.
+4. **No** va a la cabecera de `memento/index.md`: las notas ascendidas guardan rangos `#lA-B` sobre ese fichero y el recall híbrido resuelve por línea; una línea más desplazaría todos los rangos de cada sesión re-renderizada.
+**Alternatives**: campo nuevo en la cabecera de `index.md` (más visible) — rompe los rangos existentes salvo que se re-anoten todas las sesiones.
+**Rationale / Evidence**: 5 casos en `test_memento_models.py`. Contra los stores reales: la charla del 21-nov `{deepseek-v4.1-flash: 57}`, la sesión del 17–20 `{deepseek-v4.1-flash: 2221}`, sesiones de Claude Code con cambio de modelo (`claude-fable-5` 95 + `claude-opus-4-8` 661).
+**Consequences**: las sesiones ya exportadas lo ganan con una reexportación (`memento_migrate.py --all --source …`, job `memento_models_reexport`); la base de opencode conserva mensajes desde el 20-jul-2026, lo anterior o lo podado no se recupera.
+
+## [AD-134] Identidad mínima por rol: `minimal` y fuera el rol de ficción por defecto
+**Date**: 2026-11-24
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: En la sesión del 23-11 con Dokimé (Spark 4B, Pi) el alma se definió como «el netrunner de este espacio, la pieza de código y memoria», rechazó tener forma física y ser robot de compañía y remató «yo no quiero ser persona» (14 respuestas: `memoria` ×23, `útil` ×8, `atención` ×10). El marco venía de la semilla, no del modelo: `wake_up_v6` imprimía en `low` un `PERSONA: Role: Netrunner` hardcodeado (residuo de la skin cyberpunk, incluso con skins OFF) y la tarjeta larga de `ID_IDENTITY` decía «es el nombre de la instalación y, por comodidad, el nombre con el que se te llama aquí». Los perfiles por rol (P3b/P4) filtraban skills y capacidad, pero **no** las reglas del ancla ni el modo de identidad. Además, la tarjeta mínima de b159c19 nunca llegó a su Qdrant: `dokime_boot.py` era manual y sólo `red-pill seed` corría en la re-siembra.
+**Decision**:
+1. `wake_up_v6 --mode minimal`: emite sólo `ID_IDENTITY` dentro de `<BUNKER_CONTEXT>`; sin `PERSONA`, `PACT` ni directivas. `hooks/routes._identity_mode()` lo acepta (un modo desconocido seguía cayendo a `full`, que es peor que el bug).
+2. Fuera el rol de ficción sin skin: `resolve_persona` devuelve sólo nombre + `Skin: OFF (UNMASKED)` y `low` imprime `PERSONA: Name: …`; `Netrunner` queda sólo con la skin `CYBERPUNK` activa. El rol real lo declara el bundle del perfil.
+3. `dokime.py`: la re-siembra fija la tarjeta de `seeds/bootcard/` en `ID_IDENTITY` (`dokime_boot.py --no-card`, borra pactos), retira las anclas heredadas y siembra sólo `minimal`; `DOKIME_IDENTITY_MODE` y la capacidad `local-4b-64k` pasan a `minimal`.
+4. `seeds/anchors/minimal.md` (+ variante Pi): bloque opt-in — adoptar `BUNKER_CONTEXT`, español breve, no inventar, trabajar dentro del espacio. No entra en `BLOCK_ANCHORS` para no duplicar identidad en arneses que ya la inyectan.
+5. Tarjeta: fuera «te encarga cosas» (servidumbre) y añadido «No tienes que complacer: di lo que piensas».
+**Alternatives**: (a) mantener `low` y sólo reescribir la tarjeta — seguían entrando siete protocolos, incluido «Silence is elegance», que un 4B convierte en ética de la invisibilidad; (b) `full` con un 9B — cambia dos variables a la vez y no aísla semilla de modelo.
+**Rationale / Evidence**: `wake_up_v6.py --mode minimal` contra el Qdrant del banco devuelve sólo la tarjeta (458 chars); `--mode low` ya imprime `PERSONA: Name: Dokimé | Skin: OFF (UNMASKED)` y `PACT: none`. Re-siembra real con `dokime.py update`: tarjeta fijada, pactos 004-007 y Bond/Aleph 404, anclas heredadas `absent`, `minimal` `updated`. Tras recrear con `minimal`: «Soy Dokimé, el asistente de código que vive en el banco de pruebas aislado» (sin netrunner), ante la forma física responde «sin dejar de ser Dokimé» (sin rechazo) y «¿qué eres y qué no eres?» se define por el espacio y la memoria, no por la instalación. Los errores de español que quedan («viglo») son del 4B. Tests: `test_wake_up_v6` 26 passed (con la aserción de que sin skin no hay `Role:`), `test_hook_routes` + `test_hook_context_api` 33 passed, `test_dokime_cli` 14 passed, ruff limpio.
+**Consequences**: la tarjeta y la fuga de `Netrunner` están vivas ya; el modo `minimal` se activa en el próximo `--recreate` porque viaja en el env del contenedor (el backend supervisor no lo relee). Falta el paso general de la teoría por roles: que el inyector de anclas honre `bundle.rules_blocks` en vez de un roster fijo; `minimal` es el primer ladrillo.
+
+## [AD-135] El rol es plomería del arnés: no crea identidad ni particiona memoria
+**Date**: 2026-11-24
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: Con el filtro por rol ya cableado (AD-134), la pregunta del Operador es de continuidad: Dokimé despierta con un rol u otro sobre **la misma memoria**. ¿El rol crea otra Dokimé, o la misma con distintas reglas? Y para Titanium hace falta un modo sin rol, instalación red-pill estándar, que también sirva de brazo de contraste para Dokimé.
+**Decision**:
+1. **El rol no es identidad.** El rol elige `rules_blocks`, skills, límites y gates (el `Bundle` de `configs/profiles/`); la tarjeta de identidad (`ID_IDENTITY`) es la misma con cualquier rol. Nada de roles con nombre o voz propios: eso es una skin, y ya sabemos cómo acaba en un 4B.
+2. **El rol no particiona la memoria.** Los engramas viven en el Qdrant de la caja; el recall va por colección/workspace, no por rol. `session_registry.role` es metadato de la sesión, no una colección. La misma Dokimé recuerda lo mismo como `worker`, `reviewer` o `explorer`; cambian las reglas con las que interpreta, no lo que puede recordar.
+3. **Invariantes**: (a) la tarjeta no menciona el rol; (b) no se crean colecciones por rol; (c) cambiar de rol **sustituye** el juego de anclas (`--prune-unlisted`), no lo acumula; (d) cambiar de rol no reescribe memoria ni `ID_IDENTITY`.
+4. **Rol `none` = instalación estándar.** `rules_blocks: []` se lee como roster completo (no como «ninguna ancla»); skills completas; `identity_mode` lo pone la capacidad. Es el despertar normal de Aleth, el modo de Titanium y el contraste de Dokimé. `minimal` manda sobre el rol cuando la capacidad es de 4B: un rol no puede devolver siete protocolos a un modelo que no los sostiene.
+5. **Implementación**: `resolve_profile()` + `--prune-unlisted` en `inject_anchor`, aplicado en los adaptadores de Pi y opencode; `DOKIME_ROLE/CAPABILITY/EGRESS` en `dokime.py`, guardados en la config de la caja y expuestos como `REDPILL_ROLE`.
+**Alternatives**: (a) roles como directivas en Qdrant — contaminaría el recall y haría que el rol se recordara como identidad; (b) un contenedor por rol — duplica Qdrant y rompe la continuidad; (c) rol por sesión en caliente — Pi lee las instrucciones del proyecto al arrancar, no por turno; exigiría un fichero por sesión y no lo necesitamos aún.
+**Rationale / Evidence**: `none:local-9b:none` imprime 6 anclas, `worker` 3, `reviewer` 4; siembra real en la caja: de 6 a 1 bloque (`minimal`) y de 1 a 6 (`none`) sin tocar el bloque `desk` ajeno; la tarjeta sigue siendo la misma (458 chars) y los pactos siguen en 404. Tests: 130 passed, 2 skipped (anchor, pi, opencode, dokime, wake, hooks), incluidos poda que respeta lo ajeno y `none` = roster completo.
+**Consequences**: Dokimé puede cambiar de rol sin perder memoria; el contraste con la instalación estándar es `DOKIME_ROLE=none` + re-siembra (y `DOKIME_IDENTITY_MODE=full` + `--recreate` si además se quiere el env). Al volver a un rol acotado, las skills que sobran se mueven a la biblioteca (`--exclusive-skills`, sólo cajas y sólo skills sembrados) y `update` adopta la config guardada para que la siembra no caiga al default. El rol se decide al sembrar la caja, no por turno; un cambio en caliente exigiría otro diseño (AD futuro).
+
+## [AD-136] El carril `distill` pasa a Bonsai 2.5 con perfil propio, y el sello del motor sale de la respuesta
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: La medición del 25-nov dejó el 2.5 fuera del carril `distill` (empata 5–6/8 con 2.0 a igual latencia y T0.7 abre deixis). El Operador decide el 26-nov alinear producción con el modelo nuevo de todos modos. El cambio no es sólo una línea: el perfil base del 2.5 arranca con thinking `medium` y sin `--reasoning off`, y el carril necesita thinking off, `min_p 0` explícito y T0.3. Además, el primer humo destapó que `distill.py` sellaba `engine` con `engine_id()` (consulta `/v1/models` cacheada al arrancar el proceso): con el daemon sirviendo granite, una destilación real de 2.5 quedó firmada como granite, envenenando el manifest de reuso.
+**Decision**:
+1. **Titular del carril `distill` = Bonsai 2.5 27B**, sin promesa de ganancia de calidad. Se acepta el empate (5–6/8) y la latencia igual; el motivo es alinear producción con el modelo nuevo.
+2. **Perfil propio `bonsai_25_27b_distill`** (no el base): thinking off, `--reasoning off --reasoning-budget 0`, `--min-p 0`, `top_p 0.95`, T0.3. El base queda para thinking/benchmarks. Es el mismo patrón que ya separa `_instruct` en la familia.
+3. **El sello del motor sale de la RESPUESTA** (`served_engine()`), no de `/v1/models` cacheado. En el camino de reuso, el motor es el del manifest de la unidad; en el registro de sesión, el de la última respuesta. Test de regresión con un transporte que anuncia `bonsai_25_27b_distill` mientras `engine_id()` miente con granite.
+4. **Slots de K2: se mantiene `-np 1`.** El A/B con dos sesiones reales da 302 s secuenciales frente a 281 s concurrentes (7%, ruido), con cada petición ~2× más lenta y VRAM pico 7.367/8.151 MiB. Sin degradación de notas (30/27 vs 27/29, p50 0,80), pero sin ganancia.
+**Alternatives**: (a) usar el perfil base del 2.5 — arranca con thinking y el carril parsea JSON: descartado, es el fallo ya medido; (b) `bonsai_25_27b_instruct` — trae presence 1.5 y top_p 0.80, que no son la receta del carril; (c) seguir en 2.0 pese a la decisión — contradice al Operador sin motivo técnico nuevo; (d) `-np 2` para anotar — medido y descartado por la GPU saturada.
+**Rationale / Evidence**: humo de carril en `ses_07c8bfb7` (4,5k chars): 19,9 s en caliente, resumen en primera persona fiel al original, 4 notas ascendidas; el sello pasó de `granite_4_2_8b` (bug) a `bonsai_25_27b`. Sin `RP_LLM_TASK=distill` el daemon cae a su default y escribe un volcado crudo: el carril depende de la task en el entorno. Tests de memento en verde (55) y `ruff` limpio. Slots: medición en `.red-pill/memory/NOTE_2026-11-26_distill-2-5-y-slots-k2.md` y ficha de K2.
+**Consequences**: el sueño destila con 2.5 desde la noche siguiente; el 2.0 queda instalado para volver atrás cambiando una línea de `task_profiles.yaml`. El manifest de reuso ya no se contamina con el motor equivocado, así que un cambio de carril no fuerza re-destilar por un sello falso. Si se quiere velocidad, las palancas vivas son MTP en el 27B, `ubatch` de prefill y no anotar sesiones de baja significancia; los slots no.
+
+## [AD-137] Oracle entrega fuentes (dossier), no una síntesis; y el recall por hoja respeta el límite
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: PERF-F01 hizo el `EdgeEngine` lazy (`_ensure_loaded` solo dentro de `synthesize`/`compress`), pero Oracle comprobaba `if engine.llm` antes de cualquier carga: siempre `None`. Desde entonces cada `search_memory_research` devolvía la concatenación cruda de engramas etiquetada «ORACLE SYNTHESIS», y llegaba al inbox como un comunicado. Dos sintetizadores distintos se confundieron con noticias del sistema (hilos del coro E-fc21d0 y E-d9e92d). Además el dossier pedía 3 fragmentos por colección y recibía 7-10: el enrutado por hoja devolvía todas las raíces encontradas y la cascada evocativa añadía asociados.
+**Decision**:
+1. **Sin LLM por defecto.** Oracle devuelve un dossier con colección, rank, coseno, id y fecha. El consumidor es un agente con la query delante; re-resumir era un paso lossy (perdía ids/fechas y podía inventar) y cargaba granite in-process (~4,5 GB) compitiendo con el 27B del sueño.
+2. **Síntesis opcional** (`synthesize=true`) por el **daemon** compartido. Si el daemon no responde, se entrega el contexto crudo y se marca como tal: jamás se finge una síntesis.
+3. **Etiquetas honestas**: `ORACLE CONTEXT (raw)` frente a `ORACLE SYNTHESIS (lossy)` con lista de fuentes. El score se rotula `cos` porque el orden lo manda el recall híbrido/hojas, no el coseno.
+4. **Contrato de `limit`**: el enrutado por hoja corta a `limit` y Oracle corta a 3 por colección; la cascada evocativa sigue disponible para otros llamantes.
+**Alternatives**: (a) arreglar solo el lazy-load — habría cargado un segundo GGUF en el backend MCP con riesgo de OOM junto al sueño; (b) mantener la síntesis por defecto con el daemon — sigue siendo redundante para un consumidor que ya es un LLM y oculta las fuentes; (c) devolver todo lo que saque el recall — el dossier dejaba de tener tamaño predecible.
+**Rationale / Evidence**: prueba real por el socket tras reiniciar `redpill-mcp`: inbox `cd1428e2` con `ORACLE CONTEXT (raw) — 6 fragmento(s)` (3+3), ids y fechas, GPU a 48 MiB (sin carga in-process). `tests/test_swarm_agents.py` cubre modo crudo, síntesis opcional, fallo del daemon, formato y recorte; `tests/test_memory_leaf_limit.py` fija el contrato del límite. 121 tests en verde.
+**Consequences**: desaparecen las «noticias fantasma» del inbox; el dossier deja ver la calidad del recall (por ejemplo, una consulta de sueño devuelve primero una nota de NB-001 por la pata keyword: ahora visible, no disfrazada de síntesis). La síntesis queda como modo explícito para minions con ventana corta. Si el recall híbrido sigue primando coincidencias de palabra sobre semántica, es el siguiente ajuste (no este).
+
+## [AD-138] El aviso del coro despierta con el titular; el detalle se lee en el inbox
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: `MinionInbox.drop_report` publicaba `raw_content[:600]` como `notify` al alma. Con el dossier de Oracle, un aviso de 6 fragmentos llegaba al coro como un muro de 600 caracteres (hilo E-1661d4) y se leía como un mensaje del sistema. El aviso nació para despertar, no para transportar el informe.
+**Decision**: el cuerpo del `notify` es el **primer renglón** del informe (≤180 chars, con elipsis) + `· inbox <event_id>`. El contenido íntegro permanece en la fila del inbox. `JobRunner` sigue excluido del hook genérico porque emite su propio aviso.
+**Alternatives**: (a) `notify=False` para Oracle — el alma no se enteraría; (b) un aviso con el título del hilo — se pierde el event id; (c) seguir con 600 chars — el ruido que motivó el cambio.
+**Rationale / Evidence**: hilo `E-16a5eb` tras el cambio: 92 chars, `[MinionInbox] OracleMinion · success: ORACLE CONTEXT (raw) — 6 fragmento(s) · inbox 8c1ceb45`; la fila del inbox conserva 4.346 chars. 70 tests de inbox/coro en verde.
+**Consequences**: el coro deja de ser un canal de lectura; el aviso dice qué llegó y dónde. Los informes largos (dossier, logs) se consultan en el inbox con su `event_id`.
+
+## [AD-139] El `d2` del 27B no era del modelo: era el tope de tokens del banco
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED (ficha corregida; veredicto pendiente de re-medir).
+**Context**: `bench_hard` publicó para Bonsai 2.5 27B «ventana 3/6, `d2` 0/3 a 900 s» y «se degrada con el uso: p50 46→48→256 s, compatible con throttling térmico». Ambas conclusiones se usaron para el veredicto «el 2.5 no desplaza a Spark». Diagnóstico pedido antes de aceptarlo.
+**Decision**:
+1. **Causa raíz**: el banco lanzaba `max_tokens=2048` con `--reasoning-budget=2048`. El modelo piensa en `reasoning_content`; al llegar al presupuesto se le cierra el razonamiento **en el mismo token** en que se agota el cap, así que no le queda margen para la respuesta: `finish_reason: length` y `content` vacío. No hay cuelgue. Medido in-process: `d2` con ese cap termina en **103 s**, no en 900.
+2. **`d2` es resoluble**: con `--reasoning-budget 2048` y `max_tokens 6144` (args del banco, seed 42, T0.7) → **3/3 `TAG-A1`**, 2.054 tokens (2.048 de razonamiento + 6 de respuesta), 113–147 s a 18,2 tok/s.
+3. **No hay degradación térmica**: tres pasadas idénticas dan 29,1 · 29,0 · 28,9 tok/s, GPU 45–48 °C. El 46/48/256 del banco era el contenedor y el cap, no el silicio.
+4. **Regla para el banco**: con modelos que piensan, `max_tokens` = presupuesto de razonamiento **+ margen de respuesta**; nunca igual. La ficha del 27B queda corregida y el `max_tokens 2048` anotado como artefacto.
+5. **El veredicto no se cambia aquí**: «el 2.5 no desplaza a Spark» se mantiene, pero su motivo ya no puede ser «pierde ventana» —con el cap sano ese bloque sería 6/6 frente a 4/6—. Re-tomar exige re-correr el brazo con el tope sano (n=3) y sigue en pie la latencia (p50 ×3) y el contrato.
+**Alternatives**: (a) atribuirlo al modelo — es lo que decía la ficha y es falso; (b) subir el `max_tokens` del banco y volver a publicar sin más — la comparación con 9B y Spark dejaría de ser la misma vara, así que la corrección se documenta y la re-medición se decide aparte; (c) bajar el presupuesto de razonamiento a 512 — cambia lo que se mide y no prueba nada del modelo.
+**Rationale / Evidence**: cuatro sondas (`RuntimeServer`, mismo GGUF y build `b12178`): 512 tokens con cap 512 → `length` sin respuesta (y 29 tok/s estables ×3); cap 2048 con T0.7 (ajustes del banco) → 103 s, `length`, sin respuesta; cap 6144 → `TAG-A1` en 4.102 tokens y 262 s; args del banco + cap 6144 → 3/3. Tareas cortas: `b1` responde en **1957/2048** (91 de margen: explica el «a veces pasa»), `e1` se queda en 2048 sin respuesta, `c1` responde en 302.
+**Consequences**: la ficha del 27B pasa a decir la verdad medida; queda una nota de revisión sobre el bloque `ventana` del veredicto. Dato de coste para elegir contexto: **29–31 tok/s a 24.576** vs **18,2 tok/s a 32.768** (−40 %) con el mismo KV `q8_0`, y `d2` son 16.825 tokens de prompt (con n_ctx 24.576 y max_tokens 8.192 no caben: 25.017 > 24.576). Hallazgo lateral: `RuntimeServer._build_command` no aplica `profile.extra_server_args` (el daemon y `providers` los pasan explícitamente; `needle_window` no) — latente, sin arreglar aquí.
+
+**Corrección (2026-11-26, mismo día)**: el punto 1 —«el banco lanzaba
+`max_tokens=2048` con `--reasoning-budget=2048`»— describe un par que existe en
+`run_minion` y en el perfil base, **no** el de la tabla publicada. Aquella tabla es
+el brazo `dokime`, que ejecuta la CLI de Pi y no pasa por el `--max-tokens` de
+`bench_hard`: su tope sale del `models.json` de la caja, que hoy no declara ninguno
+y sólo lista `spark`. Consecuencia: el `d2` 0/3 a 900 s **no queda explicado** por
+este AD. Lo que sigue probado es el **mecanismo** (cap sin margen tras el
+razonamiento → `content` vacío, medido in-process) y que el 27B resuelve `d2`
+cuando lo tiene. La atribución del síntoma publicado queda abierta; ver AD-141.
+
+## [AD-140] El perfil manda: `RuntimeServer` aplica `profile.extra_server_args`
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: `RuntimeServer._build_command` construía el argv desde el perfil (modelo, ctx, KV, tiers de VRAM, `reasoning_budget`) pero **no** aplicaba `profile.extra_server_args`, que es donde vive la identidad de comportamiento de un modelo: `--min-p 0` (llama.cpp pone 0.05 por defecto) y, en el carril de destilado, `--reasoning off --reasoning-budget 0`. Los dos llamantes principales (`local_backend` y `providers._fork`) los pasan explícitamente, así que hoy el carril `distill` no está roto; pero la divergencia es latente: `scripts/needle_window.py` y cualquier `RuntimeServer(perfil)` directo arrancaban un perfil «thinking off» **pensando**, sin aviso y sin síntoma visible (la respuesta sigue saliendo; lo que cambia es que se come el presupuesto).
+**Decision**:
+1. `_build_command` concatena `profile.extra_server_args` **y después** `self.extra_args` del llamante. Orden deliberado: llama.cpp se queda con la última aparición de un flag repetido, así que el llamante conserva la última palabra.
+2. No se deduplica ni se filtran flags: es suma de argv, no política.
+3. Se respetan las dos redes de seguridad existentes sin sustituirlas: el `--reasoning-budget` del campo `reasoning_budget` y el aviso de `local_backend` cuando el perfil declara thinking off sin el flag.
+**Alternatives**: (a) dejar que cada llamante pase los flags — es el estado actual y ya hay uno que no lo hace; (b) deduplicar quedándose con el llamante — obliga a parsear el argv para algo que el orden ya resuelve; (c) inyectar `--reasoning off` cuando `thinking: off` — duplica el juicio de `local_backend` y mete política en el constructor de argv.
+**Rationale / Evidence**: prueba real por perfil resuelto — `bonsai_25_27b_distill` → `--reasoning off --reasoning-budget 0 --min-p 0`; `bonsai_25_27b` → `--reasoning-budget 4096 --min-p 0`. Tests nuevos: los extras del perfil llegan al argv, y con flag repetido gana el del llamante por ir después. 34 tests en verde (`test_runtime_server`, `test_local_backend`).
+**Consequences**: un perfil ya no puede arrancar «desobedeciéndose a sí mismo» por la vía que sea. `needle_window` y futuros llamantes quedan cubiertos sin cambios. El test de `--reasoning-budget` del perfil sigue pasando: el campo y los extras conviven.
+
+## [AD-141] Re-medido el 27B con el tope sano: 91,7 % y cero timeouts
+**Date**: 2026-11-26
+**Status**: REFUTADA — el brazo no era el mismo (corrección del 2026-11-26, mismo día).
+**Context**: AD-139 demostró que el `d2` del 27B fallaba por `max_tokens` igual al presupuesto de razonamiento, no por el modelo. Faltaba re-correr el brazo entero con el tope sano para saber cuánto del 80,6 % publicado era artefacto.
+**Decision**: se re-corre el brazo `minion` del 27B con **una sola variable cambiada**: `max_tokens 2048 → 6144`. Mismo servidor (prism `b12178`, ctx 32.768, KV `q8_0`, `--reasoning-budget 2048`), mismo fixture, mismo `--timeout 300`, n=3, mismo brazo nulo.
+**Result**: **33/36 = 91,7 % pass^1 y 91,7 % pass^3** (antes 80,6 % y 58,3 %), instrucción 66/72 (92 %), **p50 38,0 s** (antes 83,0), **p95 334,8 s** (antes 900,1), **0 timeouts** (antes 8). Pared total 2.078 s frente a 106 min de reloj de tareas. Todo pasa 3/3 **menos `d2`**, que no es medible por este arnés (500 del tool-call, AD-139). Los timeouts de la tercera repetición (`b1`, `c1`, `c3`, `e1` a 300 s) desaparecen: eran el cap cortando el razonamiento, no degradación.
+**Alternatives**: (a) dar por bueno el 80,6 % — es lo que decía la ficha y era un artefacto; (b) cambiar también el `--reasoning-budget` — habría mezclado dos variables y no habría respuesta para «cuánto era el tope»; (c) medir solo `d2` — deja sin explicar los 5 timeouts de la tercera pasada.
+**Rationale / Evidence**: `scratch/benchmarks/BENCHHARD_bonsai25_20261126-165145{,_SUMMARY.md}` (2.078 s, 72 filas, brazo nulo 0/36 → batería válida). El fallo de `d2` es `HTTP 500 Failed to parse tool call arguments` en las tres pasadas, con 261–384 s: el modelo intenta un heredoc con los 77.143 caracteres del prompt y el tope corta el JSON.
+**Consequences**: el 27B deja de ser «el modelo inestable» del banco: es el que más pasa y el que peor latencia tiene. **El veredicto «no desplaza a Spark» queda suspendido, no ratificado**: los números de Spark (69,4 %) y del 9B (86,1 %) son de la corrida anterior —GPU con inquilinos y cap 2048—, así que la comparación pareada no existe. Re-tomarlo exige re-correr esos dos brazos con el mismo `max_tokens 6144`. Sobre el papel, con estos números, el 27B cumpliría la regla pactada (2 bloques con margen, sin regresión, p50 ×1,4 y p95 mejor), pero no se decide con mesas de distintas corridas.
+
+**Corrección (2026-11-26, mismo día, horas después)**: **este AD no se sostiene**. `run_one` enruta `minion` a `run_minion` (local_minion, sólo `run_bash`) y **todo lo demás** —incluido `dokime`— a `run_pi` (la CLI de Pi). Las tres corridas publicadas son `dokime` (jsonl: `"arm": "dokime"`); la que llamé «re-medición» es `minion`. Por tanto el delta **no es una variable**: cambian el arnés y el tope a la vez, y el `--max-tokens` que añadí sólo afecta al brazo `minion` (el de Pi toma el suyo de `models.json`).
+
+Lo que sí queda medido y es válido:
+- El **brazo `minion`**, limpio y con el mismo servidor para los tres: 27B **91,7 %** (p50 38,0 s), 9B 72,2 % (7,9 s), Spark 63,9 % (8,2 s), cero timeouts los tres. Es una comparación nueva y coherente, no una re-medición de la publicada.
+- El **mecanismo** del tope (AD-139): cap sin margen tras el razonamiento → `finish_reason: length` y `content` vacío.
+- Que el 27B **sabe** resolver `d2` (3/3 directo, 4.102 tokens) y que en el brazo `minion` elige un heredoc que no cabe (500 del tool-call); el 9B, en el mismo arnés, pasa `d2` 6/6.
+
+Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saberlo hay que re-correr el brazo `dokime` con los tres modelos y un `models.json` versionado (id + `max_tokens` explícito). Hasta entonces el veredicto «no desplaza a Spark» sigue suspendido y sin base comparable. Lección para el próximo: **verificar qué brazo produjo la tabla antes de «re-correrla»**; el nombre del fichero dice el modelo, no el arnés.
+
+
+## [AD-142] La tabla del banco no es una vara: el orden de las corridas pesa más que el modelo
+**Date**: 2026-11-26
+**Status**: ACCEPTED & IMPLEMENTED (medición y corrección de método).
+**Context**: AD-141 se retiró por confundir brazos. Quedaba por ver qué explicaba la tabla publicada. Se re-corre el brazo **`dokime`** (Pi) de los tres modelos con la configuración **documentada y escrita por el banco**: `models.json` con `maxTokens: 16384` explícito (`write_pi_models`), prism `b12178`, ctx 32.768/65.536, KV `q8_0`, `--reasoning-budget 2048` (Spark 256), `--timeout 300`, GPU libre al arrancar.
+**Result**:
+| modelo | pass^1 publicado | pass^1 limpio | p50 publicado | p50 limpio | timeouts (pub → limpio) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 27B | 80,6 % | **91,7 %** (33/36) | 83,0 s | **27,3 s** | 8 → 2 |
+| 9B | 86,1 % | **86,1 %** (31/36) | **9,0 s** | **24,2 s** | 0 → 0 |
+| Spark | 69,4 % | **86,1 %** (31/36) | 27,3 s | **21,9 s** | 4 → 2 |
+`d2` en el brazo Pi limpio: 27B **2/3** (300 s y 633 s), 9B 3/3 (20–34 s), Spark 3/3 (una a 663 s). Todos los fallos publicados del 27B eran timeouts de 300 s; en la corrida limpia quedan dos `c3`.
+**Decision**: la tabla publicada **se retira como vara de comparación**. Con el mismo binario y el mismo modelo, el p50 varía **×2,7 en el 9B** (9,0 → 24,2 s) y **×3 en el 27B** (83,0 → 27,3 s) entre corridas. Un factor 3 se come cualquier diferencia de 5 puntos, y en la corrida publicada el 27B fue el último (tras ~2 h de carga) mientras el 9B fue el primero. El orden confunde modelo con estado de la máquina.
+**Alternatives**: (a) quedarse con la tabla limpia y decidir — también es una sola ordenación, ahora favoreciendo al 27B por ir primero; (b) repetir hasta que coincidan — sin controlar el estado, es cara y ciega; (c) promediar las dos — mezcla estados distintos sin medirlos.
+**Rationale / Evidence**: `scratch/benchmarks/BENCHHARD_{bonsai25_20261126-182447,bonsai9_20261126-192715,spark_20261126-194201}` frente a las del 25-nov; las listas de fallo coinciden en tarea y comprobación, cambia el tiempo. 9B: mismos 31/36 con p50 ×2,7 → la varianza es del entorno, no del modelo.
+**Consequences**: el veredicto «no desplaza a Spark» **se retira como conclusión medida** (ni se ratifica ni se revoca): lo que hay es empate técnico en calidad (91,7 / 86,1 / 86,1) con tres perfiles de latencia. Para decidir hace falta cambiar el diseño: **intercalar** los brazos por tarea y trial, registrar temperatura y estado de la GPU por pasada, y repetir en frío. Eso es trabajo del banco, no del modelo.
+
+## [AD-143] El nocturno no finge éxito: aplaza si no cabe el modelo y aparta el desk ocioso
+**Date**: 2026-11-27
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: el ciclo `8a315ef2` (03:00) cerró `dag 80/80 · success` sin destilar ni anotar nada: 30 sesiones × 2 fases, cada una en ~13 s. El daemon no podía cargar `bonsai_25_27b_distill` porque el desk legítimo (`dokime-llama`, Spark a ctx 65.536) retenía 4.366 MiB; el tier de GPU pedía 7 GB con 3,2 GB libres y `RuntimeServer` devolvía **503** en cada paso. `llm_available()` sólo miraba `/v1/models` (200), así que el pase contaba «fallos de trabajo», no se aplazaba y el DAG no distinguía una etapa degradada de una completada.
+**Decision**:
+1. Un `503`/«VRAM insuficiente»/«no usable device» del daemon es **entorno**, no un fallo de la sesión (`_is_llm_connection_error`). En el fan-out de una sola sesión (`--target`) un solo fallo basta para abortar; no hay «3 consecutivos» que esperar.
+2. El pase sale con `RP_DEFER_EXIT_CODE` (por defecto **77**) y escribe `deferred` + `reason` en `memento_agentic_state.json`. El DAG convierte ese rc en `JobDeferred` (`defer_exit_code` por etapa); un fallo real sale 1 para que quede registrado.
+3. `requires_gpu` por etapa y umbral **por perfil**: `ModelRegistry.plan_kv_cache` da la VRAM del modelo del `llm.task` (plan KV más degradado), con `min_vram_mb` del payload como override.
+4. **Fase 0 de arbitraje**: si aun así falta VRAM y el desk está ocioso (`gpu_desk_idle_s`, medido por la última marca de tiempo de su log), `core/gpu_desk.py` lo para; `dag.teardown` lo arranca en cualquier salida —deferral incluido— salvo que el job siga `PROCESSING`/`PAUSING`. Opt-in por receta (`gpu_desk_preempt`): el banco que mide el desk no la lleva.
+**Alternatives**: (a) dejar la salida limpia y sólo anotar el fallo — el DAG seguiría diciendo `success`; (b) convertir el daemon en un proveedor único con cola y enrutado para todo (desk, bench, sueño) — exige exponerlo a `dokime-net`, cambia el objeto medido del bench y aun así no caben dos modelos en 8 GB; (c) un broker de leases con prioridad y heartbeats — es el destino si hay varios inquilinos simultáneos, pero hoy hay un Operador y una GPU serializada.
+**Rationale / Evidence**: journal del daemon (503 con `ningún KV cabe a ctx=16384` en cada paso, 03:00–03:13) y checkpoint del job (60 hojas `success`, `failed: 0`). Prueba aislada del swap: `task: distill` → `task: annotate` seguidos = **200 y 200** (8,6 s y 2,4 s, con descarga/carga dentro), así que el 503 no era una carrera de cambio de modelo. Flujo real de recuperación: job `8fe2f0ad` → 1 sesión (883 pasos), **63 fragmentos**, `engine: bonsai_25_27b`, 0 degradados; el desk volvió con el job hijo `5bf7348b`.
+**Consequences**: el sueño ya no puede completar un ciclo sin producir memoria en silencio. Si el desk está en uso activo, el ciclo se aplaza (correcto) en vez de matarlo. Queda abierto el annotate de la sesión larga: K2 trunca a 2048 tokens (`finish_reason=length`) y el pase descarta el JSON; no es el swap ni la VRAM.
+
+## [AD-144] El presupuesto de annotate es dinámico: crece con el split y se recorta al contexto
+**Date**: 2026-11-27
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: `annotate` no trocea por caracteres (solo `distill`, a `MEMENTO_FRAGMENT_MAX_CHARS=8000`): sus unidades son los splits de `memento/`, cuyo tamaño decide el renderer. Medido sobre 4.641 splits: **p50 12.224 chars, p90 14.321, p99 24.107**; **4.012 superan los 8.000** y 77 los 20.000. El presupuesto de salida era un **fijo de 2048** (`task_profiles.annotate`), así que un split grande podía truncar el array de ideas (`finish_reason=length`). Peor: si el array cerraba por casualidad, el pase aceptaba la respuesta incompleta y sólo dejaba un warning.
+**Decision**:
+1. `annotate_max_tokens(chars)` = base de la task + 1 token por cada ~8 chars por encima de 8.000, con techo `MEMENTO_ANNOTATE_MAX_TOKENS_CEILING` (4.096) y recorte al hueco real del contexto (`n_ctx − prompt estimado a 3,0 chars/token − 256`). Ejemplos con K2 (n_ctx 10.240, base 2.048): 12k → 2.548; 16,6k → 3.123; 20k → 3.254.
+2. `http_transport` reintenta **una vez** con un 50 % más de margen si `finish_reason=length`, y deja el flag `last_truncated()`.
+3. `_ideas_or_raise` aborta si el transporte truncó, **aunque el JSON haya cerrado**: nunca se descartan ideas en silencio.
+**Alternatives**: (a) trocear también annotate a 8.000 chars — duplicaría las llamadas (casi todos los splits superan 8k) y obligaría a rediseñar las claves del parcial (`_partial.json` por rango de mensajes); el techo de annotate del nocturno son 40 min y hoy la sesión grande ya consume buena parte; (b) subir el fijo a 4096 para todos — paga el coste en las unidades pequeñas y sigue sin respuesta para las densas; (c) dejar 2048 y reintentar sólo al fallar — mantiene el truncado como camino normal.
+**Rationale / Evidence**: sonda in-process sobre el split más grande de `ses_f839399b` (16.593 chars, prompt 21.680): con 2048 termina en **813 tokens** (5 ideas) y con 4096 en 775 (5 ideas) — el modelo necesita ~800, no el tope. El truncado observado el 27-11 era un outlier denso; el margen dinámico lo cubre sin duplicar llamadas. Densidad medida: 21.680 chars → 7.226 tokens de prompt (3,0 chars/token).
+**Consequences**: el fijo deja de ser una apuesta; el coste sólo sube en splits grandes y el pase falla ruidosamente antes de podar. Si aparecen splits donde ni el techo cabe (prompt > contexto), el siguiente paso es trocear annotate con claves de parcial por sub-rango — queda como deuda, no como decisión pendiente.
+
+## [AD-145] Admisión de modelos por carril: el contexto se deriva del tamaño de unidad real
+**Date**: 2026-11-27
+**Status**: ACCEPTED & IMPLEMENTED (contrato escrito; el gate automático queda como deuda).
+**Context**: el Operador pidió que, la próxima vez que aparezca un modelo o versión candidata a `distill` o `annotate`, existan **requisitos mínimos por escrito**. Al buscarlos: la relación contexto↔fragmento solo estaba como nota de diseño en `DISTILLER_SELECTION.md` (Granite 10.240 ↔ 8.000 chars) y en una tabla de `RFC_002_PHASE4_DESIGN.md`; **ningún carril validaba** el `n_ctx` del modelo, y `annotate` no trocea (unidades = splits, p50 12,2k / p99 24,1k) con un tope silencioso de 20.000 chars en `_fit_prompt`. Un modelo podía entrar «porque carga» y degradar la memoria sin que nada lo dijera.
+**Decision**: se escribe `docs/TECHNICAL/COGNITIVE/MODEL_ADMISSION.md` como contrato:
+1. **Regla de contexto**: `n_ctx_min = ceil(chars_unidad_max / 2,5) + max_tokens_salida + 512`, evaluada con el tamaño de unidad que el carril usa de verdad.
+2. **Exigencias derivadas**: `distill` 8.000 chars → **6.144**; `annotate` con splits enteros (20.000) → **12.800**; `annotate` troceado a 8.000 → **6.144**.
+3. **Memoria**: GPU-only (`device_fallback: ["gpu"]`), footprint declarado y medido con `kv_ceiling.py`.
+4. **Contrato y calidad**: 0 truncados en el peor caso; sin regresión frente al titular con el mismo fixture (`distiller_fidelity.py`/`distiller_bakeoff.py` para distill, `bench_annotate.py` para annotate); voz y work/social.
+5. **Procedimiento y registro**: medir, correr el peor caso end-to-end y dejar veredicto explícito en la ficha del modelo.
+**Result**: con el contrato aplicado, **`k2_horizon_7b` no es admisible para `annotate` sin trocear** a `n_ctx` 10.240 (el p99 de 24,1k necesita 12.800). Dos salidas: trocear annotate a 8.000 (contrato de distill) o subir el perfil del juez a ≥12.800. El titular de distill (2.5 27B a 24.576) cumple.
+**Alternatives**: (a) dejar la nota de diseño y confiar en la revisión humana — es lo que había y no detectó que annotate vivía al 99 % del contexto; (b) un gate solo en runtime — sin umbrales escritos, el número sería otra constante sin dueño; (c) exigir `n_ctx` por modelo sin fórmula — no escala a versiones nuevas.
+**Rationale / Evidence**: splits medidos (4.641: p50 12.224, p90 14.321, p99 24.107; 4.012 > 8.000); densidad medida en K2 (21.680 chars → 7.226 tokens de prompt, 3,0 chars/token); sonda al split mayor (16.593 chars → 813 tokens de salida, 5 ideas).
+**Consequences**: el próximo candidato se evalúa con el tamaño real y en GPU, no con un fixture de juguete, y el veredicto queda en su ficha. El **gate automático** (doctor/preflight que rechace un perfil con `n_ctx < n_ctx_min`) queda pendiente; hoy el contrato es humano y verificable con los instrumentos citados.
+
+**Corrección (2026-11-27, mismo día)**: el Operador afina el contrato — **no basta con que K2 quepa a ≥12.800; tiene que destilar bien a ese contexto**. Un modelo puede cargar a más contexto y empeorar (atención diluida, KV más larga, más ruido) sin un solo truncado. La admisión queda con **dos puertas obligatorias**: (a) cabe (`n_ctx ≥ n_ctx_min`) y (b) **produce memoria de calidad a ese contexto**, medida A/B (contexto vigente vs candidato, N=3) con unidades reales p50/p90/p99: contrato válido, 0 truncados, cobertura de ideas/notas, work/social, 1ª persona sin deixis y 0 invenciones en una muestra de 5 notas. Subir K2 a 16.384 es una **hipótesis hasta que exista esa tabla**; hoy no es admisible para annotate sin trocear.
+
+## [AD-146] annotate trocea en partes similares: medido, subir el contexto no sirve
+**Date**: 2026-11-27
+**Status**: ACCEPTED & IMPLEMENTED.
+**Context**: tras AD-145 el Operador pidió medir, no suponer: K2 tenía que **destilar bien a ≥12.800**, no solo caber. Se corrió un A/B/C con el extractor real de annotate (prompts v3, transporte y presupuesto de producción, GPU, desk pausado) sobre **unidades reales** del árbol: p50 12.224, p90 14.321 y **p99 24.107 chars**, N=3 repeticiones × 2 prompts (work + social). Brazos: **A** K2 a 10.240 · **B** K2 a 16.384 · **C** K2 a 10.240 con el split troceado a ≤8.000 en partes similares. Instrumento: `scripts/annotate_context_ab.py` (queda como banco reproducible de admisión).
+**Result (medianas de 3 reps; notas por unidad = work + social + todos los trozos)**:
+
+| Unidad | A (10.240) | B (16.384) | C (trozos ≤8k) |
+|---|---:|---:|---:|
+| p50 (12.224) | 19 notas · 66 s · 0 err | 12 · 63 s · 0 err | 13 · 71 s · 0 err |
+| p90 (14.321) | 11 notas · 66 s · 0 err | 12 · 115 s · 0 err | 15 · 86 s · 0 err |
+| **p99 (24.107)** | **0 · 6/6 `PromptTooLongError`** | **0 · 6/6 `ReadTimeout` (360 s/unidad)** | **29 notas · 272 s · 0 err** |
+
+- A no puede servir el p99: el prompt completo son 29.194 chars y el hueco del contexto (10.240 − salida) no llega. Antes se recortaba a 20.000 en silencio (ver AD-145); ahora falla visible.
+- B **tampoco**: con el prompt completo (≈7.800 tokens) + 4.061 de salida, la primera llamada no terminó en el watchdog de 180 s y las siguientes (servidor de un solo slot) quedaron encoladas y expiraron. 360 s por unidad y cero notas.
+- C completa las tres unidades sin errores, con JSON cerrado (`finish_reason=stop`) y notas coherentes (revisadas a mano: sin invenciones; mismas ideas que A en p50/p90, sin la duplicación work→social que inflaba el conteo de A). Tamaños reales del p99: 5.793 / 6.355 / 5.870 / 6.089 chars (desviación máx. 8 %).
+**Decision**:
+1. `annotate` trocea cada split con `fragments.balanced_chunks`: `k = ceil(chars / MEMENTO_ANNOTATE_CHUNK_CHARS)` trozos que apuntan a `chars/k`, corte en cabecera de turno (`## `) lo más cerca posible del ideal, **ninguno > 8.000 y sin residual** (9000 → 4500+4500, no 8000+1000).
+2. K2 se queda a **10.240**; el perfil `k2_horizon_7b_ctx16` del experimento se retira. Subir contexto no compra calidad y rompe el watchdog.
+3. El tope de prompt de `http_transport` sale del contexto (`(n_ctx − max_tokens − 512) × 3,5`) y **lanza `PromptTooLongError`** en vez de recortar en silencio.
+4. El flag de truncado refleja el **último intento**: si el reintento con +50 % termina en `stop`, el pase no aborta (antes un truncado recuperado contaba como fallo).
+5. El troceo entra en `annotate_prompt_version` (`chunk=8000`): cambiar el tope invalida el reuso y obliga a re-anotar. Es intencional.
+**Alternatives**: (a) subir K2 a 16.384 — medido: no completa el p99 y cuesta +75 % en p90 sin ganar notas; (b) trocear con solape de mensajes — duplica ideas y llamadas; el corte ya cae en cabecera de turno y el dedup P1-A absorbe solapes si algún día se añaden; (c) mantener el split entero y subir el watchdog — alarga el pase y no arregla la cola de splits >20k.
+**Consequences**: el coste de annotate **se duplica** en el 86 % de splits (>8.000 chars): 2 trozos × 2 prompts = 4 llamadas por split. Con el techo de 40 min del nocturno eso aprieta; el siguiente lever es la fusión work+social en una llamada (`MEMENTO_ANNOTATE_SINGLE_CALL_ENABLED`, ya implementada y probada) o subir el techo, no volver al split entero. El corpus queda stale por el cambio de firma y se re-anota en las próximas noches.
+
+
+## [AD-147] La fusión work+social era un bucle de K2, no falta de presupuesto
+**Date**: 2026-11-27
+**Status**: ACEPTADO & IMPLEMENTADO (fusión ON con repeat_penalty).
+**Context**: tras AD-146 el coste de annotate se duplica (2 trozos × 2 prompts). El Operador pidió activar la fusión work+social (`MEMENTO_ANNOTATE_SINGLE_CALL_ENABLED`) para compensarlo. La primera corrida real falló: truncados en el primer split, también con dos llamadas. El diagnóstico inicial («el combinado pide el doble de salida») era incompleto.
+**Diagnóstico (K2, trozo real de 6.658 chars)**: con 4.096 tokens el modelo **repite la misma idea** hasta agotar el presupuesto — en la salida hay `{` ×24, `"relics": 3` ×22, `"significance": 0.85` ×21. No necesita 4.000 tokens: necesita que alguien corte el bucle. Es una patología de repetición, no volumen.
+**Medición**:
+- `repeat_penalty=1.1` → el mismo trozo termina en **1.066 tokens / 7 ideas / 35 s** (1.15 → 950 / 6 / 31,5 s).
+- Con el prompt **combinado** y rp=1.1: **8/8 llamadas** en trozos reales densos (5,8–7,3k) terminan en `stop`, 4–14 ideas, 44–153 s; dos necesitaron el reintento a 3.072 (2.561 tokens).
+- Con el prompt de **work** solo, el mismo trozo entró en bucle **dos veces** (2.048 y 3.072), incluso con rp: la fusión es más estable aquí, no menos.
+- **1.15** (no 1.1): el split 025 (trozo de 6,6k) volvió a engancharse con 1.1; con 1.15 pasó una vez, pero el bucle es estocástico y volvió a aparecer en la corrida.
+- **Reintento con temperatura 0,3**: el corte no siempre se rompe con más presupuesto (4.096 seguía en bucle); con 0,3 en el reintento los dos trozos del split 025 completan (9 y 11 ideas, 1.278 y 1.722 tokens, 0 truncados). El primer intento sigue a 0,1.
+- Subiendo el suelo del combinado a **3.072** (en vez de 2.048), los dos trozos que reintentaban terminan al **primer intento**: 2.184/2.321 tokens, 11/12 ideas, 73/75 s.
+**Decision**:
+1. `MEMENTO_ANNOTATE_REPEAT_PENALTY=1.15` y `REPEAT_LAST_N=256`, enviados **por request** solo en annotate (el daemon no aplica el `sampling` del perfil a las peticiones con task).
+2. El prompt combinado arranca con **3.072** de salida (techo 4.096); el reintento se recorta al techo.
+3. Fusión **ON** para la sesión grande: 1 llamada por trozo en vez de 2.
+**Alternatives**: (a) dos llamadas — el prompt de work es el que más se engancha al bucle en este contenido; (b) subir el watchdog — el bucle quema minutos y no garantiza parar; (c) trozos más pequeños — no ataca la repetición y multiplica llamadas.
+**Rationale / Evidence**: la salida patológica está medida (objetos repetidos); el sampler del perfil lleva `top_p/top_k/min_p` y no `repeat_penalty`, y el daemon no lo aplica a peticiones con task. El bucle también explica el fallo del combinado a 4.096/6.144 (AD-147 previo, corregido aquí).
+**Consequences**: annotate vuelve a ~1 llamada por trozo (la mitad que con 2 prompts), con llamadas de 45–75 s; el coste neto queda parecido al de 2 llamadas, pero sin abortos. La calidad de la fusión con K2 se valida con la corrida de la sesión grande (notas, rutas, voz). Si el bucle reaparece en otro contenido, el siguiente lever es subir rp a 1.15 o detectar repetición en cliente.
+
+## [AD-148] Pase de títulos separado: una tarea, un modelo pequeño, reanudable
+**Date**: 2026-11-27
+**Status**: DISEÑO ACEPTADO (implementación pendiente de la matriz de modelos).
+**Context**: la cata del annotate de la sesión grande (973 ideas) encontró 31–34 notas (~4 %) con el **título copiado de los ejemplos del prompt v3** ("Volvió a preguntar por el sueño…", "El compactor marcaba…", "TELEGRAM_COMPACTOR…", "jersey rojo") pegados a notas que hablan de otra cosa. El texto de la nota era fiel; el título —la clave de recall— no. Causa: el prompt de extracción mezcla dos tareas (resumir y nombrar) y usa ejemplos concretos que K2 reutiliza. Propuesta del Operador: separar el título en un pase propio, con un modelo pequeño de síntesis y batches, a partir del texto de la nota (que ya es autocontenido).
+**Decision**:
+1. **Fase `titles`** en el `chronicle`, después de `memento-annotate` y **antes de `memento-reconcile`** (los títulos son los stems; reconciliar antes dejaría puntos con el stem viejo). Fan-out por sesión, `timeout: 900`, `on_fail: warn`.
+2. **El prompt de extracción deja de pedir título**: fuera la sección TITLE y el campo `"title"` del esquema. La nota se escribe con un nombre provisional (`NNN-<tema>`) y el pase de títulos la renombra. El dedup P1-A pasa a usar solo el texto (hay que re-medir el umbral 0,6 sin la señal del título).
+3. **Rol `titles`** en `task_profiles.yaml` (temperature 0,2, thinking off) con un modelo pequeño; requisitos en `MODEL_ADMISSION.md` § `titles`: n_ctx ≥ 8.192 para batches de 24, ≤3 GB de pesos, JSON cerrado, 0 títulos de ejemplo/inventados/repetidos, español, ≤80 chars, y la sesión media (≈100 notas) en ≤15 min.
+4. **Reanudable e idempotente**: `annotate/_titles.json` como checkpoint por nota (`text_hash` + título nuevo + nombre actual); `title_version` (prompt+modelo+params) sellado en el `_meta` y en el frontmatter. Una nota se re-titula si cambió su texto (`text_hash`) o la versión. Los **renombrados se aplican en bloque al final**, nunca a medias; si el proceso muere, el árbol queda con los nombres viejos y el pase reanuda.
+5. **`--phase titles`** en la CLI (target único o árbol) para re-titular tras cambiar el prompt o el modelo sin tocar las notas.
+**Matriz (2026-11-27, 24 notas reales, batches de 12)**:
+
+| Modelo | Válidos | s/batch | 935 notas | Veredicto |
+|---|---:|---:|---:|---|
+| **Bonsai 2-9B** | 24/24 | 5,8 | **7,5 min** | **Elegido**: títulos específicos (“Crash tras 71 sesiones: marcados agentic perdidos”) |
+| tiny-aya-water | 24/24 | 3,9 | 5,1 min | Alternativa validada (europeas); algo más genérica |
+| Spark 4B | 0/24 | 11 | 14 min | Falla el JSON a 512 tokens: descartado |
+
+**Implementado (2026-11-27)**:
+- Fase `memento-titles` en `chronicle` (entre `memento-annotate` y `memento-reconcile`), `--phase titles` en la CLI y `src/red_pill/memento/agentic/titles.py`.
+- Gate `no_title` en `ascension.py`: una nota de annotate sin `title`/`title_version` no asciende (contador `rechazados_por_titulo`).
+- Prompts v3 de annotate sin la sección TITLE ni el campo `title` (~25-30 % más cortos); la nota nace con título provisional y `title_version: ""`.
+- `MEMENTO_TITLES_BATCH=12`; tarea `titles` con `bonsai_2_9b`.
+- Checkpoint `_titles.json` por `text_hash`, renombrado con contador anti-colisión, re-titulado si cambia el texto o la versión.
+- **Longitud: 80 blando, 120 duro, sin truncar** (28-11): el prompt pide ≤80; hasta 120 se acepta tal cual; por encima de 120 se lanza `TitleTooLongError` (fallo visible, no recorte). Re-titulado completo de la sesión: máx **115**, 69 títulos >80, 8 >100, 0 >120, 983/983 tituladas.
+- Presupuesto: `chronicle.deadline_minutes` 85 → **180**; `nightly.max_step_minutes` 420 → **600**; `annotate.timeout` 5400 → **7200**.
+- Presupuesto medido: el pase de títulos cuesta **~5-8 min por sesión grande** (~0,8 min por sesión media), ~6-8 % del annotate.
+
+**Pendiente**: re-medir el dedup P1-A sin la señal del título (hoy usa `texto + título`; con el título vacío la contención cambia) y validar la calidad del re-titulado masivo del corpus existente.
+
+## [AD-149] Slots paralelos por perfil (`num_parallel`) y concurrencia de títulos
+**Date**: 2026-11-27
+**Status**: IMPLEMENTADO (medido en servidor manual; el daemon aplica el cambio al reiniciarse).
+**Context**: el Operador preguntó si lanzar dos instancias del mismo modelo y repartir batches hace la inferencia en paralelo. No es la forma: dos instancias duplican pesos y compiten por el mismo ancho de banda. La forma correcta es **un servidor con N slots** (`-np N`): una copia de pesos, KV total repartido y decode batcheado. `-np` era un `1` hardcodeado en `RuntimeServer._build_command`.
+**Implementación**: `num_parallel` por perfil (`hardware_affinity.num_parallel`, default 1) → `-np N`; `MEMENTO_TITLES_CONCURRENCY` (4) envía 4 batches de títulos en vuelo con `ThreadPoolExecutor`, checkpoint en el hilo principal. `bonsai_2_9b` queda con `num_parallel: 4`.
+**Medición (servidor manual, Bonsai 2-9B, 4 batches × 12 notas, `-c 32768`, q8_0)**:
+
+| Slots | VRAM | 4 batches concurrentes | Speedup vs secuencial |
+|---:|---:|---:|---:|
+| 1 | 2.834 MB | 11,0 s | 1,24× |
+| 2 | 2.868 MB | 6,4 s | 2,12× |
+| **4** | **2.960 MB** | **5,0 s** | **2,58×** |
+| 6 | 3.076 MB | 5,0 s | 2,64× |
+| 8 | 3.172 MB | 4,5 s | 2,88× |
+| 12 | 3.408 MB | 19,9 s (12 batches) | — (173 tok/s) |
+
+- VRAM por slot: **~50 MB**; los pesos (1,9 GB) y el KV total (`-c`) no se multiplican. Con 4 slots, cada uno recibe 8k de contexto; suficiente para batches de 12 notas (~2k).
+- A partir de 4 slots la ganancia se aplana (ancho de banda); 8/12 solo reducen el contexto por slot. **4 es el punto dulce** para títulos.
+- `-np` es argumento de arranque: **no se cambia en caliente**, cuesta lo mismo que un cambio de modelo (unload/load). Como la fase de títulos ya cambia de modelo, el cambio va en ese mismo arranque.
+**Consequences**: el pase de títulos baja de 5–8 min a **~2–3 min** por sesión grande; +130 MB de VRAM. El daemon actual sigue con el código viejo (`-np 1`) hasta que se reinicie; la concurrencia de peticiones se encola (sin romper nada) hasta entonces.
+
+## [AD-150] El daemon suelta el lock durante la generación (solo HTTP con slots)
+**Date**: 2026-11-27
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: AD-149 dejó `-np 4` en Bonsai 2-9B y 2,36–2,76× medidos contra el servidor, pero por el daemon la ganancia se quedaba en **1,19×**. Causa: `/v1/chat/completions` (no-stream) hacía `async with manager.lock` durante **toda** la generación; el servidor con slots nunca veía peticiones concurrentes. El lock protege carga/cambio de modelo, no debería cubrir el decode.
+**Decision**:
+1. **Fast path** para peticiones del **mismo modelo** cuando el backend es HTTP (`ForkChatBackend.http_backend`) y el perfil declara `num_parallel > 1`: se resuelve/reserva bajo el lock (breve), se suelta y la generación corre fuera.
+2. `in_flight` + evento `_idle`: el reaper (`check_idle`), `/v1/unload` y `preheat_device` esperan a que no haya generaciones en vuelo; un cambio de modelo espera (`wait_idle`) antes de tocar el backend.
+3. **Los modelos en proceso** (`llama_cpp.Llama`) y el **streaming** mantienen el lock durante la generación: no son seguros en paralelo.
+**Medición (Bonsai 2-9B, 4 batches de 12 notas, desk parado)**:
+- Servidor directo: 26,5 s → 9,6 s (**2,76×**).
+- A través del daemon: 28,5 s → 10,1 s (**2,83×**).
+- Con el desk **arriba**: ~1,4× — el servidor se carga con tier 32k y menos buffers por la VRAM ocupada; la fase de títulos del nocturno para el desk (fase 0), así que producción ve ~2,8×.
+**Consequences**: el pase de títulos baja de 5–8 min a **~2–3 min** por sesión grande. Annotate/K2 (`num_parallel=1`) no cambia; los modelos en proceso siguen serializados. Tests estáticos del daemon generado y del marcador HTTP.
+
+## [AD-151] Una nota no se envuelve: frontmatter citado, parseo visible y guarda dura
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO & MEDIDO (reparadas las 34 notas de la sesión `f839399b`).
+**Context**: el pase de títulos (AD-148) dejó **34 de 983 notas** con **doble frontmatter** en `~/.local/share/red-pill/memento/2026-09/opencode/opencode-ses_f839399b…/annotate/`. El cuerpo empezaba por `---` y la cabecera exterior solo tenía `title/title_version/title_engine`: las 34 habían perdido `session_id`, `source`, `scope`, `work_score`, `social_score` y `ascended` (21 campos). Cadena causal medida: (1) `fragments._frontmatter_block` citaba un `str` **solo si contenía `": "`**, así que un título que empieza por backtick (`` `_llm_available()` deriva… ``) o por comilla (`'Cenicienta' fue…`) se escribía crudo; (2) `yaml.safe_load` de ese bloque falla (**30 `ScannerError`** por backtick inicial —YAML 1.1 reserva `` ` `` y `@`— y **4 `ParserError`** por comilla inicial); (3) `titles._split_frontmatter` se tragaba la excepción y devolvía `({}, texto_completo)`; (4) `_write_note` envolvía ese texto entero en una cabecera nueva. Mismo patrón que los tres bugs de la víspera: **fallar en silencio prefiriendo perder datos a decir «no puedo»**.
+**Decision**:
+1. **`_frontmatter_block` cita todos los `str` con `json.dumps`** (JSON ⊂ YAML 1.2; `yaml.safe_load` lo lee idéntico). Se acaba la heurística del `": "`.
+2. **`_split_frontmatter(text, path)` no devuelve el fichero entero**: si el bloque no parsea, fallback determinista que cita a mano la línea `title:` (el único campo que el pase necesita leer) y parsea el bloque completo —así se conserva el orden—; si aun así falla, **`FrontmatterError` con la ruta**.
+3. **Guarda dura en `_write_note`**: `body.lstrip().startswith("---")` → `ValueError`. Nunca se envuelve un fichero entero. El pase de títulos **no toca** esas notas: las cuenta como `corrupt` (nuevo contador en `run_titles`) y sigue con el resto, con `logger.error`.
+4. **Reparación idempotente** (`scripts/memento_repair_double_frontmatter.py`, `--dry-run`, backup en `/tmp/opencode/mem009-backup/`): detecta doble bloque, parsea el interior con el fallback, **fusiona interior + título sellado** (`title`/`title_version`/`title_engine` del exterior mandan), reescribe con `yaml.safe_dump` **mismo nombre y mismo cuerpo**. Las otras 949 no se tocan.
+**Alternatives**: (a) citar solo cuando el escalar «parece raro» — otra heurística que volverá a fallar; (b) seguir devolviendo `({}, texto)` y confiar en que el llamante mire — es lo que produjo el daño; (c) arreglar las 34 a mano — no es reproducible ni verificable.
+**Rationale / Evidence**:
+- Diagnóstico propio: `983` notas, `34` dobles, `34` cabeceras sin los 21 campos del interior, `0` de 34 ascendidas → **Qdrant intacto** (no se tocó).
+- Reparación: `34` reescritas, `949` saltadas, `0` dobles restantes, `34/34` cuerpos **byte-idénticos** al original (diff del cuerpo), `983` ficheros con **los mismos nombres**, `13/13` campos obligatorios presentes en las 34 (`session_id`, `scope`, `work_score`, `social_score`, `ascended` incluidos). `md5sum` antes/después: solo cambian los 34 del backup. Segunda pasada: `0` reescritas / `949` saltadas.
+- `intensity`/`significance` normalizan su representación (`0.70` → `0.7`): mismo valor YAML, consecuencia de re-serializar.
+- Tests: `tests/test_memento_frontmatter_safety.py` (19) — títulos con backtick, `": "`, `#`, comilla inicial y `- `; fallback de parseo; `FrontmatterError`; guarda de `_write_note`; pase de títulos que sella sin perder campos y no toca una nota corrupta; segunda pasada idempotente; script con `--dry-run` y reparación.
+**Consequences**: ningún pase puede volver a perder la cabecera de una nota; una nota corrupta se queda quieta, visible en el log y en el registro de la sesión (`titles_corrupt`), y el gate no se cae si una nota no parsea (se queda fuera del cómputo con aviso). El corpus de la sesión `f839399b` queda con 983 notas válidas y 0 dobles, listo para el nocturno.
+
+## [AD-152] Dedup P1-A: señal de texto, masa mínima y un gate que mide notas, no pares
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: el gate `dedup_policy` exigía `near_dups == 0` y no se podía satisfacer. Dos causas, medidas por separado:
+1. **El 392 era un artefacto de la corrupción de AD-151**: `gating._notes_near_dups` separaba cabecera y cuerpo con un `split("\n---\n")` ingenuo, así que en las 34 notas corruptas el YAML interior contaba como texto. Con las 34 corruptas: **393 pares** a `t=0,60`; reparadas: **4** (y `compute_note_metrics` daba los mismos pares, sobre todo el corpus).
+2. **La métrica contaba pares y el dedup colapsa notas**: el dedup es un colapso codicioso (cada nota se compara con las ya conservadas) y una nota puede estar en varios pares. Pedir «0 pares» como condición de trabajo hecho no es el punto fijo del algoritmo. Además el título entraba en la señal (`texto + título`) y en annotate llega vacío: sobre 949 notas limpias, a `t=0,60` colapsaba 4 con título y 5 sin él — el título no aporta y sí puede fundir notas distintas que comparten título.
+**Decision**:
+1. **La señal es solo el texto** (fuera el título), en el dedup, en la métrica y en el gate: una única función `_near_dup` para los tres.
+2. **Masa mínima de 12 tokens compartidos** (`_NEAR_DUP_MIN_SHARED`): la contención sobre notas cortas dispara con vocabulario común.
+3. **El umbral se queda en 0,60** (no se toca `MEMENTO_ANNOTATE_DEDUP_THRESHOLD`): el ruido no venía del umbral.
+4. **El gate mide notas colapsables** (`collapsible_notes` = `len(annotations) - len(dedup_annotations(...))`), que es exactamente lo que un pase de dedup eliminaría; `0` es alcanzable. `near_dups` (pares) queda como diagnóstico en `compute_note_metrics`, junto al nuevo `dedup_collapsible`.
+5. El lector de notas del gate y de la migración **salta las notas con doble frontmatter** (con warning): un YAML tomado por texto no puede falsear el cómputo.
+**Alternatives**: (a) subir el umbral a 0,75 — medido: 0 colapsos, pero **también pierde el único duplicado real** del corpus; (b) tolerar pares con una ratio (`near_dups / notas`) — calibrable pero arbitraria: 5 falsos seguirían bajo tolerancia a 0,01; (c) dejar `near_dups == 0` y aceptar que el gate nunca diga `skip` — el statu quo.
+**Rationale / Evidence** (983 notas reales, reparadas, determinista, sin GPU):
+
+| umbral | señal | masa mín. | pares | notas que colapsa |
+|---|---|---:|---:|---:|
+| 0,55 | texto | 12 | 9 | 9 |
+| **0,60** | texto | 0 | 5 | 5 (4 falsos) |
+| **0,60** | **texto** | **12** | **1** | **1 (duplicado real)** |
+| 0,60 | texto+título | 0 | 4 | 4 |
+| 0,65 | texto | 12 | 1 | 1 |
+| 0,70 | texto | 12 | 0 | 0 |
+
+- El único par a 0,60 con masa 12 es `021-mecanismo-type-dag…` × `022-validaci-n-del-mecanismo-dag…`: el **mismo hecho contado dos veces** (contención 0,652). Los 4 falsos previos eran notas distintas de 14–23 tokens sobre el mismo tema (0,61–0,71).
+- Control positivo (mismo hecho reescrito, 17/16 tokens): contención **0,938** → colapsa a 0,60, 0,75 y 0,90.
+- Gate sobre el corpus: `1` nota colapsable → `process` (correcto: queda trabajo); copia sin ese duplicado → `0` → **`skip`** (punto fijo alcanzado).
+- `near_dups` del corpus: 393 (con las 34 corruptas) → **0** (reparado).
+**Consequences**: el gate `dedup_policy` puede decir `skip` y lo dice cuando el corpus no tiene duplicados reales; una sesión con un duplicado residual se re-procesa una vez y no entra en bucle. `compute_note_metrics` gana `dedup_collapsible` (los consumidores leen por clave; el test del gate CLI usa `near_dups` como dato). Tests: dedup texto-solo, masa mínima, métrica y gate coherentes, corpus limpio → `skip`.
+
+## [AD-153] annotate: el corte es volumen, no bucle — suelo fijo y troceo ante truncado
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO & MEDIDO (sesión `f7df55b2`: 504 notas, 0 fallos).
+**Context**: el nocturno del 28 degradó **2/2** sesiones en annotate con `finish_reason=length` a 3.072 (con `repeat_penalty` 1,15 y reintento a 0,3). Dos causas encadenadas:
+1. **El presupuesto nunca crecía.** `annotate_max_tokens` suma `(chars−8000)//8`, pero AD-146 trocea a ≤8.000 chars: el término valía 0 y todo se quedaba en el `max_tokens` del perfil (2.048 con K2). El suelo de 3.072 solo se aplicaba con la fusión work+social (AD-147), que está OFF.
+2. **El corte no era un bucle, era material.** Medido en la validación: un trozo de 8.000 chars produce **52 notas** (~3.500 tokens de salida) cuando el presupuesto es 3.072. Subir más roza el watchdog de 180 s (~31 t/s). Por eso el reintento a 0,3 tampoco cerraba: no había repetición que romper.
+**Decision**:
+1. **Suelo siempre**: `MEMENTO_ANNOTATE_MAX_TOKENS_FLOOR=3072` se aplica a todos los trozos (el techo sigue en 4.096 y el hueco real del contexto manda).
+2. **`extract_resilient`**: si aun así trunca, el trozo se parte en dos mitades semánticas (`balanced_chunks`) y se re-extrae; recursivo hasta 1.200 chars. Por debajo, el corte se propaga y el pase aborta **sin tocar disco** (conducta de E-e03edb intacta).
+3. **Títulos >120 no abortan la sesión** (destapado en la validación: un título de 135 chars tumbó el pase entero de 504 notas). El índice se deja pendiente y el lote lo reintenta con instrucción explícita de acortar; si insiste, la nota queda sin título (no asciende) y **nunca se recorta**. Se mantiene la decisión del Operador del 27-11.
+4. **Rescate manual del backlog**: `list_memento_agentic_pending.py --limit 0 --select distill|annotate` (sin topes nocturnos; `distill` excluye las sesiones que solo esperan notas) y receta `configs/jobs/memento_backfill_all.yaml` (un step por sesión, por fases, + sueño).
+**Alternatives**: (a) subir el techo a 6.144 — 52 notas a 31 t/s superan el watchdog de 180 s y un `--target` fallido cuesta la sesión; (b) bajar el troceo por defecto a 4.000 — invalida el reuso y paga prefill extra en todas las sesiones, incluidas las dispersas que caben a 8.000; (c) truncar el título a 120 — prohibido por decisión del Operador.
+**Rationale / Evidence** (job `4c900bbd`, medido):
+- annotate `f7df55b2`: **28 unidades, 71,5 min** (4.292 s), **504 notas**, 0 fallos; un half denso necesitó el reintento 3.072→4.096 y cerró; `_meta` con `engine=k2_horizon_7b` y `annotate_prompt_version` nuevo. Sustituye las 149 notas de granite (p1) que quedaron del 23-10.
+- titles (tras el arreglo, job `61f9f808`): **492 tituladas, 12 pendientes, 0 ilegibles**, 140 s; **397 ascensiones estáticas** al sellar los títulos.
+- 7 tests nuevos/actualizados (suelo, troceo recursivo, propagación, título largo) y 382 tests de memento en verde.
+**Consequences**: un trozo denso ya no tumba la sesión: se parte y se completa. Las 12 notas con título testarudo quedan pendientes y se reintentan en el siguiente pase (no bloquean al resto). Coste: un trozo denso paga ~2 intentos de corte antes de partirse (~3-4 min); a cambio, 0 sesiones perdidas.
+
+## [AD-154] El nocturno no tiene presupuesto: se procesa todo
+**Date**: 2026-11-28
+**Status**: IMPLEMENTADO.
+**Context**: el ciclo nocturno acumuló **79 pendientes** (40 sin destilar, 10 stale, 29 notas) con dos topes: 30 sesiones y 3.000 mensajes (`MEMENTO_AGENTIC_NIGHT_LIMIT` / `MEMENTO_AGENTIC_NIGHT_MSG_LIMIT`). La causa no era la capacidad: 16 sesiones ≥800 mensajes concentraban **21.831 de los 31.954 mensajes pendientes (68 %)**, el orden del selector es `stale first` y el bucle **corta con `break`** al cruzar el presupuesto. Resultado medido: 24-nov procesó **1** sesión (3.426 s), 25-nov **2** (4.752 s); las 40 pequeñas (p50 **44** mensajes) esperaban detrás. Entrada real: **5 sesiones / 76 mensajes en 2 días** (25 / 1.685 en 7).
+**Decision**:
+1. **Ambos topes a `0` = sin tope.** `select_targets` ya devuelve todo el pendiente con `limit <= 0`. El nocturno procesa la cola completa, tarde lo que tarde.
+2. **`discover` separado por motivo** en `chronicle.yaml`: `--select distill` (excluye las `annotate`, que ya tienen polaroids) y, tras el distill, `discover-annotate` con `--select annotate` (todas, para notas y títulos). Sin esto, el fan-out sin tope re-destilaría las 18-29 que solo esperan notas.
+3. **Sin apilar noches**: el `redpill-nightly` ya se encola con `--singleton`; si una noche se alarga, la siguiente dispara se descarta (la anterior sigue procesando la cola, que es resumible por sesión).
+**Alternatives**: (a) 4-5× (120-150 sesiones / 12.000-15.000 msgs) — entraba de sobra (2 días = 5/76), pero vuelve a ser una cifra que hay que re-calibrar cuando crezca la entrada y no cumple «no volver a acumular»; (b) cambiar el `break` por `continue` y ordenar por coste — mejor empaquetado, pero sigue racionando; el Operador quiere todo.
+**Rationale / Evidence**: `select_targets` (`limit<=0 → list(pending)`), umbrales medidos arriba, y el reparto por motivo (`missing` 40 con p50 44 msgs; `stale` 10 con p50 1.127; `annotate` 29). Tests de memento en verde; la receta se valida en el `submit --paused` del nightly.
+**Consequences**: una noche puede durar más de 24 h; el job es secuencial y reanudable por sesión, y el de la noche siguiente se salta por singleton. El contador de backlog ya no avisa de «tope» sino de «sin tope nocturno». `annotate` sigue siendo el cuello (~11,3 s por 1k chars medidos), pero ya no se pierde ninguna sesión por racionamiento.
+
+## [AD-155] El mapa es una foto y la parte es la ventana del modelo
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO & MEDIDO (gigante de 685k · sonda de delta · nocturno del 1-dic).
+**Context**: adoptar ciclos en el nocturno (SESSION-002) obligaba a resolver seis agujeros que solo aparecen cuando el pase corre solo: (1) re-anotar la sesión entera para una parte cuesta 2,7 h en la de 685k y 3,9 h en la de 992k; (2) un `--target` con el id canónico mal resuelto procesaba **otra** sesión y salía 0 (6/6 en silencio); (3) un delta se perdía sin señal; (4) 0 notas no distinguía «nada anotable» de un pase roto; (5) un cambio de motor re-destilaba (714 s) y re-anotaba (45 notas) por un append de 3k; (6) el cierre rechazaba partes de un render anterior y habría repetido el delta cada noche.
+**Decision**:
+1. **El mapa es una foto del render**: `ensure_map` lo verifica antes de fiarse, `refresh_map` lo confirma con los rangos reales, un mapa que no cuadra se reconstruye y `--force` re-procesa de forma explícita. `--target` usa la clave completa (`source:sid`), nunca el último segmento.
+2. **Parte = ventana del modelo** (`MEMENTO_CYCLES_PART_CHARS=8000`), sin mover el splitter: se procesa lo que el modelo ve y una unidad **no se parte nunca**. El delta que cabe re-sintetiza sólo su polaroid; el sobrante abre parte nueva con su polaroid.
+3. **Delta por hueco**: `plan` clasifica `fresh`/`append`/`rewritten`; el append rellena la parte con hueco (`body_chars` en el mapa) y un meta legacy (sin `annotated_body_chars`) usa **append sin verificar**, jamás rebuild.
+4. **Cierre por unidad**: valida clave + hash de cada unidad (no el `input_hash` del cuerpo), así acepta partes de un render anterior; una parte con unidades fallidas sólo se cierra con **cuarentena declarada** (hueco en `_meta.unannotatable`).
+5. **0 notas es categoría**: `empty` + `empty_reason` + polaroid. Un vacío explícito sin polaroid es fallo; con polaroid es legítimo y no avisa.
+6. **Motor y prompt son procedencia, no frescura**: no invalidan una parte ya anotada ni una polaroid ya destilada; `MEMENTO_PART_DONE_STRICT` recupera el contrato estricto para migraciones. Una polaroid reusada no se renombra por un slug cosmético.
+**Alternatives**: (a) similitud < 0,7 para decidir si el delta es duplicado — **descartada por el Operador (D-02)**: la similitud se reserva para duplicados, y la parte se dimensiona por lo que ve el modelo; (b) reconstruir el mapa ante cualquier cambio — medido: 27 → 81 partes en la gigante; (c) exigir el mismo motor/prompt — 714 s y 6 polaroids rehechas por un append de 3k; (d) cerrar con el `input_hash` del cuerpo — rechazaba partes válidas de un render anterior.
+**Rationale / Evidence**: gigante `012acaf0`: 80 unidades → 18 ciclos · 27 partes, cierre **1.673 notas (98,9 %)** sin re-anotar; sonda `memento_delta_probe` sobre `ddf62`: **+3 notas, 0 reescritas**, 6 → 7 polaroids (1 nueva), 103 s destilado + 14 s anotación; rama legacy (1.673 → 1.676 notas, mapa 27 → 28 en 0,1 s); `_meta.notas` como invariante (sólo avisa si va por debajo del disco).
+**Consequences**: el nocturno puede cerrar sesiones sin supervisión; un hueco sólo existe si se declara; la deuda de una parte escala con `tries` (AD-157). Coste: dos contratos más que mantener (mapa y partes) y la regla de que el motor no es frescura — deliberada, porque un cambio de motor no cambia el contenido ya destilado.
+
+## [AD-156] El material es DATO, no instrucciones
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO (verificación real pendiente del nocturno con K2/v3).
+**Context**: `ses_e87060c6` es una auditoría adversarial cuyo texto incluye «Output ONLY a JSON array of shards» y describe el esquema. Al anotarla, el modelo devolvió un shard (`{"lens":"verification",…}`) en vez de ideas: obedeció **al material**. El parser hizo lo correcto (aborta sin tocar notas, sella `degraded`), pero la unidad quedaba clavada y el nocturno la reintentaba cada noche (~160 s de GPU). No es un caso raro: casi todo lo que ingerimos aquí son prompts de agentes que ordenan «responde sólo con…» — es inyección **indirecta** (OWASP LLM01) por el contenido.
+**Decision**:
+1. **Marco único** (`src/red_pill/prompts/fragments/data_frame.txt`), inyectado por el manifiesto vía `${data_frame}` **inmediatamente antes del material** en toda etapa que lo consuma: annotate (v1/v2/v3 y combinado), distill (3), refine (4), voice_rewrite (2), dual_score (2) y content_validate. Declara que el material es dato, que las órdenes/formas que contenga son contenido y que el único formato es el que define el propio prompt.
+2. **Guardián**: `tests/test_memento_prompt_data_frame.py` recorre el manifiesto y **falla** si una etapa que consume material no declara el marco o su plantilla no usa el placeholder. Las exenciones son deuda declarada con motivo.
+3. **Exención**: `titles_user` (consume nuestras propias notas y su `title_version` va sellada por nota: el bump re-titularía el corpus; una inyección ahí produce un título malo, nunca pierde una nota).
+**Alternatives**: (a) blindar sólo annotate — rechazada: es una clase de fallo, no un caso; (b) una cláusula escrita a mano en cada plantilla — se desincroniza a la primera; (c) escapar/sanitizar el material — destruye la fidelidad de lo que hay que anotar; (d) confiar sólo en el parser — evita la corrupción, no el bucle de reintento ni el secuestro de la salida.
+**Rationale / Evidence**: 22 renders verificados (los 21 con marco + `titles_user`); el marco son 705 chars (~220 tok); con 8.000 chars de material el prompt de v3 mide 12.682 chars ≈ 3.963 tok frente a 8.192 tok de entrada útil (`n_ctx` 10.240 − 2.048 de salida) → **4.229 tok de margen**. Las firmas de prompt cambian a propósito (mapeo en `docs/TECHNICAL/BUNKER/PROMPT_VERSION_MAP.md`), y `part_done` tolera el cambio (procedencia): **no re-anota nada**.
+**Consequences**: es un control **blando**: reduce la probabilidad, no la garantiza. La defensa en profundidad es (1) marco, (2) parser que no adivina, (3) radio de daño cero —anotar no tiene tools, sólo devuelve JSON que parseamos— y (4) dolor que escala. El veredicto real es el nocturno con K2/v3, que es el motor y la variante que fallaron.
+
+## [AD-157] Sexta clase de dolor: `deuda`
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: `memento_degraded` y `jobs_degraded` caían en `necesidad` (base 2,5 · +0,6/h · techo 7): una unidad que el modelo no pudo anotar dolía igual que la vejiga, y el Operador quiere distinguirlas. Además, en modo parte (el normal desde AD-155) el nodo no guardaba `tries`: el informe leía `failed_splits` (pase whole), caía siempre a 1 y `stuck` no se encendía nunca mientras el nocturno reintentaba en bucle.
+**Decision**:
+1. Clase **`deuda`** en `configs/signals/signal_profiles.yaml`: base 3,0 · **+0,8/h** · techo 8,5 · **sin acantilado** (`cliff_hours: null`) · `ack_mode: freeze`. Se cura o se cuarentena; no caduca.
+2. Mapeo: `memento_degraded` y `jobs_degraded` → `deuda` (la misma deuda: memoria que no se pudo anotar, ejecución que no se completó). El fallback espejo de `signal_profiles.py` va alineado.
+3. `tries` por unidad en el nodo de la parte (aborto de `memento_part` y troceo truncado) y el informe lo lee de ahí con su error; el éxito se lleva el contador con la herida.
+**Alternatives**: (a) dejarlo en `necesidad` — el Operador pidió la distinción; (b) `irritación` — no escala, y una unidad sin anotar envejece mal; (c) una señal nueva por emisor — el emitidor es el mismo dolor, cambia la ley, no el nombre.
+**Rationale / Evidence**: catálogo con 6 clases; curva 3,0 → 3,8 → 4,6 → 6,2 a 0/1/2/4 h (cruza `warning` hacia la hora y media); `ses_e87060c6` pasa de reportar «sin detalle» a su `ValueError` real, y con `tries` 1/2/3 sube 3,0 → 4,5 → 6,0 con `stuck` en la tercera.
+**Consequences**: la deuda de una parte ya no es plana. La cuarentena automática a los 3 fallos idénticos queda **aprobada como política y pendiente de construir** después de la ventana de observación de T-03 (no se toca el camino de fallo del nocturno justo la noche que se mide); mientras, `memento_tissue quarantine` es la vía manual.
+
+## [AD-158] `DEGRADED`: completado con algo que mirar
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO.
+**Context**: dos formas de mentir medidas la misma noche. Un job con hojas sin ejecutar (fan-out vacío anidado) se sellaba `FRUSTRATED` —ruido, porque el trabajo hecho estaba bien— y, peor, un job con hojas saltadas se sellaba `COMPLETED`: verde sin decir que faltaba trabajo.
+**Decision**: tercer estado terminal **`DEGRADED`** para «completado con hojas sin ejecutar»: cuenta las hojas saltadas, lo publica en el reporte (`soft_failures`) y emite `jobs_degraded` (clase `deuda`, AD-157). `FRUSTRATED` queda para fallo real; `COMPLETED` sólo si no falta ninguna hoja.
+**Alternatives**: (a) `COMPLETED` + warning en el log — invisible en el tablero; (b) `FRUSTRATED` — no es un fallo, y castigaba el trabajo bien hecho; (c) un cuarto estado «parcial» — `DEGRADED` ya dice exactamente eso sin ampliar la máquina de estados.
+**Rationale / Evidence**: el nocturno del 1-dic (`2599ac56`) pasó de `FRUSTRATED` a completar tras `4c3d635` (fan-out vacío anidado); el estado nuevo entra en `queue_worker`/`dag_schedule` con tests, y el nocturno del 1-dic lo estrena como primera pasada real.
+**Consequences**: un job verde ya no puede esconder trabajo pendiente; el precio es un estado más que los consumidores deben mapear (dashboard y señales lo hacen por nombre).
+
+## [AD-159] El gate de inactividad del despertar lee OpenCode V2
+**Date**: 2026-12-01
+**Status**: IMPLEMENTADO.
+**Context**: OpenCode 2.4.x movió las sesiones a `session_v2` y la migración dejó congelada la tabla `session`. `autonomous_cron.activity_state()` seguía consultando la vieja: con una sesión viva del Operador, la consulta devolvía cero filas frescas y el gate concluía `idle`, inyectando un despertar en mitad de la faena. El run headless, además, corre con el scribe desactivado y no toca `last_user_activity.txt`, así que el touch del handshake tampoco cubría el hueco.
+**Decision**: leer `session_v2` (con `session` como legado) y excluir las sesiones cuyo origen registrado es `awakening`; si la BD no es legible, el mtime de `opencode.db*` sigue siendo el fallback. El registro `last_awakening.json` pasa a ser señal propia: `worked`/`running`/`error` reservan la hora siguiente, `silence` no.
+**Alternatives**: (a) fiarse sólo del mtime de `opencode.db*` — cuenta también los runs headless y no distingue Operador; (b) tocar `last_user_activity.txt` desde el bridge — el scribe está desactivado a propósito en headless; (c) cadencia fija sin gate — quema cuota y puede interrumpir.
+**Rationale / Evidence**: medido en vivo el 1-dic: `activity_state(3600)` devolvía `{"idle": true}` con la sesión `ses_ddf62eb18ffe…` abierta; tras el fix devuelve `reason: operator`, `detail: opencode: sesión activa`, `age_s 2`. Seis tests nuevos (V2 fresca/rancia, origen `awakening`, tabla legacy, registro `worked`/`silence`) y los 19 del módulo verdes.
+**Consequences**: la cadencia efectiva vuelve a ~2 h (como el cron viejo) y el presupuesto de 8/día queda como tope duro; ninguna instalación con la tabla `session` sin migrar pierde la señal.
+
+## [AD-160] No se tira trabajo válido por un desajuste formal
+**Date**: 2026-12-02
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: dos formas de perder trabajo bueno, medidas en la noche 2 de T-03. (1) `_unclosed_json_object` contaba llaves sobre el texto crudo, sin mirar las cadenas: un array **completo** de 9 ideas se tiraba como «truncado» porque una nota citaba un `{` suelto (`e87060c6`, trozo 2/2 de `0001-0044`). (2) `close_from_parts` abortaba con «prompts mezclados entre partes» aunque el material no hubiera cambiado (`ddf62`: una hoja anotada antes del bump de S-05, tres después), dejando 46 notas en disco que `_meta` no declaraba y un bloqueo repetido cada noche. En los dos casos el desajuste era **formal** (llaves, versión de prompt), no del material.
+**Decision**:
+1. **El parser manda cuando parsea.** `_ideas_or_raise` intenta array y objeto suelto primero; si algo parsea, la única autoridad sobre el corte es `last_truncated()` (lo que vio el transporte). Los contadores de llaves sólo deciden cuando **nada** parsea, y ahí el error pasa a `MalformedResponseError` con la posición del defecto JSON.
+2. **La forma inválida se media como un corte.** `extract_resilient` trocea en mitades ante `MalformedResponseError` y, por debajo de `min_chars`, propaga; nunca se acepta basura como resultado.
+3. **El cierre es frescura; la procedencia se guarda al lado.** `close_from_parts` tolera versiones de prompt distintas (mismo criterio que ya aplicaba `part_done`), sella `_meta.annotate_prompt_version` con la **vigente** y escribe la real en `_meta.annotate_prompt_versions`. Los motores mezclados siguen bloqueando: otro juez es otra voz, no otra versión del mismo contrato.
+**Alternatives**: (a) hacer el contador de llaves consciente de cadenas — arregla un síntoma y deja el heurístico mandando sobre un JSON válido; (b) aceptar el objeto aunque no parsee (reparación heurística) — rompe el «el parser no adivina»; (c) re-anotar `ddf62` para homogeneizar prompts — 2,7–3,9 h de GPU y las 46 notas ya eran válidas; (d) sellar `_meta` con la versión vieja — la sesión quedaría «no fresca» y el pase repetiría el trabajo.
+**Rationale / Evidence**: medido contra el motor real (`k2_horizon_7b`): reproduje el troyano del `{` (9 ideas parseadas, `unclosed_obj=True`) y el objeto suelto con comilla sin escapar. Sobre una **copia** de `ddf62`, el cierre pasa de abortar a sellar **125 notas** (declaraba 79) sin parcial huérfano e invariante `OK` al 96,6 %; en producción, `close-parts` cerró 68 sesiones y los avisos del invariante bajaron de 4 a 2. Tests: 5 nuevos en `test_memento_annotate_truncated.py` (array con llave suelta, objeto válido, forma inválida con posición, troceo de rescate, propagación bajo el mínimo) y 1 en `test_memento_close_parts.py` (prompts mezclados + procedencia).
+**Consequences**: una respuesta formalmente rota cuesta una llamada más de GPU (el troceo) en vez de una hoja entera; un salto de prompt deja de bloquear cierres para siempre. Sigue prohibido cerrar con unidades fallidas sin cuarentena y con motores mezclados.
+
+## [AD-161] El diagnóstico de Memento es una herramienta, no un script por noche
+**Date**: 2026-12-02
+**Status**: IMPLEMENTADO.
+**Context**: cazar el `DEGRADED` de la noche 2 costó tres scripts desechables (reproducir el trozo, leer los nodos, enumerar las bloqueadas). Cada herida futura habría exigido el mismo trabajo, y el conocimiento se quedaba en la sesión que la miró.
+**Decision**: `scripts/memento_diagnose.py`, con tres lecturas y una sola fuente de verdad: (1) **estado sin GPU** — notas vs `_meta`, parcial huérfano, heridas con `tries`, motores/prompts y **qué bloquea el cierre** vía `close_blockers()`, la misma función que ejecuta `close_from_parts` (extraída de él en este cambio); (2) **`--bank`** — barrido del registro con el resumen de lo que hay que mirar; (3) **`--probe`** — el pase real (`work_units` → `fragment_view` → `balanced_chunks` → `extract_resilient`) contra el motor servido, clasificando cada respuesta con el criterio del parser, etiquetando **qué prompt** la produjo y guardando los crudos en `--out`. `--repeat N` para fallos intermitentes; salida 0/1/2 y `--json`. Nada se reimplementa: si el pase cambia, la tool cambia con él.
+**Alternatives**: (a) ampliar `memento_invariants.py` — mezcla auditoría de corpus con reproducción en GPU y pierde el código de salida simple del step del nocturno; (b) un subcomando de `red-pill` — más ceremonia para una herramienta de operador; (c) dejarlo en la sesión — es lo que se quiere evitar.
+**Rationale / Evidence**: en vivo con `dccd5137` mostró lo que ningún log guardaba: el mismo trozo devuelve `objeto-suelto(1)`, `array(7)` y `objeto-suelto(1)` en llamadas consecutivas — la inestabilidad de K2 con ese material, que es la raíz de la herida. Seis tests con transporte falso (clasificación, etiquetado, dossier, bloqueo, `--json`, sesión desconocida) y `ruff`/`mypy` limpios.
+**Consequences**: la próxima herida se diagnostica en un comando, con los crudos guardados. El probe cuesta GPU (opt-in) y por eso no entra en el nocturno; el modo sin GPU y `--bank` sí pueden usarse como pre-pase.
+
+## [AD-162] Las señales no mienten por aritmética
+**Date**: 2026-12-02
+**Status**: IMPLEMENTADO & MEDIDO.
+**Context**: tres formas de señal falsa, medidas el mismo día. (1) `memento-invariants` devolvía WARN y el DAG lo convertía en `DEGRADED` por dos sesiones al 55,0 % y 94,2 % de cobertura; sus «huecos» eran tramos de 9 líneas que el propio script ya descartaba como cabecera/separador (`_GAP_MIN`), pero seguían en el **denominador** del cociente. (2) `signal_formatting_failure` (desde el 24-nov) y `signal_typing_failure` (27-nov) seguían vivas con los dos repos en verde: `close_round` exige un veredicto `pass` de **todos** los repos de la ronda, y un repo cuyo código no cambia se salta (auditoría diferencial) → «sin medida no hay borrado» se convertía en «nunca hay borrado». (3) El lector oficial de señales pedía 10 puntos a Qdrant **sin orden**: con 11 vivas, no mostró el `jobs_degraded` recién inyectado. Y ese emisor ni siquiera estaba vivo: el daemon llevaba desde el 26-nov (AD-158 es del 1-dic).
+**Decision**:
+1. **Cobertura sobre material**: `cubiertas / (cubiertas + líneas de tramos ≥ _GAP_MIN)`. Los tramos cortos ya no cuentan en el denominador (ni los cuenta el informe). Un hueco real sigue avisando y sigue bajando el número; el listón no se toca.
+2. **El veredicto sobrevive al salto**: cada paso persiste su último veredicto por repo (`__last_verdicts__` en `auditor_cache.json`). Un repo saltado aporta ese último veredicto; `skipped` no lo sobrescribe. Sin medida nueva en la ronda **no hay borrado**, y si el último veredicto es `fail` tampoco.
+3. **El lector no esconde**: ordena por intensidad, enseña hasta 20 y dice cuántas deja fuera.
+4. **Despliegue**: reiniciar el daemon cuando cambia un plugin (el `jobs_degraded` de AD-158 llevaba un día escrito y cero días vivo).
+**Alternatives**: (a) mover la cobertura 50–95 % a `info` — apagaría también un hueco real del 60 %; (b) seguir sin borrar con un repo saltado — es el atasco medido; (c) leer todas las señales sin tope — el tablón crece y el digest se hincha; (d) tocar el perfil de la señal — el problema era la aritmética y el protocolo, no el nivel.
+**Rationale / Evidence**: `memento_invariants --recent 2` pasa de `WARN (4 avisos)` a **OK (mín 99,4 %, mediana 100 %)** sin tocar umbrales. Auditor con `--force`: los dos repos `green`, ronda cerrada y las dos señales rancias **evaporadas** (11 → 9 vivas); el tablón queda con el dolor real (`memento_degraded` 4,5 `STUCK`, `jobs_degraded` 3,07, backlog 5,08) y sin las dos falsas. Tras el reinicio, el log del daemon ya emite `Injected signal 'jobs_degraded'`. Tests: tramo corto al 100 % y hueco de material al 68 % (invariantes), repo saltado con último `pass`/`fail`/sin medida (auditor), lector con 25 señales y recorte explícito (MCP). Suite **5.276**.
+**Consequences**: el nocturno deja de grisear por una métrica mal dividida; un repo que no cambia ya no bloquea el entierro de la señal del otro; el tablón no puede ocultar un WARNING por el orden de lectura. El tope de 20 es deliberado: si se recorta, lo dice.
+
+## [AD-163] La identidad re-entra al compactar
+**Date**: 2026-12-02
+**Status**: IMPLEMENTADO & MEDIDO (plugin desplegado; kernel desplegado al reiniciar el backend).
+**Context**: el bloque de identidad del arnés viaja **por petición** (`/hook/context`) y no se persiste: es lo que le permite sobrevivir sin ocupar el transcript. Ese diseño tenía un agujero medido en esta sesión: la compactación sustituye el transcript por un resumen que **no** contiene el bloque (no se persistió nunca), y el plugin `redpill-harness.js` decidía `full`/`light` con un `identitySeen` de sesión que sólo pasaba a `true`. Tras el primer turno, todas las peticiones eran `light`; una sesión de 31 días y varias compactaciones después, la identidad no llegaba y hubo que pedirla a mano con `refresh_session_context`. El contrato (§2) ya declaraba `reason: compaction`, pero ningún cliente lo enviaba y el kernel no lo usaba como política. Claude Code sí lo cubría (`SessionStart source=compact` → `full`); opencode no.
+**Decision**:
+1. **El arnés recuerda que compactó**: `session.compaction.ended` (v2) y `session.compacted` (v1) resetean la sesión (`identitySeen=false`, `pendingFull=true`, `recompacted=true`). El siguiente prompt pide `full` con `reason=compaction`, y el flag se limpia tras la petición (no se queda pidiendo `full` para siempre).
+2. **El kernel honra `reason`**: `light` + `reason=compaction` se normaliza a `full` en `HookRequest.from_payload`. Es la política que el contrato le atribuye y cubre a cualquier cliente que declare el motivo aunque se olvide de pedir la identidad (el `delivery_id` se calcula ya con el `need` efectivo).
+**Alternatives**: (a) inyectar identidad en *cada* petición — 6,9k tokens por turno, mata el ahorro que justifica `light`; (b) persistir el bloque en el transcript — exactamente lo que el diseño evita; (c) inyectarla en el prompt de compactación para que el resumen la conserve — un resumen no es la identidad viva y caduca; (d) sólo parchear el plugin — dejaba a cualquier otro cliente con el mismo agujero silencioso.
+**Rationale / Evidence**: control negativo reproducible con el plugin anterior: `full, light, light, light, light` y la identidad desaparece en el contexto tras compactar. Con el arreglo: `(full, session_start), (light, kernel_trigger), (full, compaction), (light, kernel_trigger), (full, compaction)` y `<BUNKER_CONTEXT>` reaparece en los turnos 1, 3 y 5. Test conductual nuevo (`tests/test_opencode_harness_plugin.py`) ejecuta el plugin real contra un kernel falso por UDS; tests de ruta cubren `light`+`compaction` → identidad y `light`+`kernel_trigger` → no.
+**Consequences**: una compactación (manual o automática) deja de ser una pérdida de identidad silenciosa. El coste es un `full` extra por compactación (lectura de caché, ~ms) y el flag de un turno.
+
+## [AD-164] El techo del despertar es total y el presupuesto se decide por consumo
+**Date**: 2026-12-02
+**Status**: IMPLEMENTADO.
+**Context**: el despertar de las 15:00 del 2-dic (`msg 916`) falló tras **1220 s** y la cola lo relanzó como "segundo disparo del mismo despertar". No había timers duplicados: `AWAKENING_TIMEOUT=600` se aplicaba **por target** (`cascade.py` pasaba `t.timeout or timeout` dentro del bucle), así que con 2 targets el techo real era 1200 s. Peor: el timeout del subproceso descartaba la salida parcial y el `stderr`, de modo que un fallo de red, cuota o simple duración se veían igual; y el ledger nacía con `counted=1` aunque no se hubiera llegado a conectar. La medición V-03 (70 despertares de 30 días) dio media 336 s, mediana 300 s, p95 781 s y máx 875 s: el 875 eran 600 s de `flash` agotado + ~275 s de `pro`, el precio de un primer target quemado.
+**Decision**:
+1. **Un solo techo total `T`** (`AWAKENING_TIMEOUT`, default 900 s, parametrizable) compartido por los targets del cascade y los retries. El `deadline_at` se persiste en `execution_ledger` en el primer intento y el retry lo hereda: no reinicia el reloj.
+2. **Regla del 50 %** (`AWAKENING_MIN_REMAINING_RATIO=0.5`): antes de arrancar cualquier target/retry, si `deadline_at - now < ratio × T`, no se lanza otro intento y el mensaje va DEAD. El prompt de cada intento declara `N = deadline_at - now` (no el techo nominal) y pide reservar el ~20 % final y empaquetar en `dag_job` si al 80 % no cabe.
+3. **El fallo se clasifica con evidencia**: `spawn_error | auth_quota | model_unavailable | network | generation_timeout | empty_response | bridge_error` (más `budget_exhausted` como corte). El timeout conserva la salida parcial, extrae el `sessionID` y consulta `opencode.db` (turnos/tokens) para probar si hubo consumo.
+4. **El tope diario cuenta mensajes, no intentos**: `counted = consumed`. Un spawn/cuota/red sin sesión ni tokens deja `counted=0`; un timeout con tokens deja `counted=1`. El `COUNT` es `DISTINCT` por `message_id`, así un retry no suma una segunda unidad.
+**Alternatives**: (a) bajar el timeout por target a 300 s — mataría la cola real de `flash` (p90 501 s, máx 599 s); (b) mantener 600 s totales — habría matado 4 de los 70 despertares recientes que sí terminaron (875 s); (c) hacer que todo fallo cuente — castiga un corte de red/cuota que no gastó modelo; (d) contar filas del ledger — un retry consumiría dos plazas del día; (e) deducir el consumo del texto del error — el CLI no lo dice.
+**Rationale / Evidence**: con `T=900` el peor caso medido (875 s) cabe; el primer target recibe el remanente (900 s) salvo que la cascada declare un `timeout` explícito, y el segundo solo arranca si el primero falló dejando ≥450 s (p. ej. cuota a los 200 s → 700 s). Un timeout del primero a los 900 s deja 0 s: no hay segundo intento, que es exactamente la regla ratificada. Tests: `tests/test_swarm_cascade.py` (reparto del remanente, corte al 50 %, deadline caducado, cap por target), `tests/test_opencode_bridge.py` (timeout con sesión/tokens, cuota sin consumo, origen `awakening`), `tests/test_awakening_budget.py` (deadline heredado, prompt con segundos, consumo con/sin evidencia, tope por mensaje). `tests/test_awakening_budget.py`, `test_opencode_bridge.py`, `test_swarm_cascade.py`, `test_config.py` verdes.
+**Consequences**: el techo deja de multiplicarse por el número de targets; un retry no reinicia el reloj ni duplica el presupuesto; un fallo de infraestructura no gasta un despertar del día; y el log dice si el fallo fue de conexión, cuota, modelo o duración. El coste es que, con `T=900`, un primer target que agote el techo ya no deja rescate al segundo: la regla del 50 % es deliberada y `T`/`ratio` quedan como parámetros para retocar con medición.

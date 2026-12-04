@@ -8,7 +8,7 @@ from .base import (
 	ConversationResult,
 	NotSupportedError,
 )
-from .cascade import AllModelsExhausted, CascadeBridge, CascadeError, NoModelsConfigured
+from .cascade import AllModelsExhausted, BudgetExhausted, CascadeBridge, CascadeError, NoModelsConfigured
 from .factory import create_bridge, create_cascade_bridge, create_extraction_bridge, preflight_check
 
 __all__ = [
@@ -21,6 +21,7 @@ __all__ = [
 	"CascadeError",
 	"NoModelsConfigured",
 	"AllModelsExhausted",
+	"BudgetExhausted",
 	"create_bridge",
 	"create_cascade_bridge",
 	"create_extraction_bridge",

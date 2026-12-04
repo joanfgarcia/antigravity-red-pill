@@ -1,0 +1,33 @@
+# Muestra reproducible de 30 sesiones granite con 0 notas (1-dic).
+#
+# Sirve para estimar el rendimiento de la re-anotación antes de comprometer
+# ~8-12 h con las 464 legacy. Misma semilla que la cata (20261201).
+source: dag_job
+priority: 3
+title: Muestra 30 legacy con 0 notas
+mission_id: memento-reannotate-sample
+nightly_exempt: true
+control:
+  deadline_minutes: 120
+manifest:
+  workdir: .
+  stages:
+    - id: discover
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/list_memento_zero_note.py --engine granite --sample 30 --seed 20261201
+      on_fail: stop
+    - id: annotate
+      type: command
+      minion: command_runner
+      fan_out_from: discover
+      fanout_stepwise: true
+      fanout_label: sesiones
+      command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target {{item}} --force
+      llm:
+        task: annotate
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 2400
+      on_fail: warn
+      depends_on: [discover]

@@ -36,6 +36,8 @@ class Bundle:
 	purpose: str = ""
 	skills: List[str] = field(default_factory=list)
 	skills_library: List[str] = field(default_factory=list)
+	# `all_skills` = no podar: el rol `none` (instalación estándar) anuncia todo.
+	all_skills: bool = False
 	rules_blocks: List[str] = field(default_factory=list)
 	boot_card: str = ""
 	surface: str = "full"
@@ -84,7 +86,10 @@ def resolve(
 
 	blocked = set(eg_d.get("skills_blocked") or [])
 	wanted = [s for s in (role_d.get("skills_install") or []) if s not in blocked]
-	budget = int(cap_d.get("skills_budget") or len(wanted))
+	# `skills_budget: 0` es un valor, no un hueco: un 4B puede no anunciar ninguna
+	# skill (el banco midió que ancla+skills baja la calidad; ver BENCH_RECIPE).
+	budget = cap_d.get("skills_budget")
+	budget = len(wanted) if budget is None else int(budget)
 	skills = wanted[:budget]
 	library = wanted[budget:]
 
@@ -99,11 +104,14 @@ def resolve(
 		purpose=str(role_d.get("purpose") or ""),
 		skills=skills,
 		skills_library=library,
+		all_skills=bool(role_d.get("all_skills")),
 		rules_blocks=list(role_d.get("rules_blocks") or []),
 		boot_card=str(role_d.get("boot_card") or role),
 		surface=str(cap_d.get("surface") or "full"),
-		identity_mode=str(cap_d.get("identity_mode") or "full"),
-		identity_max_tokens=int(cap_d.get("identity_max_tokens") or 0),
+		# El rol puede fijar la profundidad de identidad (p. ej. `none` = full,
+		# la instalación estándar); si no, manda la capacidad del modelo.
+		identity_mode=str(role_d.get("identity_mode") or cap_d.get("identity_mode") or "full"),
+		identity_max_tokens=int(role_d.get("identity_max_tokens") or cap_d.get("identity_max_tokens") or 0),
 		tools_native=list(cap_d.get("tools_native") or []),
 		limits=limits,
 		window=int(cap_d.get("window") or 0),

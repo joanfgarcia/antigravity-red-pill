@@ -152,7 +152,7 @@ class CognitiveQueueManager:
 				if row is None:
 					raise ValueError(f"parent_task_id '{parent_task_id}' no existe en la cola")
 				parent_status = str(row["status"])
-				if parent_status == "COMPLETED":
+				if parent_status in ("COMPLETED", "DEGRADED"):
 					initial_status = "PENDING"
 				elif parent_status in ("FRUSTRATED", "CANCELLED"):
 					raise ValueError(f"el padre {parent_task_id} está {parent_status}: el hijo nunca arrancaría (re-encola el padre primero)")
@@ -435,6 +435,41 @@ class CognitiveQueueManager:
 			if unlocked_count > 0:
 				logger.debug(f"[QUEUE-DAG] Task {task_id} completed. Unlocked {unlocked_count} child tasks.")
 
+	def mark_degraded(self, task_id: str) -> None:
+		"""Sella el job como DEGRADED: terminó y el resultado sirve, pero alguna
+		hoja quedó degradada (`on_fail: warn`). Ver D-01 (1-dic).
+
+		Terminal como COMPLETED: desbloquea hijos (el backup del nocturno debe
+		correr aunque el chronicle degrade), se entrega y se purga con los demás
+		terminales. La guarda monotónica es la misma que `mark_completed`: un
+		kill/cancel gana la carrera y NO se resucita trabajo por el DAG.
+		"""
+		self._update_curiosity_rating(task_id, success=True)
+		with self._get_connection() as conn:
+			cursor = conn.execute(
+				"""
+				UPDATE cognitive_tasks
+				SET status = 'DEGRADED', updated_at = CURRENT_TIMESTAMP
+				WHERE id = ? AND status NOT IN ('FRUSTRATED', 'CANCELLED') AND cancel_requested_at IS NULL
+					AND NOT (status = 'PAUSED' AND checkpoint_data LIKE '%"dirty_kill"%')
+				""",
+				(task_id,),
+			)
+			degraded = cursor.rowcount > 0
+			if not degraded:
+				logger.info(f"[QUEUE] Task {task_id} ended after cancel; DEGRADED refused, children kept BLOCKED (A4).")
+				return
+			cursor = conn.execute(
+				"""
+				UPDATE cognitive_tasks
+				SET status = 'PENDING', updated_at = CURRENT_TIMESTAMP
+				WHERE parent_task_id = ? AND status = 'BLOCKED'
+				""",
+				(task_id,),
+			)
+			if cursor.rowcount > 0:
+				logger.debug(f"[QUEUE-DAG] Task {task_id} degraded. Unlocked {cursor.rowcount} child tasks.")
+
 	def mark_failed(self, task_id: str, error_msg: str) -> None:
 		"""
 		Marca un fallo. Incrementa intentos.
@@ -520,7 +555,7 @@ class CognitiveQueueManager:
 		por el delivery de Telegram (mission_id `telegram:...`). None = sin filtro.
 		"""
 		if statuses is None:
-			statuses = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "REVIEW"]
+			statuses = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "DEGRADED", "REVIEW"]
 		placeholders = ",".join(["?"] * len(statuses))
 		query = f"""
 			SELECT id, source, priority, status, attempts, progress, updated_at, mission_id,
@@ -574,7 +609,7 @@ class CognitiveQueueManager:
 		2026-11-03: el ciclo nocturno pasó horas en un `annotate` de 1.500 mensajes).
 		"""
 		if not sources:
-			return {"stuck": 0, "frustrated": 0}
+			return {"stuck": 0, "frustrated": 0, "degraded": 0}
 		placeholders = ",".join(["?"] * len(sources))
 		with self._get_connection() as conn:
 			quiet = conn.execute(
@@ -590,6 +625,10 @@ class CognitiveQueueManager:
 				f"SELECT COUNT(*) FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND source IN ({placeholders}) AND {_DISCARD_SQL}",
 				(*sources, *OPERATOR_DISCARD_ERRORS),
 			).fetchone()[0]
+			degraded = conn.execute(
+				f"SELECT COUNT(*) FROM cognitive_tasks WHERE status = 'DEGRADED' AND source IN ({placeholders})",
+				(*sources,),
+			).fetchone()[0]
 		from red_pill.core.progress import job_progress_age_s
 
 		stuck = 0
@@ -598,7 +637,7 @@ class CognitiveQueueManager:
 			if age is not None and age < stuck_after_seconds:
 				continue  # el hijo late por el fichero: la fila quieta no es un atasco
 			stuck += 1
-		return {"stuck": stuck, "frustrated": frustrated}
+		return {"stuck": stuck, "frustrated": frustrated, "degraded": degraded}
 
 	def frustrated_jobs(self, sources: List[str], limit: int = 10) -> List[Dict[str, Any]]:
 		"""Atribución de los jobs FRUSTRATED (solo lectura, para el DaemonPlugin job_monitor).
@@ -631,6 +670,29 @@ class CognitiveQueueManager:
 			).fetchall()
 		return [dict(row) for row in rows]
 
+	def degraded_jobs(self, sources: List[str], limit: int = 10) -> List[Dict[str, Any]]:
+		"""Atribución de los jobs DEGRADED (terminales con algo que mirar, D-01).
+
+		Igual que `frustrated_jobs`: el recuento sin el QUIÉN no dice qué revisar.
+		"""
+		if not sources:
+			return []
+		placeholders = ",".join(["?"] * len(sources))
+		with self._get_connection() as conn:
+			rows = conn.execute(
+				f"""
+				SELECT id, source,
+					json_extract(payload, '$.title') AS title,
+					CAST((julianday('now') - julianday(updated_at)) * 24 AS INTEGER) AS age_hours
+				FROM cognitive_tasks
+				WHERE status = 'DEGRADED' AND source IN ({placeholders})
+				ORDER BY updated_at DESC
+				LIMIT ?
+				""",
+				(*sources, int(limit)),
+			).fetchall()
+		return [dict(row) for row in rows]
+
 	def purge_hygiene(self, completed_days: int = 7, frustrated_days: int = 14, stale_processing_hours: int = 24) -> Dict[str, int]:
 		"""Autolimpieza de la cola (invocada por el JanitorMinion nocturno):
 
@@ -645,7 +707,7 @@ class CognitiveQueueManager:
 		"""
 		with self._get_connection() as conn:
 			completed = conn.execute(
-				"DELETE FROM cognitive_tasks WHERE status = 'COMPLETED' AND updated_at < datetime('now', ?)",
+				"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < datetime('now', ?)",
 				(f"-{int(completed_days)} days",),
 			).rowcount
 			frustrated_ids = [
@@ -694,7 +756,9 @@ class CognitiveQueueManager:
 		caliente y dirigida.
 		"""
 		allowed = (
-			("FRUSTRATED", "COMPLETED", "REVIEW", "CANCELLED", "PAUSED", "BLOCKED") if force else ("FRUSTRATED", "COMPLETED", "REVIEW", "CANCELLED")
+			("FRUSTRATED", "COMPLETED", "DEGRADED", "REVIEW", "CANCELLED", "PAUSED", "BLOCKED")
+			if force
+			else ("FRUSTRATED", "COMPLETED", "DEGRADED", "REVIEW", "CANCELLED")
 		)
 		placeholders = ",".join("?" for _ in allowed)
 		with self._get_connection() as conn:
@@ -723,7 +787,7 @@ class CognitiveQueueManager:
 		with self._get_connection() as conn:
 			for _r in conn.execute("SELECT id FROM cognitive_tasks WHERE status = 'FRUSTRATED'").fetchall():
 				self._cancel_blocked_children(conn, _r["id"])
-			removed = conn.execute("DELETE FROM cognitive_tasks WHERE status IN ('FRUSTRATED', 'COMPLETED')").rowcount
+			removed = conn.execute("DELETE FROM cognitive_tasks WHERE status IN ('FRUSTRATED', 'COMPLETED', 'DEGRADED')").rowcount
 		if removed:
 			logger.info(f"[QUEUE-PURGE] operator purge removed {removed} terminal job(s)")
 		return removed

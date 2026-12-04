@@ -334,3 +334,27 @@ def test_partial_cache_reuses_unchanged_batches(monkeypatch, tmp_path):
 	assert second["partial_cache_hits"] == second["partition_count"]
 	# Solo se paga el maestro (sin compaction: el fake devuelve textos cortos).
 	assert len(provider.prompts) == calls_first + 1
+
+
+def test_find_oversized_omite_sesion_con_parte_bloqueada(tmp_path, monkeypatch):
+	"""Una parte bloqueada por el tope global no se reintenta cada ciclo.
+
+	2026-12-03: el marcador part-level no excluía la sesión del inventario, así
+	que el job volvía a pagar la misma síntesis para el mismo veredicto.
+	"""
+	from red_pill.metabolism import hub_parts
+	from red_pill.metabolism.hub_synthesis import find_oversized_sessions
+
+	blocked = tmp_path / "hub_synthesis_blocked.json"
+	blocked.write_text('{"work_memories:s1:0001-0010": {"reason": "summary_over_global"}}', encoding="utf-8")
+	monkeypatch.setattr(hub_parts, "_blocked_path", lambda: blocked)
+
+	point_a = MagicMock(id="a", payload={"content": "x" * 200, "session_id": "s1", "node_type": "memento_engram"})
+	point_b = MagicMock(id="b", payload={"content": "y" * 200, "session_id": "s1", "node_type": "memento_engram"})
+	memory = MagicMock()
+	memory.client.collection_exists.return_value = True
+	memory.client.scroll.return_value = ([point_a, point_b], None)
+	memory.client.retrieve.return_value = []
+
+	assert find_oversized_sessions(memory, collections=("work_memories",), budget=100) == []
+	assert find_oversized_sessions(memory, collections=("work_memories",), budget=100, only_pending=False) == []

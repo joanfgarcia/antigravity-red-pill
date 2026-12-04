@@ -1,5 +1,5 @@
 **Subject**: Red Pill Protocol (Sovereign Edition)
-**System Version**: v8.5.1 (El arnés deja de inyectar un contexto mutilado)
+**System Version**: v8.6.0 (El banco deja de mentir, la memoria enseña sus fuentes y el destilado cambia de motor)
 **Analyst**: The Architect
 **Date**: 2026-09-16
 

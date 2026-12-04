@@ -5,6 +5,7 @@ Split from annotate.py (SHARD-PS-04). Consumes the transport; no partial-state I
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -12,12 +13,16 @@ from typing import Any, Dict, List, Optional
 
 from . import prompts, runtime
 from .annotation_quality import _ALETH_OPENER, dedup_annotations, is_first_person, looks_english, quality_flags
-from .fragments import _as_list
+from .fragments import _as_list, balanced_chunks
 
 logger = logging.getLogger(__name__)
 
 
 _SCORE_BATCH = 20
+
+# Tamaño mínimo al que se baja troceando tras un corte (2026-11-28). Por debajo,
+# el corte se propaga: el pase aborta sin podar disco, como siempre.
+_MIN_TRUNCATED_CHARS = 1200
 
 
 def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
@@ -28,21 +33,193 @@ def _ideas_or_raise(raw: str, prompt_id: str) -> List[Dict[str, Any]]:
 	notas previas de la sesión y la sellaba. Levantar aquí corta el pase antes de
 	tocar disco (annotate escribe poda y `_meta` al final) y el runner lo cuenta
 	como fallo, no como sesión anotada.
+
+	2026-11-27: también se levanta si el transporte marcó truncado **aunque el
+	array haya cerrado** — un corte que cierra por casualidad perdía ideas en
+	silencio (solo quedaba un warning).
+
+	2026-12-02 (medido en la noche 2 de T-03): **primero se parsea, después se
+	juzga la forma**. `_unclosed_json_object` cuenta llaves sin mirar las cadenas
+	y por eso leía como corte un array COMPLETO de 9 ideas cuando una nota citaba
+	un `{` suelto (código, JSON de ejemplo); el troceo de rescate tiraba esas 9
+	ideas y la parte sellaba herida. Sobre una respuesta que ya parsea, los
+	contadores de llaves no mandan: manda `last_truncated()` (lo que vio el
+	transporte). Si nada parsea, el mismo contador distingue corte de basura.
 	"""
 	ideas = runtime._extract_json_array(raw)
-	if ideas is None and runtime.unclosed_json_array(raw):
+	if ideas is None:
+		# K2 a veces devuelve UNA idea como objeto suelto (`{"text": ...}`) en vez
+		# de `[{...}]`. Es una fila válida sin envolver: se acepta, no se pierde.
+		ideas = _object_as_ideas(raw)
+	if ideas is None:
+		# 2026-12-03: y a veces devuelve VARIAS así, separadas por comas y sin
+		# corchetes (`{...},{...},…`). Medido en el probe de `e87060c6` (trozo 1/2,
+		# 14.349 chars): el parser rechazaba la lista entera («Extra data, char
+		# 342»), `_unclosed_json_object` la leía como corte y la escalera partía el
+		# material en dos. Las ideas no se perdían, pero se pagaba una llamada
+		# lenta de más y el troceo partía notas. La secuencia entera es válida.
+		ideas = _objects_sequence(raw)
+	if ideas is not None:
+		if runtime.last_truncated():
+			raise runtime.TruncatedResponseError(
+				f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
+				f" — se aborta el pase sin podar notas."
+				f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking).",
+				raw=str(raw),
+			)
+		return ideas
+	if runtime.unclosed_json_array(raw) or runtime.last_truncated() or _unclosed_json_object(raw):
 		raise runtime.TruncatedResponseError(
-			f"respuesta truncada en {prompt_id}: array JSON sin cerrar (finish_reason=length) — se aborta el pase sin podar notas."
-			f" Revisar presupuesto/razonamiento de la task annotate (max_tokens y thinking: el modelo puede gastarlo pensando)."
+			f"respuesta truncada en {prompt_id}: el modelo se cortó (finish_reason=length)"
+			f" — se aborta el pase sin podar notas."
+			f" Revisar presupuesto de la task annotate para fragmentos grandes (max_tokens dinámico y thinking).",
+			raw=str(raw),
 		)
-	return ideas or []
+	# 1-dic: `None` (sin array) NO es una lista vacía. Antes se devolvía `[]` y
+	# una respuesta ilegible o una negativa se sellaba como "0 notas", idéntica a
+	# "no había nada relevante". Un `[]` explícito sí es vacío legítimo.
+	# 2-dic: con la forma presente pero ilegible, el error dice DÓNDE falla el
+	# JSON (antes solo los 200 primeros chars, y el defecto se perdía).
+	snippet = " ".join(str(raw).split())[:400]
+	raise runtime.MalformedResponseError(
+		f"respuesta sin array de ideas en {prompt_id}: no se puede distinguir "
+		f"'nada relevante' de un fallo de parseo — se aborta sin tocar notas. "
+		f"Defecto: {_json_defect(raw)}. Respuesta: {snippet!r}",
+		raw=str(raw),
+	)
+
+
+def _json_defect(raw: str) -> str:
+	"""Dónde falla el JSON (mensaje y posición), para que la herida lo diga."""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start = min((i for i in (text.find("["), text.find("{")) if i >= 0), default=-1)
+	if start < 0:
+		return "sin JSON (ni '[' ni '{')"
+	try:
+		json.loads(text[start:])
+	except json.JSONDecodeError as exc:
+		return f"{exc.msg} (línea {exc.lineno}, columna {exc.colno}, char {exc.pos})"
+	except Exception:
+		return "JSON ilegible"
+	return "JSON válido con texto después del cierre"
+
+
+def _object_as_ideas(raw: str) -> Optional[List[Dict[str, Any]]]:
+	"""Una idea devuelta como objeto JSON suelto (sin `[]`)."""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start, end = text.find("{"), text.rfind("}")
+	if start < 0 or end <= start:
+		return None
+	try:
+		obj = json.loads(text[start : end + 1])
+	except Exception:
+		return None
+	if isinstance(obj, dict) and str(obj.get("text") or "").strip():
+		return [obj]
+	return None
+
+
+def _objects_sequence(raw: str) -> Optional[List[Dict[str, Any]]]:
+	"""VARIAS ideas como objetos sueltos separados por comas, sin `[]` alrededor.
+
+	2026-12-03 (probe `e87060c6`): K2 devolvió `{"text": …},{"text": …},…` —
+	cada fila válida, la secuencia sin corchetes. `_extract_json_array` no ve
+	array y `_object_as_ideas` no ve un único objeto: la respuesta se declaraba
+	herida y la escalera troceaba el material. Aquí se recorre la secuencia con
+	`raw_decode`, que sí sabe dónde acaba cada objeto.
+
+	Solo se acepta si **todo** el texto es secuencia (objetos separados por comas
+	y espacios): una nota con prosa alrededor no es una lista, y aceptarla sería
+	leer basura como ideas. Se exige el campo `text` no vacío en cada objeto,
+	igual que `_object_as_ideas`.
+	"""
+	text = runtime._strip_code_fence(str(raw)).strip()
+	start = text.find("{")
+	if start < 0:
+		return None
+	decoder = json.JSONDecoder()
+	ideas: List[Dict[str, Any]] = []
+	pos = start
+	while pos < len(text):
+		while pos < len(text) and text[pos] in " \t\r\n,":
+			pos += 1
+		if pos >= len(text):
+			break
+		if text[pos] != "{":
+			return None  # prosa entre objetos: no es una secuencia
+		try:
+			obj, pos = decoder.raw_decode(text, pos)
+		except ValueError:
+			return None
+		if not isinstance(obj, dict) or not str(obj.get("text") or "").strip():
+			return None
+		ideas.append(obj)
+	return ideas if len(ideas) > 1 else None
+
+
+def _unclosed_json_object(raw: str) -> bool:
+	"""¿El modelo abrió un objeto y no lo cerró? (corte, no lista vacía).
+
+	Cuenta llaves sobre el texto CRUDO, sin distinguir cadenas: un `{` citado
+	dentro de una nota lo engaña. Por eso **solo vale cuando nada parseó**
+	(`_ideas_or_raise`); sobre una respuesta válida manda `last_truncated()`.
+	"""
+	text = runtime._strip_code_fence(str(raw))
+	start = text.find("{")
+	if start < 0:
+		return False
+	depth = 0
+	for ch in text[start:]:
+		if ch == "{":
+			depth += 1
+		elif ch == "}":
+			depth -= 1
+	return depth > 0
+
+
+def extract_resilient(transport: runtime.Transport, content: str, *, min_chars: int = _MIN_TRUNCATED_CHARS) -> List[Dict[str, Any]]:
+	"""Extrae ideas de un trozo; si el modelo se corta **o responde roto**, lo reduce por la mitad.
+
+	2026-11-28: medido sobre la sesión que truncó (f7df55b2), el corte es VOLUMEN:
+	un trozo de 8.000 chars produce ~52 notas (≈3.500 tokens de salida), más de
+	lo que cabe en 3.072 — y el reintento a 0,3 tampoco cierra porque no hay
+	bucle, hay material. Subir más el presupuesto roza el watchdog de 180 s
+	(~31 t/s), así que se reduce el material: dos mitades semánticas
+	(`balanced_chunks`) que sí caben. La recursión para en `min_chars`; por
+	debajo, el corte se propaga y el pase aborta sin tocar disco (igual que
+	antes: nunca se poda con material truncado).
+
+	2026-12-02: la forma inválida (`MalformedResponseError`) entra por la misma
+	puerta. Antes solo se mediaba para el corte, así que un objeto con una
+	comilla sin escapar mataba la hoja entera sin reintento — la herida de
+	`dccd5137`. Media respuesta = menos superficie para que vuelva a salir mal; si
+	aun así falla, se propaga igual (nunca se acepta basura como resultado).
+	"""
+	try:
+		return _extract(transport, content)
+	except (runtime.TruncatedResponseError, runtime.MalformedResponseError) as exc:
+		if len(content) <= min_chars:
+			raise
+		parts = balanced_chunks(content, (len(content) + 1) // 2)
+		if len(parts) < 2 or any(len(part) >= len(content) for part in parts):
+			raise
+		logger.warning(
+			"annotate: %s con %d chars; se reintenta en %d trozos (%s chars)",
+			"respuesta truncada" if isinstance(exc, runtime.TruncatedResponseError) else "respuesta con forma inválida",
+			len(content),
+			len(parts),
+			"+".join(str(len(part)) for part in parts),
+		)
+		ideas: List[Dict[str, Any]] = []
+		for part in parts:
+			ideas.extend(extract_resilient(transport, part, min_chars=min_chars))
+		return ideas
 
 
 def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]:
 	ideas: List[Dict[str, Any]] = []
 	# 2026-10-30: la variante la dicta el modelo juez (perfil → annotate_prompt_set).
 	# v3 = mismo contrato de voz que v2, pero pide el ACTO y no la escena.
-	setc = runtime.annotate_prompt_set()
 	work_scope, social_scope = runtime.annotate_scopes()
 	# F4-fusión (NB-001 P7): con el flag ON, UNA llamada combinada (work+social) con
 	# `scope` por idea. OFF → dos llamadas (work + social), comportamiento exacto.
@@ -50,7 +227,7 @@ def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]
 	if combined is not None:
 		static = {"identity": prompts.IDENTITY_BIO, "work_scope": work_scope, "social_scope": social_scope}
 		prompt = prompts.render(combined, static=static, fragment=content)
-		raw = transport(prompts.system(combined) or "", prompt, runtime.annotate_max_tokens())
+		raw = transport(prompts.system(combined) or "", prompt, runtime.annotate_max_tokens(chars=len(content)))
 		for idea in _ideas_or_raise(raw, combined):
 			materialized = _idea_from_row(idea)
 			if materialized is None:
@@ -60,14 +237,11 @@ def _extract(transport: runtime.Transport, content: str) -> List[Dict[str, Any]]
 				materialized["scope"] = scope
 			ideas.append(materialized)
 		return ideas
-	prompt_ids = {
-		"v3": ("annotate_work_user_v3", "annotate_social_user_v3"),
-		"v2": ("annotate_work_user_v2", "annotate_social_user_v2"),
-	}.get(setc, ("annotate_work_user", "annotate_social_user"))
+	prompt_ids = runtime.annotate_extract_prompt_ids()
 	static = {"identity": prompts.IDENTITY_BIO, "work_scope": work_scope, "social_scope": social_scope}
 	for prompt_id in prompt_ids:
 		prompt = prompts.render(prompt_id, static=static, fragment=content)
-		raw = transport(prompts.system(prompt_id) or "", prompt, runtime.annotate_max_tokens())
+		raw = transport(prompts.system(prompt_id) or "", prompt, runtime.annotate_max_tokens(chars=len(content)))
 		for idea in _ideas_or_raise(raw, prompt_id):
 			materialized = _idea_from_row(idea)
 			if materialized is None:
@@ -95,7 +269,7 @@ def _idea_from_row(idea: Any) -> Optional[Dict[str, Any]]:
 	if not text:
 		return None
 	return {
-		"title": str(idea.get("title") or "Anotación")[:80],
+		"title": str(idea.get("title") or "").strip()[:80],
 		"text": text,
 		"significance": idea.get("significance"),
 		"emotion": str(idea.get("emotion") or "gray"),

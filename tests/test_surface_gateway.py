@@ -113,3 +113,40 @@ async def test_call_invoca_la_tool():
 	out = await kernel.handle_redpill_call({"name": "redpill_search", "arguments": {"query": "jobs"}})
 	payload = json.loads(out[0].text)
 	assert payload["results"]
+
+
+@pytest.mark.asyncio
+async def test_call_anida_los_argumentos_de_accion_bajo_payload(monkeypatch):
+	"""La puerta única recibe los argumentos planos; la tool consolidada espera
+	`{action, payload}`. Sin el anidado, `evaporate_signal(name=...)` perdía el
+	nombre y caía en la rama que borra todas las señales (incidente 2026-12-04)."""
+	captured = {}
+
+	async def fake_execute(name, args):
+		captured["name"] = name
+		captured["args"] = args
+		return []
+
+	monkeypatch.setattr(registry, "execute", fake_execute)
+	await kernel.handle_redpill_call(
+		{"name": "job_manager_api", "arguments": {"action": "job_status", "job_id": "abc123"}}
+	)
+	assert captured == {
+		"name": "job_manager_api",
+		"args": {"action": "job_status", "payload": {"job_id": "abc123"}},
+	}
+
+
+@pytest.mark.asyncio
+async def test_call_respeta_el_payload_explicito(monkeypatch):
+	captured = {}
+
+	async def fake_execute(name, args):
+		captured["args"] = args
+		return []
+
+	monkeypatch.setattr(registry, "execute", fake_execute)
+	await kernel.handle_redpill_call(
+		{"name": "job_manager_api", "arguments": {"action": "job_status", "payload": {"job_id": "abc"}}}
+	)
+	assert captured["args"] == {"action": "job_status", "payload": {"job_id": "abc"}}

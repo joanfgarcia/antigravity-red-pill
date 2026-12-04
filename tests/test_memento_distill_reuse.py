@@ -15,6 +15,7 @@ import json
 import re
 
 import pytest
+import yaml
 
 import red_pill.config as cfg
 from red_pill.memento.agentic import DEGRADED_MARKER, distill_session
@@ -224,9 +225,9 @@ def test_insert_split_renames_and_keeps_unit_key(tmp_path, reuse_on):
 	# cada sección conserva su unit_key (rango) y adopta el nnn nuevo.
 	by_unit_key = {}
 	for name, text in files.items():
-		uk = re.search(r"unit_key: (\S+)", text).group(1)
-		section = re.search(r"section: (\d+)", text).group(1)
-		by_unit_key[uk] = (name, section)
+		# Frontmatter como YAML: desde AD-151 los escalares van citados.
+		fm = yaml.safe_load(text.split("---")[1]) or {}
+		by_unit_key[str(fm["unit_key"])] = (name, str(fm["section"]))
 	assert by_unit_key["0201-0300"][0].startswith("003-"), "B renombrado a nnn 003"
 	assert by_unit_key["0401-0500"][0].startswith("004-"), "C renombrado a nnn 004"
 	assert by_unit_key["0101-0200"][0].startswith("002-"), "X nuevo en nnn 002"
@@ -292,3 +293,41 @@ def test_seeding_redistills_sections_with_stale_prompt_version(tmp_path, monkeyp
 	sections = distill_session(root, dir_rel, sid, "opencode", _fake_transport(calls))
 	assert len(calls) == 3, "prompt_version viejo → todo se re-destila"
 	assert len(sections) == 3
+
+
+def test_reuso_no_renombra_por_un_titulo_largo(tmp_path, reuse_on, _pin_runtime):
+	"""Un título >80 chars no puede cambiar el slug y renombrar la polaroid.
+
+	Renombrar por eso rompía el `distill_ref` de las notas ya escritas (26 refs
+	rotas medidas en un append de la gigante, 1-dic).
+	"""
+	root, dir_rel, sid = _three(tmp_path)
+	distill_session(root, dir_rel, sid, "opencode", _fake_transport())
+
+	distill_dir = root / dir_rel / "distill"
+	files = sorted(distill_dir.glob("*.md"))
+	# El motor "regenera" el título de una sección con 100 chars.
+	target = files[0]
+	text = target.read_text(encoding="utf-8").replace('title: "titulo-1"', f'title: "{"x" * 100}"', 1)
+	target.write_text(text, encoding="utf-8")
+
+	distill_session(root, dir_rel, sid, "opencode", _fake_transport())
+	nombres = {f.name for f in distill_dir.glob("*.md")}
+	assert target.name in nombres, "el nombre se conserva: el slug no manda"
+	assert len(nombres) == len(files)
+
+
+def test_retarget_reapunta_el_distill_ref_de_las_notas(tmp_path):
+	"""Al renombrar de verdad (nnn), las notas se reapuntan en vez de quedar colgando."""
+	from red_pill.memento.agentic.distill import _retarget_note_refs
+
+	session = tmp_path / "ses"
+	ann = session / "annotate"
+	ann.mkdir(parents=True)
+	nota = ann / "001-x.md"
+	nota.write_text('---\ndistill_ref: "ses/distill/001-viejo.md"\n---\n\ncuerpo\n', encoding="utf-8")
+
+	n = _retarget_note_refs(session, "001-viejo.md", "001-nuevo.md")
+	assert n == 1
+	assert "001-nuevo.md" in nota.read_text(encoding="utf-8")
+	assert "001-viejo.md" not in nota.read_text(encoding="utf-8")

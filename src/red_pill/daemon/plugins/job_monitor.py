@@ -37,6 +37,19 @@ def frustrated_message(jobs: list) -> str:
 	return f"[PAIN] jobs_frustrated — {len(jobs)} job(s) FRUSTRATED: " + " · ".join(parts)
 
 
+def degraded_message(jobs: list) -> str:
+	"""Mensaje del dolor `jobs_degraded`: terminó, pero hay algo que mirar."""
+	if not jobs:
+		return "[PAIN] jobs_degraded — sin atribución disponible (jobs ilegibles)."
+	parts = []
+	for job in jobs:
+		label = job.get("title") or job.get("source") or "?"
+		age = job.get("age_hours")
+		age_txt = f", {age}h" if isinstance(age, int) and age >= 0 else ""
+		parts.append(f"{str(job.get('id', '?'))[:8]} '{label}'{age_txt}")
+	return f"[PAIN] jobs_degraded — {len(jobs)} job(s) DEGRADED (completados con algo que mirar): " + " · ".join(parts)
+
+
 class JobMonitorPlugin(DaemonPlugin):
 	@property
 	def name(self) -> str:
@@ -87,3 +100,17 @@ class JobMonitorPlugin(DaemonPlugin):
 			)
 		else:
 			self._mm.evaporate_signals("jobs_frustrated")
+
+		if health.get("degraded"):
+			attribution = self._queue.degraded_jobs(sources, limit=FRUSTRATED_ATTRIBUTION_LIMIT)
+			logger.warning(f"[JOB-MONITOR] {health['degraded']} job(s) DEGRADED (completados con algo que mirar).")
+			self._mm.inject_signal(
+				"jobs_degraded",
+				intensity=3.0,
+				signal_type="pain",
+				source="JobMonitor",
+				message=degraded_message(attribution),
+				diagnosis=",".join(str(job.get("id")) for job in attribution),
+			)
+		else:
+			self._mm.evaporate_signals("jobs_degraded")

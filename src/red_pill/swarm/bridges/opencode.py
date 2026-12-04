@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -57,6 +58,111 @@ from .identity_env import identity_env
 logger = logging.getLogger(__name__)
 
 OPENCODE_BIN = "opencode"
+
+# AWAKEN-003: taxonomía cerrada de fallos del bridge. El proceso `opencode run`
+# es opaco —un timeout del subproceso no dice si fue red, cuota o generación—,
+# así que se clasifica con la evidencia disponible (texto de error + sesión) y
+# se marca `consumed` solo cuando hay prueba (turnos/tokens en opencode.db).
+FAILURE_SPAWN = "spawn_error"
+FAILURE_AUTH_QUOTA = "auth_quota"
+FAILURE_MODEL = "model_unavailable"
+FAILURE_NETWORK = "network"
+FAILURE_TIMEOUT = "generation_timeout"
+FAILURE_EMPTY = "empty_response"
+FAILURE_BRIDGE = "bridge_error"
+
+# Clases que, sin sesión ni tokens, prueban que no hubo consumo de LLM.
+NO_CONSUMPTION_CLASSES = frozenset({FAILURE_SPAWN, FAILURE_AUTH_QUOTA, FAILURE_MODEL, FAILURE_NETWORK})
+
+_QUOTA_HINTS = (
+	"quota",
+	"rate limit",
+	"rate-limit",
+	"429",
+	"insufficient",
+	"credit",
+	"billing",
+	"usage limit",
+	"too many requests",
+)
+_AUTH_HINTS = ("401", "403", "unauthorized", "forbidden", "api key", "authentication", "not logged", "login")
+_MODEL_HINTS = ("model not found", "unsupported model", "no such model", "model unavailable", "unknown model")
+_NETWORK_HINTS = (
+	"connection",
+	"connect",
+	"network",
+	"getaddrinfo",
+	"dns",
+	"timed out",
+	"timeout",
+	"refused",
+	"unreachable",
+	"econn",
+	"socket",
+)
+
+
+def classify_failure(text: Optional[str]) -> str:
+	"""Map an opencode error string to the closed failure taxonomy.
+
+	Order matters: an auth/quota message that also says "connection" must stay
+	`auth_quota`; an unknown model must not be mistaken for a network error.
+	"""
+	t = (text or "").lower()
+	if any(h in t for h in _MODEL_HINTS):
+		return FAILURE_MODEL
+	if any(h in t for h in _QUOTA_HINTS) or any(h in t for h in _AUTH_HINTS):
+		return FAILURE_AUTH_QUOTA
+	if any(h in t for h in _NETWORK_HINTS):
+		return FAILURE_NETWORK
+	return FAILURE_BRIDGE
+
+
+class OpenCodeRunError(RuntimeError):
+	"""Failure with evidence: class + the session that was opened (if any)."""
+
+	def __init__(self, message: str, *, failure_class: str = FAILURE_BRIDGE, session_id: str = ""):
+		super().__init__(message)
+		self.failure_class = failure_class
+		self.session_id = session_id
+
+
+def read_session_usage(session_id: str, db_path: Optional[Path | str] = None) -> Optional[Dict[str, int]]:
+	"""Read token usage for `session_id` from opencode's local DB (read-only).
+
+	Returns `{"turns", "tokens_in", "tokens_out"}` or None when the DB/session
+	cannot be read (V1, missing file, locked). `turns` counts assistant messages;
+	`tokens` are summed from the message data when present. This is the evidence
+	the AWAKENING budget uses to decide if a failed run consumed LLM.
+	"""
+	if not session_id:
+		return None
+	db = Path(db_path) if db_path else Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+	if not db.exists():
+		return None
+	try:
+		con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+		con.row_factory = sqlite3.Row
+		try:
+			rows = con.execute(
+				"SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant'",
+				(session_id,),
+			).fetchall()
+		finally:
+			con.close()
+	except Exception:
+		return None
+
+	tokens_in = tokens_out = 0
+	for row in rows:
+		try:
+			data = json.loads(row["data"]) if row["data"] else {}
+		except (TypeError, json.JSONDecodeError):
+			continue
+		tokens = data.get("tokens") or {}
+		tokens_in += int(tokens.get("input") or 0)
+		tokens_out += int(tokens.get("output") or 0)
+	return {"turns": len(rows), "tokens_in": tokens_in, "tokens_out": tokens_out}
 
 
 def _resolve_opencode_bin() -> Optional[str]:
@@ -73,6 +179,15 @@ def _resolve_opencode_bin() -> Optional[str]:
 	exe = "opencode.exe" if os.name == "nt" else OPENCODE_BIN
 	candidate = Path.home() / ".opencode" / "bin" / exe
 	return str(candidate) if candidate.is_file() else None
+
+
+def _stream_text(value: Any) -> str:
+	"""Normalize subprocess output (str | bytes | None) to text."""
+	if value is None:
+		return ""
+	if isinstance(value, bytes):
+		return value.decode("utf-8", errors="replace")
+	return str(value)
 
 
 def get_opencode_origins_path() -> Path:
@@ -265,13 +380,29 @@ class OpenCodeBridge(AgentBridge):
 				env=env,
 			)
 		except subprocess.TimeoutExpired as e:
-			logger.error(f"[OpenCodeBridge] Command timed out after {timeout + 10}s")
-			raise RuntimeError(f"opencode timed out after {timeout}s") from e
+			# AWAKEN-003: no tirar la salida parcial. El stream ya suele traer el
+			# `sessionID`; con él se puede saber si el modelo llegó a responder
+			# (tokens en opencode.db) y registrar el origen de la sesión.
+			partial = _stream_text(getattr(e, "stdout", None))
+			parsed = self._parse_json_stream(partial)
+			logger.error(
+				f"[OpenCodeBridge] Command timed out after {timeout + 10}s (partial={len(partial)} chars, session={parsed['session_id'] or '-'})"
+			)
+			raise OpenCodeRunError(
+				f"opencode timed out after {timeout}s",
+				failure_class=FAILURE_TIMEOUT,
+				session_id=parsed["session_id"],
+			) from e
 
 		if result.returncode != 0:
+			parsed = self._parse_json_stream(result.stdout or "")
 			detail = self._failure_detail(result.stderr, result.stdout)
 			logger.error(f"[OpenCodeBridge] opencode failed (rc={result.returncode}): {detail}")
-			raise RuntimeError(f"opencode failed (rc={result.returncode}): {detail}")
+			raise OpenCodeRunError(
+				f"opencode failed (rc={result.returncode}): {detail}",
+				failure_class=classify_failure(detail),
+				session_id=parsed["session_id"],
+			)
 
 		return self._parse_json_stream(result.stdout or "")
 
@@ -322,6 +453,23 @@ class OpenCodeBridge(AgentBridge):
 					texts.append(text)
 
 		return {"session_id": session_id, "text": "".join(texts)}
+
+	@staticmethod
+	def _consumption(session_id: str, failure_class: str) -> tuple[Optional[bool], Optional[int], Optional[int]]:
+		"""Evidence of LLM consumption: (consumed, tokens_in, tokens_out).
+
+		A readable session with assistant turns/tokens proves consumption. A
+		non-consuming failure class with no session proves the opposite. Anything
+		else (session created but DB unreadable) returns None → the caller counts
+		conservatively.
+		"""
+		usage = read_session_usage(session_id)
+		if usage is not None:
+			consumed = usage["turns"] > 0 or usage["tokens_in"] > 0 or usage["tokens_out"] > 0
+			return consumed, usage["tokens_in"], usage["tokens_out"]
+		if failure_class in NO_CONSUMPTION_CLASSES:
+			return False, None, None
+		return None, None, None
 
 	def get_capabilities(self) -> BridgeCapabilities:
 		return BridgeCapabilities(
@@ -386,17 +534,36 @@ class OpenCodeBridge(AgentBridge):
 				cwd=cwd,
 			)
 		except Exception as e:
-			return ConversationResult(conversation_id="", response="", error=str(e))
+			session_id = getattr(e, "session_id", "") or ""
+			failure_class = getattr(e, "failure_class", None) or classify_failure(str(e))
+			if session_id:
+				# La sesión nació: que el cron no la confunda con actividad del Operador.
+				record_opencode_origin(session_id, self._origin)
+			consumed, tokens_in, tokens_out = self._consumption(session_id, failure_class)
+			return ConversationResult(
+				conversation_id=session_id,
+				response="",
+				error=str(e),
+				failure_class=failure_class,
+				consumed=consumed,
+				tokens_in=tokens_in,
+				tokens_out=tokens_out,
+			)
 
 		response = data.get("text", "")
 		session_id = data.get("session_id", "")
 		record_opencode_origin(session_id, self._origin)
 
 		if not response:
+			consumed, tokens_in, tokens_out = self._consumption(session_id, FAILURE_EMPTY)
 			return ConversationResult(
 				conversation_id=session_id,
 				response="",
 				error="opencode returned empty text response",
+				failure_class=FAILURE_EMPTY,
+				consumed=consumed,
+				tokens_in=tokens_in,
+				tokens_out=tokens_out,
 			)
 
 		# External Scribe: persist interaction directly (non-fatal)
@@ -431,7 +598,18 @@ class OpenCodeBridge(AgentBridge):
 				timeout,
 			)
 		except Exception as e:
-			return ConversationResult(conversation_id=conversation_id, response="", error=str(e))
+			session_id = getattr(e, "session_id", "") or conversation_id
+			failure_class = getattr(e, "failure_class", None) or classify_failure(str(e))
+			consumed, tokens_in, tokens_out = self._consumption(session_id, failure_class)
+			return ConversationResult(
+				conversation_id=session_id,
+				response="",
+				error=str(e),
+				failure_class=failure_class,
+				consumed=consumed,
+				tokens_in=tokens_in,
+				tokens_out=tokens_out,
+			)
 
 		response = data.get("text", "")
 		record_opencode_origin(data.get("session_id", conversation_id), self._origin)

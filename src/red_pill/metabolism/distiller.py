@@ -603,6 +603,41 @@ class HubBudgetError(RuntimeError):
 	"""Un campo no cabe en el contrato y no se puede reducir sin cortar."""
 
 
+_IDEA_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def count_hub_ideas(summary: str) -> int:
+	"""Nº de ideas del summary (frases >20 chars); 0 si está vacío."""
+	text = str(summary or "").strip()
+	if not text:
+		return 0
+	ideas = [x.strip() for x in _IDEA_SPLIT_RE.split(text) if len(x.strip()) > 20]
+	return max(1, len(ideas))
+
+
+def _hub_summary_hard_limit(summary: str) -> int:
+	"""Tope DURO relativo al número de ideas (floor 1.000, cap 3.000).
+
+	2026-12-03: un fijo de 1.000 es 100 chars/idea para 10 ideas; el maestro
+	real mide ~172 chars/idea (p95 236; 10 ideas = 2.839). El fijo bloqueaba
+	sesiones sanas por forma, no por contenido. ``400/idea`` es conservador (el caso real de 6 ideas compactadas midió 344/idea; 2.065 chars).
+	"""
+	n = count_hub_ideas(summary)
+	per = max(1, int(getattr(cfg, "SLEEP_HUB_SUMMARY_CHARS_PER_IDEA", 400) or 400))
+	floor = max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000) or 1000))
+	cap = max(floor, int(getattr(cfg, "SLEEP_HUB_SUMMARY_HARD_LIMIT_MAX", 3000) or 3000))
+	return max(floor, min(cap, n * per))
+
+
+def _hub_summary_target_chars(summary: str) -> int:
+	"""Target de compactación relativo a las ideas (floor 800, cap 2.400)."""
+	n = count_hub_ideas(summary)
+	per = max(1, int(getattr(cfg, "SLEEP_HUB_SUMMARY_TARGET_CHARS_PER_IDEA", 200) or 200))
+	floor = max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_TARGET_CHARS", 800) or 800))
+	cap = max(floor, int(getattr(cfg, "SLEEP_HUB_SUMMARY_TARGET_CHARS_MAX", 2400) or 2400))
+	return max(floor, min(cap, n * per))
+
+
 def _hub_summary_target() -> int:
 	return max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_TARGET_CHARS", 800) or 800))
 
@@ -1181,7 +1216,7 @@ def synthesize_hub_v2(
 	reduce_budget = min(budget, max(500, int(getattr(cfg, "SLEEP_HUB_MASTER_INPUT_CHARS", 3000) or 3000)))
 	reduce_pack = max(500, reduce_budget - 96)
 	max_chunks = int(getattr(cfg, "SLEEP_HUB_MAX_CHUNKS_PER_BATCH", 0) or 0)
-	summary_target = max(200, int(getattr(cfg, "SLEEP_HUB_SUMMARY_TARGET_CHARS", 800) or 800))
+	summary_target = _hub_summary_target_chars("")
 	# La raíz se pasa más que las partes (medido 2026-11-20: 1035 con target 800).
 	root_target = max(200, int(getattr(cfg, "SLEEP_HUB_ROOT_TARGET_CHARS", 700) or 700))
 	compact_attempts = max(0, int(getattr(cfg, "SLEEP_HUB_SUMMARY_COMPACT_ATTEMPTS", 2) or 0))
@@ -1318,7 +1353,25 @@ def synthesize_hub_v2(
 			logger.warning(f"[HUB-V2] LLM call failed ({e}).")
 			return ""
 
-	compaction_stats = {"calls": 0, "latency_s": 0.0}
+	# El total (`calls`) no dice QUÉ campo se compactó: summary, textura,
+	# partición de textura y reescritura de idioma comparten contador. Un
+	# veredicto de rechazo por summary no puede leerse con ese total (medido
+	# 2026-11-22: `compaction_calls=3` con el summary intacto). Por eso cada
+	# llamada incrementa también su campo.
+	compaction_stats = {
+		"calls": 0,
+		"latency_s": 0.0,
+		"summary_calls": 0,
+		"texture_calls": 0,
+		"texture_split_calls": 0,
+		"language_calls": 0,
+	}
+
+	def _count_compaction(kind: str, elapsed: float) -> None:
+		compaction_stats["calls"] += 1
+		compaction_stats["latency_s"] += elapsed
+		key = f"{kind}_calls"
+		compaction_stats[key] = compaction_stats.get(key, 0) + 1
 
 	def _compact_with(text: str, system_prompt: str, target: int, field: str) -> str:
 		"""Reescribe por SÍNTESIS (nunca recorta) para acercar el texto al target."""
@@ -1327,8 +1380,7 @@ def synthesize_hub_v2(
 		system = system_prompt.replace("{target}", str(target))
 		t0 = time.time()
 		content = _call(system, text).strip()
-		compaction_stats["calls"] += 1
-		compaction_stats["latency_s"] += time.time() - t0
+		_count_compaction(field, time.time() - t0)
 		if not content:
 			return text
 		if content.startswith("{"):
@@ -1350,8 +1402,7 @@ def synthesize_hub_v2(
 		system = texture_split_prompt.replace("{target}", str(target))
 		t0 = time.time()
 		content = _call(system, text).strip()
-		compaction_stats["calls"] += 1
-		compaction_stats["latency_s"] += time.time() - t0
+		_count_compaction("texture_split", time.time() - t0)
 		if not content:
 			return None
 		match = re.search(r"\{[\s\S]*\}", content)
@@ -1435,8 +1486,7 @@ def synthesize_hub_v2(
 		system = language_rewrite_prompt.replace("{target}", str(summary_target))
 		t0 = time.time()
 		content = _call(system, text).strip()
-		compaction_stats["calls"] += 1
-		compaction_stats["latency_s"] += time.time() - t0
+		_count_compaction("language", time.time() - t0)
 		if not content:
 			return text
 		if content.startswith("{"):
@@ -1462,6 +1512,7 @@ def synthesize_hub_v2(
 		current = original
 		summary_compacted = False
 		for _ in range(compact_attempts):
+			summary_target = _hub_summary_target_chars(current)
 			if len(current) <= summary_target:
 				break
 			compacted = _compact_with(current, compact_system_prompt, summary_target, "summary")
@@ -1500,6 +1551,12 @@ def synthesize_hub_v2(
 		hub["truncated"] = False
 		hub["output_chars"] = body_len + texture_len + 1
 		hub["compaction_calls"] = compaction_stats["calls"]
+		# Traza por campo: el total no distingue «el summary se reintentó N
+		# veces» de «las N llamadas fueron de textura» (COMPACT-TRACE-001).
+		hub["summary_compaction_calls"] = compaction_stats["summary_calls"]
+		hub["texture_compaction_calls"] = compaction_stats["texture_calls"]
+		hub["texture_split_calls"] = compaction_stats["texture_split_calls"]
+		hub["language_rewrite_calls"] = compaction_stats["language_calls"]
 		hub["compaction_latency_s"] = round(compaction_stats["latency_s"], 2)
 		# Auditoría del híbrido: modelo/prompt efectivos de la llamada maestra.
 		hub["large_path"] = bool(large_used["flag"])

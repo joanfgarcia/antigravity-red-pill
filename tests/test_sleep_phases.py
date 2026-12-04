@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 from red_pill.metabolism.phases import ErosionPhase, EvolutionPhase, HubSynthesisPhase, SleepContext, WashoutPhase
-from red_pill.metabolism.sleep import perform_sleep_cycle
+from red_pill.metabolism.sleep import finalize_sleep_cycle, perform_sleep_cycle
 
 CONS = "red_pill.metabolism.phases.consolidation"
 MAINT = "red_pill.metabolism.phases.maintenance_phases"
@@ -166,6 +166,34 @@ def test_runner_clears_vram_busy_on_real_cycle():
 		hubs.assert_called_once()
 		cleared = [c.args[1] for c in clear.call_args_list]
 		assert "vram_busy" in cleared
+
+
+def test_finalize_keeps_local_llm_pain_raised_by_this_cycle():
+	"""El ciclo que difiere los hubs no puede evaporar el dolor que él mismo deja."""
+	ctx = SleepContext(memory_manager=MagicMock())
+	ctx.llm_offline = True
+	ctx.update_status = MagicMock()
+	with (
+		patch("red_pill.core.notifier.SovereignNotifier.clear_bunker_signal") as clear,
+		patch("red_pill.metabolism.sleep.get_event_bus"),
+	):
+		finalize_sleep_cycle(ctx)
+	cleared = [c.args[1] for c in clear.call_args_list]
+	assert "local_llm_offline" not in cleared
+	assert "ariadne_thread_running" in cleared
+
+
+def test_finalize_clears_local_llm_pain_after_a_healthy_cycle():
+	"""Un ciclo sano sí entierra el dolor de un ciclo anterior."""
+	ctx = SleepContext(memory_manager=MagicMock())
+	ctx.update_status = MagicMock()
+	with (
+		patch("red_pill.core.notifier.SovereignNotifier.clear_bunker_signal") as clear,
+		patch("red_pill.metabolism.sleep.get_event_bus"),
+	):
+		finalize_sleep_cycle(ctx)
+	cleared = [c.args[1] for c in clear.call_args_list]
+	assert "local_llm_offline" in cleared
 
 
 # ── EphemeralServer lifecycle ───────────────────────────────────────────────────

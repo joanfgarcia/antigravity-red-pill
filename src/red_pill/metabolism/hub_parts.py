@@ -16,12 +16,16 @@ Regla (contrato MEM-011):
 
 from __future__ import annotations
 
+import json
+import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import red_pill.config as cfg
 from red_pill.memento.agentic.fragments import work_units
 from red_pill.memento.polaroid_pack import (
 	oversized_polaroids,
@@ -29,6 +33,7 @@ from red_pill.memento.polaroid_pack import (
 )
 
 _REF_RE = re.compile(r"#l(\d+)-(\d+)")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,139 @@ class PartPlan:
 def part_point_id(collection: str, session_id: str, part_key: str) -> str:
 	"""Id determinista de la parte (uuid5). Cambia con `part_key`, no con el cuerpo."""
 	return str(uuid.uuid5(uuid.NAMESPACE_URL, f"hub-part:{collection}:{session_id}:{part_key}"))
+
+
+def _write_root_pointer(
+	memory_manager: Any,
+	collection: str,
+	session_id: str,
+	parts: Sequence["PartPlan"],
+	*,
+	point_id: Optional[str] = None,
+) -> str:
+	"""Raíz = índice mecánico de partes (sin LLM, ≤1.000, vector cero).
+
+	2026-12-03: el root free-summary de una sesión partida no cabe en el hard
+	(20 ideas/4.973 en `ses_ec840…`). El root no es una idea: es el nodo que
+	navega las partes. `content` = título + `Partes: [keys]`; las partes son los
+	hubs buscables; el root entra con vector cero (no compite en recall).
+	"""
+	from qdrant_client.http import models
+
+	from red_pill.metabolism.hub_synthesis import HUB_NODE_TYPE, hub_input_hash, hub_point_id
+
+	keys = [part.part_key for part in parts]
+	title = f"Sesión {session_id} — {len(keys)} partes"
+	content = f"{title}\nPartes: " + ", ".join(keys[:5]) + (" …" if len(keys) > 5 else "")
+	content = content[:1000]
+	now = time.time()
+	pid = point_id or hub_point_id(collection, session_id)
+	part_ids = [part_point_id(collection, session_id, key) for key in keys]
+	ihash = hub_input_hash(part_ids)
+	payload: Dict[str, Any] = {
+		"node_type": HUB_NODE_TYPE,
+		"lazarus_phase": HUB_NODE_TYPE,
+		"hub_key": f"{collection}:{session_id}",
+		"hub_input_hash": ihash,
+		"hub_role": "root",
+		"hub_pointer": True,
+		"hub_depth": 2,
+		"session_id": session_id,
+		"origin": "memento_hub",
+		"hub_title": title,
+		"content": content,
+		"hub_members_count": len(keys),
+		"hub_partitions": keys,
+		"hub_partition_count": len(keys),
+		"hub_hierarchical": True,
+		"hub_input_chars": sum(int(part.chars) for part in parts),
+		"hub_migration_blocked": False,
+		"hub_migration_blocked_reason": "",
+		"hub_members_checked_at": now,
+		"hub_snapshot_ts": now,
+		"hub_truncated": False,
+		"hub_summary_compacted": False,
+		"hub_summary_over_budget": False,
+		"hub_summary_language_rewritten": False,
+		"hub_summary_lang_mismatch": False,
+		"hub_title_over_target": False,
+		"hub_texture_over_target": False,
+		"hub_texture_compacted": False,
+		"hub_texture_split": False,
+		"hub_texture_split_fallback": False,
+		"hub_output_chars": len(content),
+		"hub_compaction_calls": 0,
+		"hub_summary_compaction_calls": 0,
+		"hub_texture_compaction_calls": 0,
+		"hub_language_rewrite_calls": 0,
+		"hub_compaction_latency_s": 0.0,
+		"hub_partial_cache_hits": 0,
+		"hub_partial_cache_total": 0,
+		"hub_large_path": False,
+		"hub_model": "",
+		"hub_prompt_file": "",
+		"hub_synth_version": 3,
+	}
+	vector = [0.0] * int(getattr(cfg, "VECTOR_SIZE", 384) or 384)
+	memory_manager.client.upsert(
+		collection_name=collection,
+		points=[models.PointStruct(id=pid, vector=vector, payload=payload)],
+		wait=True,
+	)
+	return "written"
+
+
+def _blocked_path() -> Path:
+	from red_pill.core.paths import get_state_dir
+
+	return Path(get_state_dir()) / "hub_synthesis_blocked.json"
+
+
+def _load_blocked() -> Dict[str, Any]:
+	try:
+		data = json.loads(_blocked_path().read_text(encoding="utf-8"))
+		return data if isinstance(data, dict) else {}
+	except Exception:
+		return {}
+
+
+def _save_blocked(data: Dict[str, Any]) -> None:
+	try:
+		path = _blocked_path()
+		path.parent.mkdir(parents=True, exist_ok=True)
+		tmp = path.with_suffix(".tmp")
+		tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+		tmp.replace(path)
+	except Exception as exc:  # noqa: BLE001 — best-effort, nunca tumba el sueño
+		logger.debug(f"[HUBS] no se pudo guardar blocked: {exc}")
+
+
+def _mark_blocked(collection: str, session_id: str, part_key: Optional[str], reason: str, detail: Optional[Dict[str, Any]] = None) -> None:
+	data = _load_blocked()
+	key = f"{collection}:{session_id}" + (f":{part_key}" if part_key else "")
+	data[key] = {"collection": collection, "session_id": session_id, "part_key": part_key, "reason": reason, "detail": detail or {}, "at": time.time()}
+	_save_blocked(data)
+	logger.warning(f"[HUBS] BLOCKED {key}: {reason}")
+
+
+def _is_blocked(collection: str, session_id: str, part_key: Optional[str] = None) -> bool:
+	data = _load_blocked()
+	if f"{collection}:{session_id}" in data:
+		return True
+	if part_key is not None and f"{collection}:{session_id}:{part_key}" in data:
+		return True
+	return False
+
+
+def _has_blocked_part(collection: str, session_id: str) -> bool:
+	"""True si CUALQUIER parte de la sesión está bloqueada.
+
+	Una parte bloqueada por el global impide cerrar la raíz: reintentar la
+	sesión paga la misma síntesis para el mismo veredicto. El bloqueo es
+	reversible (fichero de estado), pero mientras viva el inventario la salta.
+	"""
+	prefix = f"{collection}:{session_id}:"
+	return any(key.startswith(prefix) for key in _load_blocked())
 
 
 def polaroids_for_session(session_id: str, root: Optional[Path] = None) -> List[PolaroidRange]:
@@ -196,58 +334,37 @@ def synthesize_parts(
 	partes ya escritas se quedan; la sesión se reintenta el ciclo siguiente. Nunca
 	se marca una hoja con un padre que no existe.
 	"""
+	from red_pill.metabolism.distiller import HubBudgetError
 	from red_pill.metabolism.hub_synthesis import _synthesize_one
 
 	plan = plan_session_parts(session_id, members, budget)
 	if not plan["needs_parts"]:
 		return "no_parts"
 
-	root_members: List[Tuple[Any, Dict[str, Any]]] = []
 	for part in plan["parts"]:
 		if not part.members:
 			continue
 		pid = part_point_id(collection, session_id, part.part_key)
-		result = _synthesize_one(
-			memory_manager,
-			collection,
-			session_id,
-			part.members,
-			synthesizer,
-			affect_fn,
-			force=force,
-			failure_reasons=failure_reasons,
-			point_id=pid,
-			hub_role="part",
-			part_key=part.part_key,
-		)
+		try:
+			result = _synthesize_one(
+				memory_manager,
+				collection,
+				session_id,
+				part.members,
+				synthesizer,
+				affect_fn,
+				force=force,
+				failure_reasons=failure_reasons,
+				point_id=pid,
+				hub_role="part",
+				part_key=part.part_key,
+			)
+		except HubBudgetError as exc:
+			_mark_blocked(collection, session_id, part.part_key, "summary_over_global", {"error": str(exc)[:300]})
+			logger.warning(f"[HUBS] parte {part.part_key} bloqueada en {collection}:{session_id}: {exc}")
+			return "failed"
 		if result == "failed":
 			return "failed"
-		created = min(
-			(float((payload or {}).get("created_at") or 0.0) for _, payload in part.members),
-			default=0.0,
-		)
-		root_members.append(
-			(
-				pid,
-				{
-					"content": f"Parte {part.part_key}",
-					"session_id": session_id,
-					"created_at": created,
-					"hub_role": "part",
-					"part_key": part.part_key,
-				},
-			)
-		)
-	if len(root_members) < 2:
+	if len(plan["parts"]) < 2:
 		return "no_parts"
-	return _synthesize_one(
-		memory_manager,
-		collection,
-		session_id,
-		root_members,
-		synthesizer,
-		affect_fn,
-		force=force,
-		failure_reasons=failure_reasons,
-		hub_role="root",
-	)
+	return _write_root_pointer(memory_manager, collection, session_id, plan["parts"])

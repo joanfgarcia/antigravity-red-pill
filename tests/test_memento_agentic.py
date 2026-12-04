@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import yaml
 
 from red_pill.memento.agentic import (
 	ANNOTATE_SOCIAL_SYSTEM,
@@ -20,6 +21,12 @@ from red_pill.memento.agentic import (
 )
 from red_pill.memento.registry import MementoRegistry
 from red_pill.memento.render import compute_hash, extract_body, render_session, write_session
+
+
+def _fm(text: str) -> dict:
+	"""Frontmatter como dict. Desde AD-151 los escalares van citados (JSON/YAML):
+	comparar el texto crudo confunde comillas con contenido."""
+	return yaml.safe_load(text.split("---")[1]) or {}
 
 
 @pytest.fixture(autouse=True)
@@ -140,12 +147,14 @@ def test_run_agentic_writes_distill_refine_and_stamps_significance(tmp_path):
 	assert len(refine_files) == 1 and refine_files[0].name == "001-idea-nica-de-prueba.md"
 
 	distill_text = distill_files[0].read_text(encoding="utf-8")
-	assert "source_lines: memento/index.md#l" in distill_text and "title: Panel adversarial de prueba" in distill_text
+	dfm = _fm(distill_text)
+	assert dfm["source_lines"].startswith("memento/index.md#l") and dfm["title"] == "Panel adversarial de prueba"
 	record = json.loads((session_dir / "_session.json").read_text(encoding="utf-8"))
 	assert record["stages"]["distill"]["sections"] == 1
 	assert record["stages"]["distill"]["prompt_version"]
 	refine_text = refine_files[0].read_text(encoding="utf-8")
-	assert "significance: 0.80" in refine_text and "distill_ref: distill/001-panel-adversarial-de-prueba.md" in refine_text
+	rfm = _fm(refine_text)
+	assert float(rfm["significance"]) == 0.8 and rfm["distill_ref"] == "distill/001-panel-adversarial-de-prueba.md"
 
 	# El sello en frontmatter NO mueve el cuerpo (contrato §4.5.1)
 	index_text = (session_dir / "memento" / "index.md").read_text(encoding="utf-8")
@@ -230,6 +239,85 @@ def test_pending_agentic_omite_anotadas_frescas_con_from_raw(tmp_path, monkeypat
 
 	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", False)
 	assert pending_agentic(registry, root=root) == [("opencode", "opencode:s1", "missing")]
+
+
+def test_pending_agentic_ignora_el_flag_fantasma_si_la_sesion_es_fresca(tmp_path, monkeypatch):
+	"""El flag `annotate_pending` lo pone distill y nada lo limpia al cerrar por
+	partes: una sesión fresca quedaba reencolada cada noche (dd2a82, 1-dic)."""
+	import json as _json
+
+	import red_pill.config as cfg
+	from red_pill.memento.agentic import annotate_prompt_version, pending_agentic
+
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", True)
+	root, registry, rendered = _tree_with_session(tmp_path)
+	annotate_dir = root / rendered.dir_rel / "annotate"
+	annotate_dir.mkdir(parents=True, exist_ok=True)
+	(annotate_dir / "_meta.json").write_text(
+		_json.dumps({"annotate_prompt_version": annotate_prompt_version(), "engine": "granite_8b", "notas": 2}),
+		encoding="utf-8",
+	)
+	entry = registry.state["registry"]["opencode"]["opencode:s1"]
+	entry["agentic"] = {
+		**(entry.get("agentic") or {}),
+		"hash": rendered.memento_hash,
+		"distill_hash": rendered.memento_hash,
+		"annotate_pending": True,
+	}
+	assert pending_agentic(registry, root=root, phase="annotate") == []
+
+
+def test_pending_agentic_hoja_herida_vuelve_a_la_cola_sin_phase(tmp_path, monkeypatch):
+	"""2026-12-03: el discover del nocturno corre sin `phase="annotate"`.
+
+	Una sesión con el hash al día y una hoja degradada (S-06) quedaba fuera de
+	la cola: `_annotate_fresh` negaba la frescura, pero esa comprobación solo se
+	evaluaba en la rama `phase == "annotate"`. `e87060c6` bloqueó `close-parts`
+	cada noche con los intentos congelados en 2 de 3.
+	"""
+	import red_pill.config as cfg
+
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_FROM_RAW", True)
+
+	def transport(system, user, max_tokens):
+		if system == ANNOTATE_WORK_SYSTEM:
+			return json.dumps(
+				[
+					{
+						"title": "Fix del endpoint",
+						"text": "Joan me pide el fix del endpoint y le explico el plan.",
+						"significance": 0.9,
+						"emotion": "cyan",
+						"intensity": 0.6,
+						"theme": "fix",
+						"relics": [],
+					}
+				]
+			)
+		if system == ANNOTATE_SOCIAL_SYSTEM:
+			return "[]"
+		if system == DUAL_SCORE_SYSTEM:
+			return json.dumps([{"i": 0, "work_score": 0.9, "social_score": 0.1}])
+		return json.dumps({"title": "Panel de prueba", "summary": "Resumen denso.", "keywords": ["memento"]})
+
+	root, registry, rendered = _tree_with_session(tmp_path)
+	run_agentic(root, registry, [("opencode", "opencode:s1")], transport)
+	assert pending_agentic(registry, root=root) == []
+
+	parts = root / rendered.dir_rel / "annotate" / "_parts"
+	parts.mkdir(parents=True, exist_ok=True)
+	(parts / "cycle-001__part-01.json").write_text(
+		json.dumps(
+			{
+				"part": "cycle-001/part-01",
+				"degraded": True,
+				"failed_units": ["0001-0044"],
+				"tries": {"0001-0044": 1},
+			}
+		),
+		encoding="utf-8",
+	)
+	assert pending_agentic(registry, root=root) == [("opencode", "opencode:s1", "annotate")]
 
 
 def test_pending_agentic_redistill_since_filtra_lo_ya_reprocesado(tmp_path):
@@ -514,9 +602,10 @@ def test_distill_session_fragments_long_work_unit(tmp_path):
 	distill_dir = root / dir_rel / "distill"
 	for s in frags:
 		text = (distill_dir / s["file"]).read_text(encoding="utf-8")
-		assert f"fragment: {s['fragment']}" in text
-		assert f"fragments_total: {total}" in text
-		assert f"fragment_of: {s['nnn']}" in text
+		fm = _fm(text)
+		assert str(fm["fragment"]) == str(s["fragment"])
+		assert int(fm["fragments_total"]) == int(total)
+		assert str(fm["fragment_of"]) == str(s["nnn"])
 
 
 # --- Fase 4 §5.4.2: refine multi-idea (M destills → N ideas) ---
@@ -642,16 +731,44 @@ def test_trazabilidad_engine_y_prompt_version(tmp_path, monkeypatch):
 	sd = root / rendered.dir_rel
 	distill_text = next((sd / "distill").glob("*.md")).read_text(encoding="utf-8")
 	refine_text = next((sd / "refine").glob("*.md")).read_text(encoding="utf-8")
-	assert "engine: Granite-4.1-8B-Q4_K_M.gguf" in distill_text
-	assert "prompt_version: d123" in distill_text
-	assert "engine: Granite-4.1-8B-Q4_K_M.gguf" in refine_text
-	assert "prompt_version: r456" in refine_text
+	assert _fm(distill_text)["engine"] == "Granite-4.1-8B-Q4_K_M.gguf"
+	assert _fm(distill_text)["prompt_version"] == "d123"
+	assert _fm(refine_text)["engine"] == "Granite-4.1-8B-Q4_K_M.gguf"
+	assert _fm(refine_text)["prompt_version"] == "r456"
 
 	# el registry también lo guarda
 	run_agentic(root, _registry, [("opencode", "opencode:s1")], fake_transport())
 	ag = _registry.get("opencode", "opencode:s1")["agentic"]
 	assert ag["engine"] == "Granite-4.1-8B-Q4_K_M.gguf"
 	assert "distill_prompt_version" in ag and "refine_prompt_version" in ag
+
+
+def test_distill_sella_el_motor_de_la_respuesta_no_el_cacheado(tmp_path, monkeypatch):
+	"""2026-11-26: primer día del carril 2.5. El proceso arranca mientras el daemon
+	aún sirve granite, así que `/v1/models` (cacheado por `engine_id`) mentía y la
+	nota se sellaba como `granite_4_2_8b`. El sello debe salir de la RESPUESTA."""
+	import red_pill.config as cfg
+	from red_pill.memento import agentic
+	from red_pill.memento.agentic import distill_session
+
+	monkeypatch.setattr(cfg, "MEMENTO_DISTILL_REUSE_ENABLED", True)
+	monkeypatch.setattr(agentic.runtime, "engine_id", lambda *a, **k: "granite_4_2_8b")
+	monkeypatch.setattr(agentic.runtime, "distill_prompt_version", lambda: "d123")
+	monkeypatch.setattr(agentic.runtime, "_LAST_SERVED", None)
+
+	root, _registry, rendered = _tree_with_session(tmp_path)
+	inner = fake_transport()
+
+	def transport(system, user, max_tokens):
+		out = inner(system, user, max_tokens)
+		agentic.runtime._note_served_model("bonsai_25_27b_distill")
+		return out
+
+	distill_session(root, rendered.dir_rel, "opencode:s1", "opencode", transport)
+	text = next((root / rendered.dir_rel / "distill").glob("*.md")).read_text(encoding="utf-8")
+	assert _fm(text)["engine"] == "bonsai_25_27b_distill"
+	meta = json.loads((root / rendered.dir_rel / "distill" / "_meta.json").read_text(encoding="utf-8"))
+	assert all(u["engine"] == "bonsai_25_27b_distill" for u in meta["units"].values())
 
 
 def test_refine_session_multi_idea(tmp_path):
@@ -705,10 +822,11 @@ def test_refine_session_multi_idea(tmp_path):
 	assert files == ["001-refactor-del-endpoint-de-auth.md", "001-reflexi-n-sobre-el-descanso.md"]
 
 	text = (refine_dir / "001-reflexi-n-sobre-el-descanso.md").read_text(encoding="utf-8")
-	assert "distill_ref: distill/001-b.md" in text  # fragment_ref=2 → origen del 2º fragment
-	assert "fragment_ref: 2" in text
-	assert "significance: 0.60" in text
-	assert "category_score: 0.50" in text  # default del curador si no lo puntúa
+	fm = _fm(text)
+	assert fm["distill_ref"] == "distill/001-b.md"  # fragment_ref=2 → origen del 2º fragment
+	assert int(fm["fragment_ref"]) == 2
+	assert float(fm["significance"]) == 0.6
+	assert float(fm["category_score"]) == 0.5  # default del curador si no lo puntúa
 
 
 def test_refine_session_filters_below_min(tmp_path):
@@ -757,8 +875,8 @@ def test_refine_preserva_sello_de_ascension_en_redistill(tmp_path):
 
 	refine_session(root, rendered.dir_rel, "opencode:s1", "opencode", sections, [], _alta, min_significance=0.3)
 	text = next((root / rendered.dir_rel / "refine").glob("*.md")).read_text(encoding="utf-8")
-	assert "ascended: true" in text
-	assert "ascended_to: work_memories" in text
+	assert _fm(text)["ascended"] is True
+	assert _fm(text)["ascended_to"] == "work_memories"
 
 
 def test_refine_no_preserva_sello_si_cambia_source_lines(tmp_path):
@@ -776,7 +894,7 @@ def test_refine_no_preserva_sello_si_cambia_source_lines(tmp_path):
 
 	refine_session(root, rendered.dir_rel, "opencode:s1", "opencode", s2, [], _alta, min_significance=0.3)
 	text = next((root / rendered.dir_rel / "refine").glob("*.md")).read_text(encoding="utf-8")
-	assert "ascended: false" in text
+	assert _fm(text)["ascended"] is False
 
 
 def test_refine_preserva_sello_por_idea_en_mismo_source_lines(tmp_path):
@@ -1074,3 +1192,37 @@ def test_pending_agentic_fase_annotate_solo_pide_notas(tmp_path, monkeypatch):
 	# Sin `agentic` no hay nada que anotar (falta la fase de polaroids).
 	root2, registry2, _ = _tree_with_session(tmp_path / "otro")
 	assert pending_agentic(registry2, root=root2, phase="annotate") == []
+
+
+def test_is_llm_connection_error_detecta_503_y_vram():
+	"""Ciclo 8a315ef2 (2026-11-27): el daemon contestaba 200 en /v1/models pero no
+	podía cargar el modelo (503 «VRAM insuficiente / ningún KV cabe»). Eso es
+	entorno, no un fallo de la sesión: debe contar para el deferral."""
+	import requests
+
+	from red_pill.memento.agentic import _is_llm_connection_error
+
+	resp = requests.Response()
+	resp.status_code = 503
+	err = requests.HTTPError("503 Server Error: Service Unavailable for url: http://127.0.0.1:8760/v1/chat/completions", response=resp)
+	assert _is_llm_connection_error(err)
+	assert _is_llm_connection_error(Exception("503 Server Error: Service Unavailable"))
+	assert _is_llm_connection_error(
+		Exception("VRAM insuficiente para 'bonsai_25_27b_distill': ningún KV cabe a ctx=16384 con 3290 MB libres")
+	)
+	assert _is_llm_connection_error(Exception("No usable device in ['gpu']"))
+	assert not _is_llm_connection_error(Exception("JSON inválido del LLM"))
+
+
+def test_run_agentic_difiere_con_un_solo_target_si_falta_vram(tmp_path):
+	"""El fan-out del nocturno corre UN proceso por sesión (`--target`): un solo
+	503/VRAM debe abortar con deferral, no esperar tres sesiones que no existen."""
+	root, registry, _rendered = _tree_with_session(tmp_path)
+
+	def vram_down(system, user, max_tokens):
+		raise Exception("VRAM insuficiente para 'bonsai_25_27b_distill': ningún KV cabe a ctx=16384")
+
+	stats = run_agentic(root, registry, [("opencode", "opencode:s1")], vram_down)
+	assert stats.get("aborted_llm_down") is True
+	assert stats["processed"] == 0
+	assert "VRAM" in str(stats.get("defer_reason") or "")

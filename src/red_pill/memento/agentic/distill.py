@@ -174,6 +174,10 @@ def _distill_unit(
 		else:
 			prompt = prompts.render("distill_user_opening", content=frag_text)
 		raw = transport(prompts.system("distill_user_opening") or "", prompt, runtime.distill_max_tokens())
+		# El motor que MANDA es el de la respuesta: `/v1/models` puede devolver
+		# todavía el modelo anterior (bug 2026-11-26: 2.5 destilando y la nota
+		# sellada como granite). Ver `runtime.served_engine`.
+		engine = runtime.served_engine() or engine
 		if runtime.is_degraded(raw):
 			degraded = True
 		parsed = runtime._extract_json(raw) or {}
@@ -239,7 +243,9 @@ def _refresh_unit(
 
 	nnn, ref = unit.nnn, unit.ref
 	unit_key = unit.key
-	engine = runtime.engine_id()
+	# Un reuso no llama al modelo: el motor que generó las notas es el del
+	# manifest, no lo que el daemon tenga cargado ahora.
+	engine = entry.get("engine") or runtime.engine_id()
 	prompt_version = runtime.distill_prompt_version()
 	sections: List[Dict[str, Any]] = []
 	filenames: List[str] = []
@@ -251,8 +257,11 @@ def _refresh_unit(
 			fm, body = parse_refine(old_path.read_text(encoding="utf-8"))
 		except Exception:
 			continue
-		title = str(fm.get("title") or f"Sección {nnn}")[:80]
-		slug = slugify_title(title)
+		# NO se trunca al reusar: truncar cambia el slug y renombra el fichero
+		# sin motivo, rompiendo el `distill_ref` de las notas ya escritas
+		# (medido: 26 refs rotas en un append de la gigante, 1-dic).
+		title = str(fm.get("title") or f"Sección {nnn}")
+		slug = slugify_title(title, max_len=120)
 		keywords = [str(k) for k in _as_list(fm.get("keywords"))][:8]
 		fragment = fm.get("fragment")
 		fragments_total = fm.get("fragments_total")
@@ -280,9 +289,18 @@ def _refresh_unit(
 			degraded=False,
 		)
 		new_path = distill_dir / filename
-		if new_path != old_path:
+		renombrado = new_path != old_path and old_name.split("-", 1)[0] != nnn
+		if renombrado:
+			# Sólo se renombra si cambió el `nnn` (split insertado en medio): el
+			# nombre es a la vez identidad y referencia. Se reapuntan las notas.
 			old_path.unlink(missing_ok=True)
+		if not renombrado and new_path != old_path:
+			# Mismo nnn: se conserva el nombre viejo (el slug es cosmético).
+			new_path = old_path
+			filename = old_name
 		new_path.write_text(f"{_frontmatter_block(fields)}\n\n{body}\n", encoding="utf-8")
+		if renombrado:
+			_retarget_note_refs(distill_dir.parent, old_name, filename)
 		filenames.append(filename)
 		sections.append(
 			{
@@ -319,7 +337,14 @@ def _can_reuse(
 	if entry.get("prompt_version") != prompt_version:
 		return False
 	if entry.get("engine") != engine:
-		return False
+		# Un cambio de motor no invalida el contenido ya destilado. Antes se
+		# re-sintetizaba la sesión entera en el siguiente pase (medido: 714 s y
+		# 6 polaroids rehechas en un append de 3k). La sección nueva sí usa el
+		# motor vigente; el manifiesto conserva el del origen.
+		import red_pill.config as cfg
+
+		if not bool(getattr(cfg, "MEMENTO_DISTILL_REUSE_ON_ENGINE_CHANGE", True)):
+			return False
 	if entry.get("fragment_max_chars") != max_chars:
 		return False
 	if entry.get("fragment_overlap") != overlap:
@@ -328,6 +353,30 @@ def _can_reuse(
 	if not files:
 		return False
 	return all((distill_dir / f).exists() for f in files)
+
+
+def _retarget_note_refs(session_dir: Path, old_name: str, new_name: str) -> int:
+	"""Reapunta `distill_ref` de las notas cuando una polaroid cambia de nombre.
+
+	El nombre de la polaroid es también su referencia: renombrarla sin esto deja
+	26 notas con un ref colgando (medido en un append de la gigante, 1-dic).
+	"""
+	ann = session_dir / "annotate"
+	if not ann.is_dir():
+		return 0
+	old_ref = f"distill/{old_name}"
+	new_ref = f"distill/{new_name}"
+	tocados = 0
+	for note in ann.glob("*.md"):
+		try:
+			text = note.read_text(encoding="utf-8")
+		except OSError:
+			continue
+		if old_ref not in text:
+			continue
+		note.write_text(text.replace(old_ref, new_ref), encoding="utf-8")
+		tocados += 1
+	return tocados
 
 
 def _distill_reusing(
@@ -368,7 +417,7 @@ def _distill_reusing(
 			new_units[unit_key] = {
 				"content_hash": content_hash,
 				"prompt_version": prompt_version,
-				"engine": engine,
+				"engine": new_units[unit_key].get("engine") or engine,
 				"fragment_max_chars": max_chars,
 				"fragment_overlap": overlap,
 				"degraded": False,
@@ -377,6 +426,7 @@ def _distill_reusing(
 		else:
 			unit_sections, filenames, degraded = _distill_unit(distill_dir, unit, session_id, source, transport, max_chars, overlap, reuse_mode=True)
 			sections.extend(unit_sections)
+			engine = runtime.served_engine() or engine
 			new_units[unit_key] = {
 				"content_hash": content_hash,
 				"prompt_version": prompt_version,
@@ -458,7 +508,7 @@ def distill_session(
 		dir_rel,
 		"distill",
 		{
-			"engine": runtime.engine_id(),
+			"engine": runtime.served_engine(),
 			"prompt_version": runtime.distill_prompt_version(),
 			"sections": len(sections),
 			"distilled_at": datetime.now(timezone.utc).isoformat(),

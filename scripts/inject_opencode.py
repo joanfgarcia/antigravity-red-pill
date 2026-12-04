@@ -120,8 +120,11 @@ from inject_anchor import (  # noqa: E402
 	BLOCK_ANCHORS,
 	BLOCK_VERSION,
 	OPENCODE_INSTRUCTIONS_FILE,
+	anchor_seed_path,
+	anchor_variant,
 	ide_call_vars,
 	ide_seed_path,
+	prune_retired_blocks,
 	remove_block,
 	splice_block,
 )
@@ -187,14 +190,18 @@ def write_instructions(instructions_path: str, seeds_dir: str, variables: dict, 
 		)
 
 	for anchor in anchor_names:
-		# Per-IDE seed override (seeds/opencode/anchors/<anchor>.md) wins; else generic.
-		seed_path = ide_seed_path(seeds_dir, "opencode", anchor)
+		# Override de opencode > variante `hook` (opencode inyecta la identidad) > genérico.
+		seed_path = anchor_seed_path(seeds_dir, "opencode", anchor, anchor_variant("opencode"))
 		raw = _read_seed(seed_path)
 		body = subst(raw, ide_vars)
 		status = splice_block(instructions_path, anchor, body, BLOCK_VERSION[anchor], backup=backup, update=update)
 		if status not in ("unchanged",):
 			changed += 1
 		logger.info(f"✓ opencode:{anchor} [{instructions_path}] → {status}")
+
+	for anchor in prune_retired_blocks(instructions_path, backup=backup):
+		changed += 1
+		logger.info(f"✓ opencode:{anchor} [{instructions_path}] → retirado (ancla fuera del roster)")
 
 	return changed
 

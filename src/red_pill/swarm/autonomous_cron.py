@@ -35,6 +35,11 @@ _PI_SESSION_ID = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 # Registro del último despertar (lo escribe `agent_worker` al abrir/cerrar el run).
 AWAKENING_STATE_FILE = "last_awakening.json"
 
+# OpenCode V2 (2.4.x) movió las sesiones a `session_v2`: la tabla `session` que
+# leía el gate quedó congelada y una sesión viva del Operador ya no contaba como
+# presencia. Se consultan ambas (V2 primero); `time_updated` viene en ms en V2.
+_OPENCODE_SESSION_TABLES = ("session_v2", "session")
+
 # Tolerancia entre el touch del handshake y el cierre registrado del despertar:
 # el bridge escribe el estado al terminar, pero el último turno pudo tocar el
 # fichero unos segundos antes (o después, si el cierre tarda).
@@ -57,6 +62,43 @@ def _newest_age(paths):
 		if newest is None or age < newest:
 			newest = age
 	return newest
+
+
+def _age_seconds(ts, now):
+	"""Edad (s) de un timestamp de OpenCode, tolerando ms (V2) y s (legacy)."""
+	if not isinstance(ts, (int, float)):
+		return None
+	return now - (ts / 1000.0 if ts > 10**11 else float(ts))
+
+
+def _fresh_opencode_sessions(now, idle_seconds):
+	"""Edades de las sesiones de OpenCode que NO son de un despertar.
+
+	`None` = no hay base legible (el llamante cae al mtime de la BD/WAL);
+	lista = edades de las sesiones frescas del Operador (vacía = sin presencia).
+	La tabla `session_v2` es la de OpenCode V2; `session` se conserva como
+	legado para instalaciones sin migrar.
+	"""
+	db = OPENCODE_DATA_DIR / "opencode.db"
+	if not db.exists():
+		return None
+	origins = read_opencode_origins()
+	con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+	try:
+		tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+		ages = []
+		for table in _OPENCODE_SESSION_TABLES:
+			if table not in tables:
+				continue
+			for sid, ts in con.execute(f"SELECT id, time_updated FROM {table} ORDER BY time_updated DESC LIMIT 200"):
+				if origins.get(sid, {}).get("origin", "user") == "awakening":
+					continue
+				age = _age_seconds(ts, now)
+				if age is not None and age <= idle_seconds:
+					ages.append(age)
+		return ages
+	finally:
+		con.close()
 
 
 def _read_last_awakening(now, idle_seconds):
@@ -165,23 +207,12 @@ def activity_state(idle_seconds=3600):
 	# be read, fall back to the raw opencode.db mtime check.
 	if OPENCODE_DATA_DIR.is_dir():
 		try:
-			origins = read_opencode_origins()
-			db = OPENCODE_DATA_DIR / "opencode.db"
-			if db.exists():
-				cutoff_ms = int((now - idle_seconds) * 1000)
-				con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-				try:
-					fresh = con.execute("SELECT id, time_updated FROM session WHERE time_updated > ?", (cutoff_ms,)).fetchall()
-				finally:
-					con.close()
-				ages = [now - ts / 1000 for sid, ts in fresh if origins.get(sid, {}).get("origin", "user") != "awakening"]
-				if ages:
-					return _active("operator", "opencode: sesión activa", min(ages))
-			else:
-				age = _newest_age(OPENCODE_DATA_DIR.glob("opencode.db*"))
-				if age is not None and age <= idle_seconds:
-					return _active("operator", "opencode.db reciente", age)
+			ages = _fresh_opencode_sessions(now, idle_seconds)
 		except Exception:
+			ages = None
+		if ages:
+			return _active("operator", "opencode: sesión activa", min(ages))
+		if ages is None:
 			age = _newest_age(OPENCODE_DATA_DIR.glob("opencode.db*"))
 			if age is not None and age <= idle_seconds:
 				return _active("operator", "opencode.db reciente", age)
@@ -207,6 +238,16 @@ def activity_state(idle_seconds=3600):
 				return _active("operator", "Pi: sesión activa", min(ages))
 		except Exception:
 			pass
+
+	# Signal 6: un despertar que TRABAJÓ reserva la hora siguiente. El run
+	# headless de OpenCode corre con el scribe desactivado, así que no toca
+	# `last_user_activity.txt`; el registro del despertar es la única prueba y
+	# ya era la fuente con la que la señal 1 atribuía el touch. Silencio NO
+	# cuenta (su turno no gastó trabajo): el siguiente despertar debe correr.
+	record = _read_last_awakening(now, idle_seconds)
+	if record and record.get("status") in ("worked", "running", "error"):
+		ended = record.get("ended_at", record.get("started_at"))
+		return _active("awakening_worked", f"despertar {record.get('status')}", now - ended)
 
 	# All signals indicate idle
 	return {"idle": True, "reason": "idle", "detail": "", "age_s": None}

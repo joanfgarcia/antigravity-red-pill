@@ -13,6 +13,8 @@ For every APPROVE, the reason MUST quote the narrative element (who told/asked w
 
 Return an ARRAY: [{"i": <index>, "approved": true/false, "reason": "<8 palabras>"}]
 
+${data_frame}
+
 Notes:
 ${notes}
 

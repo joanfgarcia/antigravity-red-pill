@@ -46,3 +46,15 @@ def test_filter_noise_surgical_truncate():
 	# The human philosophy MUST remain untouched
 	assert "failed miserably:" in res
 	assert "inevitable." in res
+
+
+def test_is_garbage_reason_falso_positivo_en_resumen_de_desarrollo():
+	"""Documenta el falso positivo que mataba hubs (2026-12-03).
+
+	"PASS" casa dentro de "passed" y "FAIL" dentro de "fail-safe": dos
+	menciones legítimas bastan para `ci-markers`. Los hubs derivados se
+	escriben como contenido curado; el gate de capturas crudas sigue igual.
+	"""
+	from red_pill.utils.telemetry_filter import is_garbage_reason
+
+	assert is_garbage_reason("27 tests passed y fail-safe intacto") == "ci-markers:2"

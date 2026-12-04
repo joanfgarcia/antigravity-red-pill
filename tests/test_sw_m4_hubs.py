@@ -385,3 +385,25 @@ def test_un_fallo_al_caducar_vuelve_a_doler(monkeypatch):
 	assert len(pain) == 1, "el fallo posterior a la caducidad vuelve a doler"
 	assert "summary_over_hard_limit" in pain[0]["message"]
 	assert "EN ESPERA" not in pain[0]["message"], "el dolor no habla de esperas"
+
+
+def test_hub_se_escribe_curado_aunque_el_gate_de_ingesta_dispare(monkeypatch):
+	"""Un hub derivado no es una captura: "passed"+"fail-safe" no debe rechazarlo.
+
+	2026-12-03: el gate de ruido de ingesta (`is_garbage`) marcaba `ci-markers`
+	con dos menciones legítimas de un resumen de sesión de desarrollo; el hub
+	moría como `escritura_rechazada`. Los hubs se escriben como contenido curado
+	(`content_verified=True`) porque sus miembros YA pasaron el gate.
+	"""
+	import red_pill.config as cfgmod
+
+	monkeypatch.setattr(cfgmod, "SW_HUBS_ENABLED", True, raising=False)
+	client = FakeClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
+	mm = FakeMM(client)
+
+	def synth(chunks, **kwargs):
+		return {"title": "Gate", "summary": "27 tests passed y fail-safe intacto.", "texture": ""}
+
+	stats = synthesize_session_hubs(mm, collections=("work_memories",), synthesizer=synth, affect_fn=lambda c: ("gray", 0.5))
+	assert stats["hubs_written"] == 1
+	assert mm.added[0]["content_verified"] is True

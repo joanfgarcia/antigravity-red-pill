@@ -1,5 +1,6 @@
 """Coverage boost for red_pill.core.paths — path resolvers and migration branches."""
 
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -281,6 +282,25 @@ class TestGetAntigravityConversationsDir:
 	def test_returns_conversations_subdir(self):
 		result = paths.get_antigravity_conversations_dir()
 		assert result.name == "conversations"
+
+
+class TestAntigravityInstalled:
+	def test_agy_binary(self, monkeypatch):
+		monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/agy")
+		assert paths.antigravity_installed() is True
+
+	def test_extensions_tree(self, tmp_path, monkeypatch):
+		monkeypatch.setattr(Path, "home", lambda: tmp_path)
+		monkeypatch.setattr(shutil, "which", lambda _name: None)
+		(tmp_path / ".antigravity" / "extensions").mkdir(parents=True)
+		assert paths.antigravity_installed() is True
+
+	def test_residual_gemini_only(self, tmp_path, monkeypatch):
+		"""Un ~/.gemini creado por la telemetría no es una instalación."""
+		monkeypatch.setattr(Path, "home", lambda: tmp_path)
+		monkeypatch.setattr(shutil, "which", lambda _name: None)
+		(tmp_path / ".gemini" / "antigravity" / "rules").mkdir(parents=True)
+		assert paths.antigravity_installed() is False
 
 
 class TestGetSwarmConfigPath:

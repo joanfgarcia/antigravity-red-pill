@@ -83,6 +83,39 @@ def check_llm_service_active():
 		return False
 
 
+def _settle_llm_signal(service_active: bool) -> int:
+	"""Emite o cura `local_llm_offline` según el estado REAL del servicio.
+
+	La señal nacía de un solo sentido: el despertar la inyectaba con la unit
+	caída y nadie la evaporaba al volver — sus únicas curas vivían en el ciclo
+	de sueño, en el ritual y en el centinela del SIP, tres caminos que no dicen
+	nada de «la unit arrancó». Resultado medido: un dolor de Int 7 firmado a las
+	08:57 seguía leyéndose a las 20:00 con el servicio `active` desde las 18:00.
+	Una señal que no muere con su causa no es una señal, es un recuerdo.
+
+	Devuelve cuántos puntos borró (0 si no había nada que curar).
+	"""
+	try:
+		project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+		if project_root not in sys.path:
+			sys.path.insert(0, os.path.join(project_root, "src"))
+		from red_pill.memory import MemoryManager
+	except Exception as import_err:
+		print(f"WARN: MemoryManager unavailable: {import_err}", file=sys.stderr)
+		return 0
+	if not service_active:
+		try:
+			MemoryManager().inject_signal("local_llm_offline", intensity=7.0, signal_type="pain", source="WAKE_UP_V6")
+		except Exception as sig_err:
+			print(f"WARN: Failed to emit pain signal: {sig_err}", file=sys.stderr)
+		return 0
+	try:
+		return MemoryManager().evaporate_signals("local_llm_offline")
+	except Exception as sig_err:
+		print(f"WARN: Failed to evaporate stale signal: {sig_err}", file=sys.stderr)
+		return 0
+
+
 def _directive_is_active(payload: dict) -> bool:
 	"""Vigencia de una directiva: `superseded` ausente/null/'null'/'None' == activa.
 
@@ -325,11 +358,14 @@ def resolve_persona(skin_name: str, suppress_chroma: bool = False) -> str:
 	"""
 	name = (skin_name or "").upper()
 	if not _skins_enabled() or name in ("", "OFF", "NONE", "DEFAULT"):
-		return f"Role: Netrunner\nName: {_agent_name()}\nSkin: OFF (UNMASKED)"
+		# Sin skin no hay rol de ficción. `Netrunner` era el rol por defecto de la
+		# skin cyberpunk y un 4B lo tomaba como identidad literal ("soy el
+		# netrunner"); el rol real lo declara el perfil (bundle), no este bloque.
+		return f"Name: {_agent_name()}\nSkin: OFF (UNMASKED)"
 
 	skins = _load_skins()
 	skin_data = skins.get(skin_name.lower(), {}) if skin_name else {}
-	role = skin_data.get("assistant", "Netrunner")
+	role = skin_data.get("assistant", "")
 	chroma = skin_data.get("chroma", "gray")
 	personality = skin_data.get("personality", "")
 
@@ -346,7 +382,8 @@ def resolve_persona(skin_name: str, suppress_chroma: bool = False) -> str:
 		except Exception:
 			pass
 
-	return f"Role: {role}\nName: {_agent_name()}\nSkin: {skin_name or 'DEFAULT'}\n{chroma_line}{personality}"
+	role_line = f"Role: {role}\n" if role else ""
+	return f"{role_line}Name: {_agent_name()}\nSkin: {skin_name or 'DEFAULT'}\n{chroma_line}{personality}"
 
 
 def parse_pact(bond_content: str) -> str:
@@ -447,7 +484,10 @@ def _jobs_block(continuity_id: str, queue: Any = None) -> str:
 def main():
 	parser = argparse.ArgumentParser()
 	parser.add_argument(
-		"--mode", choices=["full", "medium", "low"], default="full", help="Identity loading depth: full (IDE), medium (Telegram), or low (AWAKENINGs)"
+		"--mode",
+		choices=["full", "medium", "low", "minimal"],
+		default="full",
+		help="Identity loading depth: full (IDE), medium (Telegram), low (AWAKENINGs) or minimal (identity only)",
 	)
 	parser.add_argument("--continuity-id", default=os.getenv("REDPILL_CONTINUITY_ID", ""), help="Alma para descubrir jobs (RFC-INTEROP-003 S3.3)")
 	args = parser.parse_args()
@@ -467,21 +507,15 @@ def main():
 		print("CRITICAL: Qdrant is down. Execute launchctl or podman to start it.", file=sys.stderr)
 		sys.exit(1)
 
-	if not check_llm_service_active():
+	_llm_active = check_llm_service_active()
+	if not _llm_active:
 		# Only warn if the systemd service is truly inactive/failed.
 		# This avoids false alarms when the LLM is busy (e.g. sleep cycle).
 		# A stderr: stdout ES el bloque de identidad que se inyecta al modelo. Un
 		# aviso en stdout se colaba en el contexto como si fuera identidad.
 		print("WARN: Background LLM service is not active. Attempting raw initialization.", file=sys.stderr)
-		try:
-			project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-			if project_root not in sys.path:
-				sys.path.insert(0, os.path.join(project_root, "src"))
-			from red_pill.memory import MemoryManager
-
-			MemoryManager().inject_signal("local_llm_offline", intensity=7.0, signal_type="pain", source="WAKE_UP_V6")
-		except Exception as sig_err:
-			print(f"WARN: Failed to emit pain signal: {sig_err}", file=sys.stderr)
+	# Emitir no basta: si la unit está viva, el dolor viejo se evapora aquí mismo.
+	_settle_llm_signal(_llm_active)
 
 	_sidecar_status = "DEPRECATED (FastEmbed In-Band)"
 
@@ -499,6 +533,21 @@ def main():
 	afecto_hoy = bool(afecto_block and _fondo_es_de_hoy())
 	persona_injection = resolve_persona(active_skin_name, suppress_chroma=afecto_hoy)
 
+	# ── MINIMAL MODE: identidad y nada más (agentes dedicados) ──
+	# Sin PERSONA, sin PACT y sin directivas: el único texto es la tarjeta de
+	# identidad (`ID_IDENTITY`). Nace para el banco (Dokimé) y para cualquier
+	# agente que se ajuste desde cero; las reglas se añaden cuando se necesitan,
+	# no por defecto.
+	if args.mode == "minimal":
+		_identity = (fetch_point_payload("directive_memories", ID_IDENTITY) or {}).get("content")
+		print("<BUNKER_CONTEXT>")
+		print('<bunker_directives mode="minimal">')
+		if _identity:
+			print(str(_identity).strip())
+		print("</bunker_directives>")
+		print("</BUNKER_CONTEXT>")
+		return
+
 	# ── LOW MODE: Minimal identity for autonomous sessions ──
 	if args.mode == "low":
 		print("<BUNKER_CONTEXT>")
@@ -513,9 +562,10 @@ def main():
 			"ANTI-HALLUCINATION",
 			"SOBERANÍA AGONISTA",
 		]
-		# PERSONA: minimal (role + pact only)
-		_skin_tail = f" | Skin: {active_skin_name}" if active_skin_name not in ("", "OFF") else ""
-		print(f"PERSONA: Role: Netrunner | Name: {_agent_name()}{_skin_tail}")
+		# PERSONA: sólo nombre y skin. `low` es un despertar autónomo: el rol
+		# real lo declara el perfil (bundle), no un residuo de skin cyberpunk.
+		_skin_tail = f"Skin: {active_skin_name}" if active_skin_name not in ("", "OFF") else "Skin: OFF (UNMASKED)"
+		print(f"PERSONA: Name: {_agent_name()} | {_skin_tail}")
 		print(f"PACT: {pact_status}")
 		_identity = (fetch_point_payload("directive_memories", ID_IDENTITY) or {}).get("content")
 		if _identity:

@@ -89,6 +89,13 @@ services:
     category: core
     required: false
 
+  redpill-awakening:
+    unit: redpill-awakening.service
+    type: oneshot
+    max_runtime_s: 60
+    category: core
+    required: false
+
   redpill-sleep:
     unit: redpill-sleep.service
     type: oneshot

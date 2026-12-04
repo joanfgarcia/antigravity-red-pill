@@ -121,6 +121,7 @@ class RuntimeServer:
 		kv_type: Optional[str] = None,
 		variant: Optional[str] = None,
 		port: Optional[int] = None,
+		num_parallel: Optional[int] = None,
 		extra_args: Optional[List[str]] = None,
 		host: str = "127.0.0.1",
 		startup_timeout: float = 180.0,
@@ -132,6 +133,7 @@ class RuntimeServer:
 		self.kv_type = kv_type
 		self.variant = variant
 		self.port = port
+		self.num_parallel = num_parallel
 		self.extra_args = list(extra_args or [])
 		self.host = host
 		self.startup_timeout = startup_timeout
@@ -170,6 +172,15 @@ class RuntimeServer:
 		hw = ModelRegistry.get_resolved_hardware_affinity(self.profile_name)
 		n_ctx = int(self.ctx or hw.get("n_ctx") or (resolved["profile"].get("hardware_affinity") or {}).get("n_ctx") or 8192)
 		ngl = int(hw.get("n_gpu_layers", -1))
+		# Slots de decodificación en paralelo (AD-149). Con `-np N` el servidor
+		# mantiene UNA copia de los pesos y reparte el contexto total entre N
+		# secuencias (`-c` es total: cada slot recibe c/N). Default 1 (AD-049,
+		# 8 GB); un perfil de títulos puede subirlo si el KV y los buffers caben.
+		num_parallel = int(
+			self.num_parallel
+			if self.num_parallel is not None
+			else (hw.get("num_parallel") or (resolved.get("profile") or {}).get("num_parallel") or 1)
+		)
 		cmd = [
 			resolved["server_binary"],
 			"-m",
@@ -181,7 +192,7 @@ class RuntimeServer:
 			"-c",
 			str(n_ctx),
 			"-np",
-			"1",  # 8 GB VRAM: un slot (AD-049 quirks)
+			str(max(1, num_parallel)),
 			"--host",
 			self.host,
 			"--port",
@@ -194,7 +205,13 @@ class RuntimeServer:
 		reasoning_budget = (resolved.get("profile") or {}).get("reasoning_budget")
 		if reasoning_budget:
 			cmd += ["--reasoning-budget", str(int(reasoning_budget))]
-		cmd += self.extra_args
+		# El perfil es la fuente de verdad de las peculiaridades del modelo
+		# (`--min-p 0`, thinking off…): sin esto, un perfil con `--reasoning off`
+		# arrancaba con el thinking encendido si el llamante no repetía los flags
+		# (2026-11-26). Van ANTES de `self.extra_args`: llama.cpp se queda con la
+		# última aparición, así que un override explícito del llamante gana.
+		profile_extras = [str(a) for a in ((resolved.get("profile") or {}).get("extra_server_args") or [])]
+		cmd += profile_extras + self.extra_args
 		return cmd
 
 	def start(self) -> "RuntimeServer":

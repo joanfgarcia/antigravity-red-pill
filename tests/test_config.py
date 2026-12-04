@@ -136,3 +136,25 @@ class TestAffectMultipliers:
 			warnings.simplefilter("always")
 			multipliers = _load_affect_multipliers("NONEXISTENT_MODEL_XYZ")
 		assert "orange" in multipliers
+
+
+class TestAwakeningBudgetConfig:
+	"""AWAKEN-003: el techo total y la regla del 50 % son parámetros."""
+
+	def test_timeout_defaults_to_900(self, monkeypatch):
+		monkeypatch.delenv("AWAKENING_TIMEOUT", raising=False)
+		cfg = RedPillConfig(_env_file=None)
+		assert cfg.AWAKENING_TIMEOUT == 900
+
+	def test_ratio_defaults_to_half(self, monkeypatch):
+		monkeypatch.delenv("AWAKENING_MIN_REMAINING_RATIO", raising=False)
+		cfg = RedPillConfig(_env_file=None)
+		assert cfg.AWAKENING_MIN_REMAINING_RATIO == 0.5
+
+	def test_ratio_out_of_range_rejected(self):
+		with pytest.raises(ValidationError):
+			RedPillConfig(AWAKENING_MIN_REMAINING_RATIO=1.5, _env_file=None)
+
+	def test_timeout_must_be_positive(self):
+		with pytest.raises(ValidationError):
+			RedPillConfig(AWAKENING_TIMEOUT=0, _env_file=None)

@@ -8,6 +8,8 @@ ${emotion_legend}
 
 ${voice}
 
+${data_frame}
+
 Fragments:
 ${fragments}
 

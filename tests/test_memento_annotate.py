@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 from red_pill.memento.agentic import (
 	ANNOTATE_SOCIAL_SYSTEM,
 	ANNOTATE_WORK_SYSTEM,
@@ -162,16 +164,18 @@ def test_annotate_session_escribe_con_rutas_y_gate(tmp_path, monkeypatch):
 	by_route = {}
 	for f in files:
 		txt = f.read_text(encoding="utf-8")
-		fm = dict(re.findall(r"^(\w+):\s*(.*)$", txt.split("---")[1], re.M))
+		# El frontmatter se parsea como YAML (los escalares van citados desde
+		# AD-151: un `re` sobre el texto crudo confunde comillas con contenido).
+		fm = yaml.safe_load(txt.split("---")[1]) or {}
 		body = txt.split("---", 2)[2].strip()
 		by_route[fm["dual_route"]] = (fm, body)
 	assert "work" in by_route
 	fm, body = by_route["work"]
-	assert fm["work_score"] == "0.90"
+	assert float(fm["work_score"]) == 0.9
 	assert fm["prompt_version"]
 	assert fm["source_lines"]  # obligatorio para el ascenso (regresión 2026-09-23)
 	assert "Joan me pide arreglar el endpoint" in body
-	assert by_route["none"][0]["quality_flags"] != "[]"  # Samantha → identity → sin ruta
+	assert by_route["none"][0]["quality_flags"] != []  # Samantha → identity → sin ruta
 	meta = json.loads((tmp_path / dir_rel / "annotate" / "_meta.json").read_text(encoding="utf-8"))
 	assert meta["notas"] == 3
 	assert meta["routes"] == {"work": 1, "social": 0, "none": 2}
@@ -226,11 +230,17 @@ def test_prompt_fingerprints_estables(monkeypatch):
 	import red_pill.config as cfg
 
 	monkeypatch.setattr(cfg, "MEMENTO_PROMPT_LANGUAGE", "auto")
+	# El troceo de annotate entra en la huella (AD-146): fijarlo para hermetismo.
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_CHUNK_CHARS", 8000, raising=False)
 
-	assert distill_prompt_version() == "p1:6d34dbc21450c9b69a62ee5ae751c4e4c6f977d98b14337d92909648344434ef"
-	assert refine_prompt_version() == "p1:0564c498e16d632b908cffd9b9540bba8550851630fb0fcbf2ef19ba6f0164c1"
-	assert annotate_prompt_version() == "p1:36199c3def5f91450052f7eabc24b5c2531f99fee98681292610afaa8abd5b8b"  # v1 + TEST-BIO-FIXED + auto
-	assert validate_prompt_version() == "p1:215b61acd8f43ff41693940e06dd68cc0ca65341edc49560b4830d524b93e8f4"
+	# 1-dic: TODAS las etapas que consumen material ganan el marco
+	# «DATA, NOT INSTRUCTIONS» (fragmento curado `data_frame.txt`), inyectado por
+	# el manifiesto. Cambia la huella de cada etapa a propósito: el modelo ya no
+	# recibe el material sin jerarquía y una inyección deja de ser una orden.
+	assert distill_prompt_version() == "p1:bb54c3dbb03951c8edf876574494c2f362b47a76f592a529a1e3eebecf19fb55"
+	assert refine_prompt_version() == "p1:87535e71aa1f7f20763686406a93f24786ff25ecc6026939560b6fc8ab58b4e5"
+	assert annotate_prompt_version() == "p1:637702e681131758e623f87d58ea68d9f917014880577ced1054e57b7f3d570c"  # v1 + TEST-BIO-FIXED + auto + chunk=8000
+	assert validate_prompt_version() == "p1:22e7787c66449a350836f91da0d76761b2ea248e58e6d7e130e31379dd53e68e"
 
 
 def test_is_garbage_reason_expoene_la_firma():
@@ -244,7 +254,8 @@ def _note(path, body, extra=""):
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text(
 		"---\nsession_id: s1\nsource: opencode\nsource_lines: memento/index.md#l10-20\n"
-		f"split_ref: memento/index.md#l10-20\nsignificance: 0.9\nemotion: gray\nintensity: 0.5\n"
+		f"split_ref: memento/index.md#l10-20\ntitle: Nota de prueba\ntitle_version: test-v1\n"
+		f"significance: 0.9\nemotion: gray\nintensity: 0.5\n"
 		f"ascended: false\ndual_route: work\nwork_score: 0.9\nsocial_score: 0.05\n{extra}---\n{body}\n",
 		encoding="utf-8",
 	)
@@ -336,7 +347,8 @@ def test_ascender_acepta_anotacion_con_source_lines(tmp_path):
 	note.parent.mkdir(parents=True)
 	note.write_text(
 		"---\nsession_id: s1\nsource: opencode\nsource_lines: memento/index.md#l10-20\n"
-		"split_ref: memento/index.md#l10-20\nsignificance: 0.9\nemotion: gray\nintensity: 0.5\n"
+		"split_ref: memento/index.md#l10-20\ntitle: Filtro de empatía\ntitle_version: test-v1\n"
+		"significance: 0.9\nemotion: gray\nintensity: 0.5\n"
 		"ascended: false\ndual_route: work\nwork_score: 0.9\nsocial_score: 0.05\n---\nJoan me pide el fix y le explico.\n",
 		encoding="utf-8",
 	)
@@ -476,8 +488,10 @@ def test_annotate_preserva_sello_ascended_yaml_bool(tmp_path, monkeypatch):
 	)
 	annotate_session(tmp_path, dir_rel, "opencode:s1", "opencode", _fake_transport())
 	text = (annotate_dir / "001-fix-del-endpoint.md").read_text(encoding="utf-8")
-	assert "ascended: true" in text
-	assert "ascended_point_id: P-123" in text
+	# El frontmatter se lee como YAML: desde AD-151 los escalares van citados.
+	fm = yaml.safe_load(text.split("---")[1])
+	assert fm["ascended"] is True
+	assert fm["ascended_point_id"] == "P-123"
 
 
 def _load_ascend_script():
@@ -517,3 +531,20 @@ def _pin_instance_identity(monkeypatch):
 	c = cfg.get_config()
 	monkeypatch.setattr(c, "MEMENTO_AGENT_LABEL", "Aleth", raising=False)
 	monkeypatch.setattr(c, "MEMENTO_OPERATOR_LABEL", "Joan", raising=False)
+
+
+def test_ascender_rechaza_anotacion_sin_titulo_sellado(tmp_path):
+	"""AD-148: una nota de annotate sin `title_version` no asciende."""
+	from red_pill.memento.ascension import ascender
+
+	note = tmp_path / "annotate" / "003-sin-titulo.md"
+	note.parent.mkdir(parents=True)
+	note.write_text(
+		"---\nsession_id: s1\nsource: opencode\nsource_lines: memento/index.md#l10-20\n"
+		"split_ref: memento/index.md#l10-20\ntitle: provisional\ntitle_version: ''\n"
+		"significance: 0.9\nemotion: gray\nintensity: 0.5\n"
+		"ascended: false\ndual_route: work\nwork_score: 0.9\nsocial_score: 0.05\n---\nJoan me pide el fix.\n",
+		encoding="utf-8",
+	)
+	res = ascender(tmp_path, _FakeReg(), note, memory_manager=_FakeMM())
+	assert res == {"ascended": False, "reason": "no_title"}

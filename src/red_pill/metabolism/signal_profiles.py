@@ -35,6 +35,7 @@ DEFAULT_STAGES: Dict[str, float] = {"info": 0.0, "warning": 4.0, "error": 7.0, "
 _BUILTIN_CLASSES: Dict[str, Dict[str, Any]] = {
 	"irritacion": {"base": 1.5, "slope_per_hour": 0.0, "ceiling": 3.0, "cliff_hours": None, "ack_mode": ACK_FREEZE},
 	"necesidad": {"base": 2.5, "slope_per_hour": 0.6, "ceiling": 7.0, "cliff_hours": None, "ack_mode": ACK_FREEZE},
+	"deuda": {"base": 3.0, "slope_per_hour": 0.8, "ceiling": 8.5, "cliff_hours": None, "ack_mode": ACK_FREEZE},
 	"sed": {"base": 2.5, "slope_per_hour": 0.25, "ceiling": 8.9, "cliff_hours": 720.0, "ack_mode": ACK_SILENCE},
 	"herida": {"base": 7.5, "slope_per_hour": 0.0, "ceiling": 8.5, "cliff_hours": 0.5, "ack_mode": ACK_SILENCE},
 	"fallo": {"base": 10.0, "slope_per_hour": 0.0, "ceiling": 10.0, "cliff_hours": None, "ack_mode": ACK_NONE},

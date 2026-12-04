@@ -43,6 +43,32 @@ córtex when thresholds trip. When you see one active: read that workspace's
 refs) and offer the operator on-demand semantic compaction. NEVER auto-compact
 (decisión operador 2026-09-03).
 
+## 📦 1e. Compacted decision logs (fixed skeleton)
+
+When a bank file has grown into a chronological dump (transcript noise,
+overlapping windows, near-duplicates) and the operator asks to compact it
+semantically, do **not** improvise the layout. Use the skeleton in
+`references/DECISION_LOG_TEMPLATE.md` (same dir as this skill):
+
+1. **Context header** — what it is, period, source, where the raw original lives,
+   how to read it.
+2. **Executive summary** — one table: symptom/cause → fix → evidence.
+3. **Decisions / root causes** — one section per decision: context, decision,
+   why, where (`path:line`), evidence, status.
+4. **Debt & pending** — checklist.
+5. **Timeline** — date/time → milestone.
+
+The skeleton is fixed; only the content varies. Rules:
+
+- Copy the original intact to `archive/<name>_<date>_raw.md`
+  (`status: archived`) **before** writing.
+- Drop transcript noise, overlapping windows and exact/near duplicates; preserve
+  decisions, causes, numbers, paths, commits/ADRs, dates and pending items.
+- Never invent: if a fact is unclear, keep the original wording or mark `[?]`.
+- Write atomically (`.tmp` + rename), run `scripts/bank_janitor.py`, confirm
+  `thresholds_tripped` is empty, and index the compacted file in the
+  `## Compaction Index` of `MEMORY.md` with an `@ref`.
+
 ## 🛠️ 2. Interface (Pi — native file ops, NO MCP)
 
 Pi has no MCP: the bank is plain markdown, so you operate on it directly.

@@ -1,0 +1,36 @@
+# Validación de AD-153 (2026-11-28): annotate ya no se atasca con K2.
+#
+# Una sola sesión, la que truncó anoche (2/2): `ses_f7df55b2`. Primero annotate
+# (con suelo 3.072 + troceo ante corte) y después titles, porque sin título
+# sellado el gate no asciende. Si annotate vuelve a cortarse a 3.072 y no puede
+# reducir el trozo, la etapa falla y NO toca disco (comportamiento seguro).
+source: dag_job
+priority: 8
+title: "Validación AD-153: annotate de una sesión que truncó"
+mission_id: memento-annotate-fix
+nightly_exempt: true
+gpu_desk_preempt: true
+gpu_desk_idle_s: 600
+control:
+  max_step_minutes: 240
+manifest:
+  workdir: .
+  stages:
+    - id: annotate
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_agentic.py --phase annotate --target opencode:opencode:ses_f7df55b29ffezd1m8ujFWydhm8
+      llm: {task: annotate}
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 7200
+      on_fail: stop
+    - id: titles
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_agentic.py --phase titles --target opencode:opencode:ses_f7df55b29ffezd1m8ujFWydhm8
+      llm: {task: titles}
+      requires_gpu: true
+      timeout: 1800
+      on_fail: warn
+      depends_on: [annotate]

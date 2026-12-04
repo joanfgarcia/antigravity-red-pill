@@ -39,7 +39,7 @@ Delete all "divider" comments or ASCII art. Logic should be self-documenting thr
 git clone https://github.com/your-org/red-pill
 cd red-pill
 uv sync                         # Installs environment
-uv run ruff check src/ tests/   # Sound of Silence check
+uv run ruff check src/ scripts/ tests/   # Sound of Silence check
 uv run pytest tests/            # Zero failure tolerance
 uv run mypy src/red_pill/       # Strict typing
 ```

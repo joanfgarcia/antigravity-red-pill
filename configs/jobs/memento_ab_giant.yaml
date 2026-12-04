@@ -1,0 +1,131 @@
+# A/B `whole` vs `cycles` (dos sesiones) + procesado de la gigante pendiente.
+#
+# Orden deliberado (operador, 2026-11-30): primero los dos A/B, después la
+# gigante. Todo en serie porque comparten el único modelo local: lanzarlos en
+# paralelo solo añade cola y cambios de modelo.
+#
+# Guardas:
+#   - Cada lado corre sobre una COPIA (`scripts/memento_ab.py`); el árbol real
+#     no se toca hasta `promote`.
+#   - `promote` aborta si el `input_hash` no coincide, si la copia está
+#     `degraded` o si los invariantes fallan; antes deja copia de seguridad
+#     (sesión + registry) en /tmp/opencode/memento-backups.
+#   - Copias de trabajo en `state/memento_ab/` (ignorado por git y persistente;
+#     el runner rechaza rutas /tmp sin --allow-tmp).
+#   - `llm_available()` → exit 77 → el job se difiere (`defer_exit_code`), no
+#     se da por fallido mientras el LLM está caído.
+#   - Los A/B son informativos (`on_fail: warn`): un fallo ahí no impide
+#     procesar la gigante, que es la única sesión pendiente del backlog.
+#   - La gigante sí es `on_fail: stop`: sin notas verificadas no se promueve.
+#
+# Idempotencia: prepare no recopia si el hash no cambió; whole/cycles saltan lo
+# ya hecho con el mismo engine+prompt; promote verifica hash. Un reinicio del
+# job reanuda sin repetir GPU.
+source: dag_job
+priority: 7
+title: "Memento A/B whole vs cycles (31k, 685k) + gigante 992k"
+mission_id: memento-ab-giant
+# No diferir por la ventana nocturna: si el nightly entra en cola, espera.
+nightly_exempt: true
+control:
+  max_step_minutes: 480
+manifest:
+  workdir: .
+  stages:
+    # ── A/B 31k (ya promovida: el lado cycles es el árbol real) ────────────
+    - id: ab31-prepare
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py prepare --session opencode:ses_e054338c5ffeM1tHg65pGGvzT8 --workdir state/memento_ab/ab31 --mode whole
+      timeout: 900
+      on_fail: stop
+
+    - id: ab31-whole
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py whole --session opencode:ses_e054338c5ffeM1tHg65pGGvzT8 --workdir state/memento_ab/ab31 --mode whole
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 3600
+      on_fail: warn
+      depends_on: [ab31-prepare]
+
+    - id: ab31-report
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py report --session opencode:ses_e054338c5ffeM1tHg65pGGvzT8 --workdir state/memento_ab/ab31
+      timeout: 900
+      on_fail: warn
+      depends_on: [ab31-whole]
+
+    # ── A/B 685k ───────────────────────────────────────────────────────────
+    - id: ab685-prepare
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py prepare --session opencode:ses_e17915e26ffe7cleLK4FXs5JUZ --workdir state/memento_ab/ab685 --mode whole
+      timeout: 900
+      on_fail: stop
+      depends_on: [ab31-report]
+
+    # Techo: el pase se autolimita con max(1800, chars×0,025) ≈ 4,8 h y sella
+    # `degraded` si agota; este timeout solo evita que el driver corte antes.
+    - id: ab685-whole
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py whole --session opencode:ses_e17915e26ffe7cleLK4FXs5JUZ --workdir state/memento_ab/ab685 --mode whole
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 21600
+      on_fail: warn
+      depends_on: [ab685-prepare]
+
+    - id: ab685-report
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py report --session opencode:ses_e17915e26ffe7cleLK4FXs5JUZ --workdir state/memento_ab/ab685
+      timeout: 1200
+      on_fail: warn
+      depends_on: [ab685-whole]
+
+    # ── Gigante 992k: 18 ciclos · 27 partes ────────────────────────────────
+    - id: giant-prepare
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py prepare --session opencode:ses_012acaf0effeMFqWhaPmHBSQGK --workdir state/memento_ab/giant --mode cycles
+      timeout: 1800
+      on_fail: stop
+      depends_on: [ab685-report]
+
+    - id: giant-cycles
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py cycles --session opencode:ses_012acaf0effeMFqWhaPmHBSQGK --workdir state/memento_ab/giant --mode cycles
+      requires_gpu: true
+      defer_exit_code: 77
+      timeout: 25200
+      on_fail: stop
+      depends_on: [giant-prepare]
+
+    - id: giant-promote
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_ab.py promote --session opencode:ses_012acaf0effeMFqWhaPmHBSQGK --workdir state/memento_ab/giant --mode cycles
+      timeout: 1800
+      on_fail: stop
+      depends_on: [giant-cycles]
+
+    - id: giant-verify-real
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/memento_invariants.py --sessions opencode:ses_012acaf0effeMFqWhaPmHBSQGK
+      timeout: 1800
+      on_fail: stop
+      depends_on: [giant-promote]
+
+    - id: backlog
+      type: command
+      minion: command_runner
+      command: .venv/bin/python scripts/report_memento_backlog.py
+      timeout: 600
+      on_fail: warn
+      depends_on: [giant-verify-real]

@@ -34,6 +34,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+# Modelo de ETA medido 2026-11-28 (AD-153). Se exponen como constantes para que
+# el predictor y los scripts no dupliquen números. Los ritmos son de PARED con la
+# concurrencia real: annotate va secuencial (K2 np=1) y títulos con 4 batches en
+# vuelo (MEMENTO_TITLES_CONCURRENCY=4), así que no hay bonus de slots que sumar.
+DISTILL_S_PER_KCHAR = 2.38       # 15 sesiones / 3,1M chars / 7.358 s (27B np=1)
+ANNOTATE_S_PER_KCHAR = 11.3      # f7df55b2: 379.309 chars / 4.292 s (K2 np=1, serial)
+TITLES_S_PER_NOTE = 0.28         # 504 notas / 140 s con 4 batches en vuelo
+CHARS_PER_POLAROID = 6157        # los fragmentos se cortan a cabecera de turno
+NOTES_PER_KCHAR = 1.33           # 504 notas / 379,3k chars (annotate desde RAW)
+
 
 def message_count(registry: Any, source: str, session_id: str) -> int:
 	"""Tamaño de la sesión en mensajes (0 si no se puede leer)."""
@@ -107,6 +117,38 @@ def predict_session_cost(
 		per_unit = notes_per_unit if notes_per_unit is not None else _annotate_notes_per_unit()
 		return {"units": units, "notes": units * per_unit}
 	return {}
+
+
+def predict_session_seconds(chars: int, *, notes: Optional[int] = None) -> Dict[str, float]:
+	"""ETA de una sesión completa (distill + annotate + títulos) desde sus chars.
+
+	Modelo medido 2026-11-28 (AD-153), con el pipeline vigente:
+	- distill: **2,38 s/1k chars** (15 sesiones, 3,1M chars, 503 polaroids).
+	- annotate: **11,3 s/1k chars** (sesión f7df55b2, 379k chars → 504 notas).
+	- títulos: **0,28 s/nota** (504 notas en 140 s con 4 batches en vuelo).
+	- polaroids ≈ chars / 6.157 (el fragmento se corta a cabecera de turno).
+
+	Las notas son la variable (±25 %): si el llamante las conoce (predicción F5),
+	se usan; si no, 1,33 notas/1k chars (medido). Validación: 379.309 chars y 504
+	notas → 89,1 min predichos vs 91,2 reales (error 2,3 %).
+	"""
+	import math
+
+	chars = max(0, int(chars))
+	polaroids = int(math.ceil(chars / CHARS_PER_POLAROID)) if chars else 0
+	notas = int(notes) if notes is not None else int(round(chars * NOTES_PER_KCHAR / 1000))
+	distill_s = chars / 1000 * DISTILL_S_PER_KCHAR
+	annotate_s = chars / 1000 * ANNOTATE_S_PER_KCHAR
+	titles_s = notas * TITLES_S_PER_NOTE
+	return {
+		"seconds": distill_s + annotate_s + titles_s,
+		"distill_s": round(distill_s, 1),
+		"annotate_s": round(annotate_s, 1),
+		"titles_s": round(titles_s, 1),
+		"chars": chars,
+		"polaroids": polaroids,
+		"notes": notas,
+	}
 
 
 def _cost_model_enabled() -> bool:

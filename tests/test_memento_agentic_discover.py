@@ -117,16 +117,25 @@ def test_chronicle_usa_fanout_por_sesion():
 	assert "discover" in ids and "memento" in ids
 	# 2026-10-30: el pase va POR FASES (una corrida de modelo por fase), no
 	# intercalado por sesión — intercalado cuesta dos cambios de modelo por
-	# sesión. Ambas fases comparten la lista congelada de `discover`.
+	# sesión. Cada fase tiene su lista congelada.
 	md = next(s for s in stages if s["id"] == "memento-distill")
 	ma = next(s for s in stages if s["id"] == "memento-annotate")
 	for etapa, fase, tarea in ((md, "distill", "distill"), (ma, "annotate", "annotate")):
-		assert etapa["fan_out_from"] == "discover"
 		assert f"--phase {fase} --target {{{{item}}}}" in etapa["command"]
 		assert etapa["llm"]["task"] == tarea
+	# 2026-11-28 (AD-154): sin tope nocturno, el discover se separa por motivo
+	# para no re-destilar las sesiones que solo esperan notas.
+	assert md["fan_out_from"] == "discover"
+	# T-01: el fan-out de notas son hojas (una por parte), no sesiones.
+	assert ma["fan_out_from"] == "discover-parts"
+	assert "--select distill" in next(s for s in stages if s["id"] == "discover")["command"]
+	assert "--select annotate" in next(s for s in stages if s["id"] == "discover-annotate")["command"]
+	assert "--expand-parts" in next(s for s in stages if s["id"] == "discover-parts")["command"]
 	assert "memento-agentic" not in ids  # la etapa intercalada se retiró
 	# el discover depende del migrate; el fanout del discover
 	assert next(s for s in stages if s["id"] == "discover")["depends_on"] == ["memento"]
 	assert md["depends_on"] == ["discover"]
 	# serialización: todas las polaroids antes de empezar las notas
-	assert ma["depends_on"] == ["memento-distill"]
+	assert ma["depends_on"] == ["discover-parts"]
+	assert next(s for s in stages if s["id"] == "discover-parts")["depends_on"] == ["discover-annotate"]
+	assert next(s for s in stages if s["id"] == "discover-annotate")["depends_on"] == ["memento-distill"]

@@ -302,3 +302,112 @@ class TestHealthCheck:
 	def test_failure_swallowed(self, bridge):
 		with patch.object(bridge, "prompt", side_effect=RuntimeError("down")):
 			assert bridge.health_check() is False
+
+
+# ── AWAKEN-003: timeout con evidencia y taxonomía de fallos ──────────────────
+class TestFailureTelemetry:
+	def _completed(self, returncode=0, stdout="", stderr=""):
+		return type("R", (), {"returncode": returncode, "stdout": stdout, "stderr": stderr})()
+
+	def test_timeout_preserves_partial_session_and_counts_consumption(self, bridge):
+		partial = "\n".join(
+			[
+				json.dumps({"type": "step_start", "sessionID": "ses_timeout"}),
+				json.dumps({"type": "text", "part": {"text": "trabajando"}}),
+			]
+		)
+		import subprocess
+
+		boom = subprocess.TimeoutExpired(cmd=["opencode"], timeout=10, output=partial, stderr="")
+		with (
+			patch("red_pill.swarm.bridges.opencode.subprocess.run", side_effect=boom),
+			patch(
+				"red_pill.swarm.bridges.opencode.read_session_usage",
+				return_value={"turns": 3, "tokens_in": 1200, "tokens_out": 80},
+			),
+		):
+			res = bridge.prompt("hi", timeout=10)
+		assert res.error and "timed out" in res.error
+		assert res.failure_class == "generation_timeout"
+		assert res.conversation_id == "ses_timeout"
+		assert res.consumed is True
+		assert (res.tokens_in, res.tokens_out) == (1200, 80)
+
+	def test_timeout_without_session_leaves_consumption_unknown(self, bridge):
+		import subprocess
+
+		boom = subprocess.TimeoutExpired(cmd=["opencode"], timeout=10, output="", stderr="")
+		with patch("red_pill.swarm.bridges.opencode.subprocess.run", side_effect=boom):
+			res = bridge.prompt("hi", timeout=10)
+		assert res.failure_class == "generation_timeout"
+		assert res.consumed is None, "sin sesión no se puede probar ni negar el consumo"
+
+	def test_quota_rc_is_classified_and_not_consumed(self, bridge):
+		with patch(
+			"red_pill.swarm.bridges.opencode.subprocess.run",
+			return_value=self._completed(returncode=1, stdout="", stderr="429 quota exceeded"),
+		):
+			res = bridge.prompt("hi", timeout=10)
+		assert res.failure_class == "auth_quota"
+		assert res.consumed is False
+
+	def test_quota_with_tokens_proves_consumption(self, bridge):
+		partial = json.dumps({"type": "step_start", "sessionID": "ses_q"}) + "\n"
+		with (
+			patch(
+				"red_pill.swarm.bridges.opencode.subprocess.run",
+				return_value=self._completed(returncode=1, stdout=partial, stderr="quota exceeded"),
+			),
+			patch(
+				"red_pill.swarm.bridges.opencode.read_session_usage",
+				return_value={"turns": 1, "tokens_in": 500, "tokens_out": 20},
+			),
+		):
+			res = bridge.prompt("hi", timeout=10)
+		assert res.failure_class == "auth_quota"
+		assert res.consumed is True and res.tokens_in == 500
+
+	def test_empty_response_uses_session_usage(self, bridge):
+		with (
+			patch.object(bridge, "_run_opencode", return_value={"session_id": "ses_e", "text": ""}),
+			patch(
+				"red_pill.swarm.bridges.opencode.read_session_usage",
+				return_value={"turns": 1, "tokens_in": 30, "tokens_out": 0},
+			),
+			patch.object(bridge, "_scribe_relay"),
+		):
+			res = bridge.prompt("hi")
+		assert res.failure_class == "empty_response"
+		assert res.consumed is True and res.tokens_in == 30
+
+	def test_timeout_records_awakening_origin(self):
+		bridge = OpenCodeBridge(opencode_path="/bin/true", origin="awakening")
+		import subprocess
+
+		partial = json.dumps({"type": "step_start", "sessionID": "ses_origin"}) + "\n"
+		boom = subprocess.TimeoutExpired(cmd=["opencode"], timeout=10, output=partial, stderr="")
+		with (
+			patch("red_pill.swarm.bridges.opencode.subprocess.run", side_effect=boom),
+			patch("red_pill.swarm.bridges.opencode.record_opencode_origin") as rec,
+			patch("red_pill.swarm.bridges.opencode.read_session_usage", return_value=None),
+		):
+			bridge.prompt("hi", timeout=10)
+		rec.assert_called_once_with("ses_origin", "awakening")
+
+
+@pytest.mark.parametrize(
+	("text", "expected"),
+	[
+		("429 rate limit exceeded", "auth_quota"),
+		("insufficient credit", "auth_quota"),
+		("401 unauthorized", "auth_quota"),
+		("model not found: foo", "model_unavailable"),
+		("connection refused", "network"),
+		("getaddrinfo failed", "network"),
+		("something exploded", "bridge_error"),
+	],
+)
+def test_classify_failure(text, expected):
+	from red_pill.swarm.bridges.opencode import classify_failure
+
+	assert classify_failure(text) == expected
