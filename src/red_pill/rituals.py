@@ -11,6 +11,7 @@ import logging
 import os
 import sqlite3
 import sys
+from typing import Optional
 
 import red_pill.config as cfg
 from red_pill.core.inbox import MinionInbox
@@ -20,6 +21,37 @@ logger = logging.getLogger("red_pill.rituals")
 
 
 # ──────────────────────────── Wake Rituals ────────────────────────────
+
+
+def _probe_motor_cortex(torch) -> Optional[str]:
+	"""Toca la GPU y devuelve el motivo del fallo, o None si responde.
+
+	El contexto CUDA puede fallar por causas TRANSITORIAS: si el LLM residente
+	tiene la VRAM casi llena en el instante del pulso, la primera asignación
+	puede rebotar aunque la GPU esté sana. Medido el 5-dic-2026: `tensor failed`
+	a las 09:28:05 con nvidia-smi a 7,4/8,1 GiB y el mismo torch respondiendo
+	`cuda_avail True` segundos después — el digest se comía un dolor Int 7
+	falso. Un fallo de una sola vez no se escala: se vacía la caché y se
+	reintenta una vez. Si vuelve a fallar, el motivo viaja REAL (tipo +
+	mensaje), nunca un «tensor failed» mudo.
+	"""
+	last_error: Optional[BaseException] = None
+	for attempt in range(2):
+		try:
+			torch.tensor([1.0], device="cuda")
+			return None
+		except Exception as exc:
+			last_error = exc
+			if attempt == 0:
+				logger.info(f"Pulse: Motor Cortex flap ({type(exc).__name__}: {exc}). Retrying after empty_cache.")
+				try:
+					torch.cuda.empty_cache()
+				except Exception:
+					pass
+	if last_error is None:
+		return "unknown"
+	detail = str(last_error).strip().splitlines()[0][:160] if str(last_error).strip() else ""
+	return f"{type(last_error).__name__}: {detail}" if detail else type(last_error).__name__
 
 
 async def maintenance_ritual(mm: MemoryManager) -> None:
@@ -39,13 +71,20 @@ async def maintenance_ritual(mm: MemoryManager) -> None:
 				logger.warning("Pulse: Motor Cortex Disconnected (CUDA missing). Injecting pain signal.")
 				mm.inject_signal("cuda_cortex_failure", intensity=cfg.SIGNAL_BASE_PAIN_CUDA, signal_type="pain", source="CUDA")
 			else:
-				try:
-					_ = torch.tensor([1.0], device="cuda")
+				reason = _probe_motor_cortex(torch)
+				if reason is None:
 					mm.evaporate_signals("cuda_cortex_failure")
 					mm.evaporate_signals("autoheal_error_cuda")
-				except Exception:
-					logger.warning("Pulse: Motor Cortex Fault (CUDA tensor failed). Injecting pain signal.")
-					mm.inject_signal("cuda_cortex_failure", intensity=cfg.SIGNAL_BASE_PAIN_CUDA, signal_type="pain", source="CUDA")
+				else:
+					logger.warning(f"Pulse: Motor Cortex Fault ({reason}). Injecting pain signal.")
+					mm.inject_signal(
+						"cuda_cortex_failure",
+						intensity=cfg.SIGNAL_BASE_PAIN_CUDA,
+						signal_type="pain",
+						source="CUDA",
+						message=f"[PAIN] cuda_cortex_failure — {reason}",
+						diagnosis=f"cuda_probe:{reason.split(':')[0]}",
+					)
 		except ImportError:
 			logger.warning("Pulse: Motor Cortex NotFound (PyTorch missing). Injecting pain signal.")
 			mm.inject_signal("cuda_cortex_failure", intensity=cfg.SIGNAL_BASE_PAIN_CUDA, signal_type="pain", source="CUDA")
