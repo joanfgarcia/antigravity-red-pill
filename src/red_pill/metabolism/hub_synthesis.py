@@ -408,8 +408,12 @@ def _synthesize_one(
 				f"[HUBS] síntesis descartada en {collection}:{session_id} ({fallback_reason}); se cuenta el intento (misma entrada, mismo veredicto)."
 			)
 			return _fail(f"sintesis_{fallback_reason}", billable=True)
-		logger.warning(f"[HUBS] síntesis fallback en {collection}:{session_id}; se omite (reintento).")
-		return _fail("sintesis_fallback")
+		# El motivo viaja al aviso: `sintesis_llm_unavailable` (proveedor/VRAM)
+		# es distinto de `sintesis_invalid_output` (el modelo sí respondió, mal).
+		logger.warning(
+			f"[HUBS] síntesis fallback transitorio en {collection}:{session_id} ({fallback_reason}); se omite sin contar intento."
+		)
+		return _fail(f"sintesis_{fallback_reason}")
 	body = str(hub.get("summary") or "")
 	# Un engrama es una IDEA, no una historia: el summary que va a Qdrant (y
 	# por tanto al contexto de una búsqueda) tiene un tope duro RELATIVO al
@@ -893,7 +897,7 @@ def _hub_failure_diagnosis(stats: Dict[str, Any], failure_reasons: List[Tuple[st
 
 
 def _describe_failure_reasons(failure_reasons: List[Tuple[str, str]]) -> str:
-	"""`motivos: sintesis_fallback×2, summary_over_hard_limit×1`.
+	"""`motivos: sintesis_llm_unavailable×2, summary_over_hard_limit×1`.
 
 	NO incluye la lista de sesiones: el emisor ya concatena fallidas + en espera
 	en un único `· sesiones:`. Hasta el 2026-11-12 también la incluía aquí, así

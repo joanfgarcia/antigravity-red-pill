@@ -22,6 +22,10 @@ class SynthesizeHubV2Params(BaseModel):
 	# temperatura y samplers del PERFIL de ese modelo en vez de los del task.
 	# Sin esto, el path de producción ignoraba la receta oficial del modelo.
 	use_model_sampling: bool = Field(default=False)
+	# Respaldos de la task `hub` si el titular no puede cargar (VRAM/503). Deben
+	# ser candidatos de la task en task_profiles.yaml (K1). Pegajoso dentro de
+	# la síntesis: el primero que responde sirve al resto de la sesión.
+	fallback_models: list[str] = Field(default_factory=list)
 
 
 class ClassifyCategoryParams(BaseModel):

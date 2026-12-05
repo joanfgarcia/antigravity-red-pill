@@ -247,8 +247,8 @@ def test_fallo_de_hub_emite_el_motivo_no_solo_el_recuento(monkeypatch):
 	assert len(mm.injected) == 1
 	sig = mm.injected[0]
 	assert sig["name"] == "hub_synthesis_failed"
-	assert "sintesis_fallback" in sig["message"]
-	assert sig["diagnosis"] == "hub_synthesis_failed:sintesis_fallback"
+	assert "sintesis_llm_unavailable" in sig["message"]
+	assert sig["diagnosis"] == "hub_synthesis_failed:sintesis_llm_unavailable"
 	assert not mm.evaporated
 
 
