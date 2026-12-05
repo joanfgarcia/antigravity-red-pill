@@ -1,3 +1,47 @@
+## [Unreleased] El sueño deja de confundir un modelo agotado con un hub malo
+
+> Trabajo acumulado en `next` tras `8.6.0`: endurecimiento de la síntesis de
+> hubs. El número y la fecha se fijan en el merge `next → main`.
+
+### 🧠 Memento — un veredicto por causa, no uno para todo
+
+- **[FIX] Un 503/VRAM ya no cuenta como hub inválido.** `SipInferenceProvider.generate`
+  lanza `SipInferenceError` con status y cuerpo; si el proveedor no generó nada,
+  el fallback es `llm_unavailable` (transitorio, no facturable). Antes el
+  `KeyError('choices')` se contaba como `invalid_output` y empujaba la sesión a
+  la espera de 7 días (AD-165).
+- **[FIX] El techo del summary es el esquema (4.096), no la política
+  (1.000–3.000).** Un summary que cabe en el contrato se escribe y se marca
+  `hub_summary_over_policy`; solo > 4.096 se divide o se bloquea. La
+  compactación tiene un intento más duro (80 % del tope) que solo se acepta si
+  acorta; un cuerpo que no cabe se parte recursivamente y una hoja imposible se
+  bloquea una vez, sin reloj de 7 días (AD-166).
+- **[FIX] Si el modelo corta su propio JSON, se parte la ENTRADA.** El JSON sin
+  cierre se distingue (`invalid_output_truncated`) y `max_tokens` del hub sube de
+  2.048 a 3.072 (el KV se reserva por `n_ctx`, no por este valor). En una parte,
+  el corte dispara un split por CONTENIDO (~50 %, en frontera de miembro
+  entero): nunca se recorta ni se corta una frase; una hoja que no cierra se
+  bloquea con motivo (AD-167).
+- **[FIX] El respaldo de hubs vuelve a estar apagado.** `fallback_models` queda
+  vacío: Spark midió coverage media 0,189 y alucinaciones con el prompt de
+  producción. El respaldo es opt-in y exige medirlo antes (AD-165).
+- **[NEW] El rechazo dice por qué.** `hub_synth_reject_detail`,
+  `hub_summary_over_policy`, `hub_summary_hard_compacted`,
+  `hub_synthesis_blocked.json` y `sintesis_llm_unavailable` separan causa,
+  coste y estrategia, en vez de un único `invalid_output`.
+
+### 📊 Medido
+
+- La pasada forzada sobre las **21 sesiones con marcador** terminó **21/21**:
+  todas con hub, todos sus miembros `hubbed`, **0 marcadores de rechazo** y
+  `hub_synthesis_blocked.json` vacío.
+- `df88603b` cerró 35/35; `e0ac5dc5` pasó de una parte que el modelo cortaba a
+  **92/92**, con `0001-0077` dividida en `~1.1` (15 miembros) y `~1.2` (10) y
+  una raíz índice de 5 partes.
+- Tests: **438** en el checkout principal con
+  `-k "hub or distill or sip or inference or runtime"` (incluye los nuevos de
+  split y bloqueo); `ruff` y `mypy` limpios.
+
 ## [8.6.0] - 2026-12-04 (El banco deja de mentir, la memoria enseña sus fuentes y el destilado cambia de motor)
 
 > Sección cerrada sobre `next` para `8.6.0` (2026-12-04), cubriendo todo el trabajo
