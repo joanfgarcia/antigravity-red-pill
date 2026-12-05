@@ -336,6 +336,30 @@ def plan_session_parts(
 	}
 
 
+def _half_split_index(members: Sequence[Tuple[Any, Dict[str, Any]]]) -> int:
+	"""Frontera de miembros más cercana al 50% del CONTENIDO.
+
+	La unidad es el miembro (engrama/polaroid completo): **nunca se corta un
+	texto ni una frase**. Se elige el corte que deja las dos mitades más
+	equilibradas en caracteres (no en número de miembros: uno puede ser enorme
+	y los demás diminutos). Devuelve siempre ``1 <= i <= n-1``.
+	"""
+	weights = [len(str((p or {}).get("content") or "")) for _, p in members]
+	total = sum(weights)
+	if total <= 0:
+		return len(members) // 2
+	target = total / 2.0
+	best_i = len(members) // 2
+	best_diff: Optional[float] = None
+	left = 0
+	for i in range(1, len(members)):
+		left += weights[i - 1]
+		diff = abs(left - target)
+		if best_diff is None or diff < best_diff:
+			best_i, best_diff = i, diff
+	return best_i
+
+
 def _split_part(
 	memory_manager: Any,
 	collection: str,
@@ -349,16 +373,17 @@ def _split_part(
 ) -> Optional[List[PartPlan]]:
 	"""Parte una parte que no cabe en el esquema en dos mitades, recursivamente.
 
-	No es un reintento: el input cambia (mitad de miembros) y cada sub-parte se
-	sintetiza con su propia identidad. Si una sola hoja no cabe, devuelve None y
-	el llamante bloquea la parte (sin reloj de 7 días).
+	No es un reintento: el input cambia (mitad del contenido, en frontera de
+	miembro — ninguna frase se corta) y cada sub-parte se sintetiza con su
+	propia identidad. Si una sola hoja no cabe, devuelve None y el llamante
+	bloquea la parte (sin reloj de 7 días).
 	"""
 	from red_pill.metabolism.distiller import HubBudgetError
 	from red_pill.metabolism.hub_synthesis import _synthesize_one
 
 	if depth >= 3 or len(part.members) < 2:
 		return None
-	mid = len(part.members) // 2
+	mid = _half_split_index(part.members)
 	out: List[PartPlan] = []
 	for idx, members in enumerate((part.members[:mid], part.members[mid:])):
 		if not members:
@@ -387,7 +412,7 @@ def _split_part(
 			)
 		except HubBudgetError:
 			result = "summary_over_global"
-		if result == "summary_over_global":
+		if result in ("summary_over_global", "output_truncated"):
 			deeper = _split_part(
 				memory_manager, collection, session_id, sub, synthesizer, affect_fn, force, failure_reasons, depth + 1
 			)
@@ -453,7 +478,11 @@ def synthesize_parts(
 			)
 		except HubBudgetError:
 			result = "summary_over_global"
-		if result == "summary_over_global":
+		# `summary_over_global` = no cabe en el esquema; `output_truncated` =
+		# el modelo agotó `max_tokens` a mitad del JSON. Ambos se resuelven
+		# partiendo el INPUT (no reintentando el mismo): las mitades piden
+		# menos y el veredicto cambia de verdad.
+		if result in ("summary_over_global", "output_truncated"):
 			subparts = _split_part(
 				memory_manager, collection, session_id, part, synthesizer, affect_fn, force, failure_reasons
 			)
@@ -462,12 +491,12 @@ def synthesize_parts(
 					collection,
 					session_id,
 					part.part_key,
-					"summary_over_global",
+					str(result),
 					{"members": len(part.members)},
 				)
 				logger.warning(
 					f"[HUBS] parte {part.part_key} bloqueada en {collection}:{session_id}: "
-					f"no cabe en el esquema ni partida ({len(part.members)} miembros)."
+					f"{result} ni partida ({len(part.members)} miembros)."
 				)
 				return "failed"
 			written.extend(subparts)

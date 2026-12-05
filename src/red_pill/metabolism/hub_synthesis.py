@@ -56,7 +56,7 @@ HUB_MIGRATION_BLOCKED_SINGLETON = "singleton"
 # `hub_input_hash` paga la misma síntesis para el mismo veredicto, así que
 # cuentan intento y la sesión acaba en espera (el mismo agujero del bloque de
 # abajo, entrando por otra puerta: medido 2026-11-12, dos hubs con JSON roto).
-_BILLABLE_FALLBACK_REASONS = frozenset({"invalid_output", "map_reduce_exhausted"})
+_BILLABLE_FALLBACK_REASONS = frozenset({"invalid_output", "invalid_output_truncated", "map_reduce_exhausted"})
 
 # Rechazos que YA pagaron una síntesis LLM y no dejaron hub (el input es el
 # mismo, la compuerta también): reintentarlos cada ciclo paga el mismo coste
@@ -422,6 +422,16 @@ def _synthesize_one(
 		# la misma síntesis para siempre — el mismo agujero que cerró `_waiting`,
 		# por otra puerta. Esos sí cuentan intento; el proveedor caído, no.
 		fallback_reason = str(hub.get("_fallback_reason") or "llm_unavailable")
+		# Una parte truncada no es un veredicto sobre el CONTENIDO: el modelo
+		# agotó `max_tokens`. Se devuelve una señal propia para que
+		# `synthesize_parts` la parta en mitades (input la mitad), sin armar el
+		# reloj de 7 días de la sesión entera (2026-12-05, `e0ac5dc5`).
+		if fallback_reason == "invalid_output_truncated" and part_key is not None:
+			logger.warning(
+				f"[HUBS] parte {part_key} truncada en {collection}:{session_id}; "
+				f"se divide en mitades (no se reintenta el mismo input)."
+			)
+			return "output_truncated"
 		if fallback_reason in _BILLABLE_FALLBACK_REASONS:
 			logger.warning(
 				f"[HUBS] síntesis descartada en {collection}:{session_id} ({fallback_reason}); se cuenta el intento (misma entrada, mismo veredicto)."

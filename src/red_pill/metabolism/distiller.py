@@ -1083,6 +1083,17 @@ def _salvage_hub_fields(raw: str) -> Optional[Dict[str, Any]]:
 	return salvaged
 
 
+def _json_looks_truncated(content: Any) -> bool:
+	"""True si hay un objeto abierto y no cerrado (el modelo cortó a mitad).
+
+	No basta con «no hay JSON»: una respuesta vacía o un texto sin `{` es otra
+	causa. El cierre puede venir tras espacios/saltos, así que se mira el
+	último carácter no blanco.
+	"""
+	raw = str(content or "")
+	return "{" in raw and not raw.rstrip().endswith("}")
+
+
 def _parse_hub_payload(content: str, fallback_lang: str = "") -> Optional[Dict[str, Any]]:
 	"""Parsea el JSON del LLM; None si no hay JSON o el summary es eco/plantilla."""
 	import re
@@ -1304,12 +1315,23 @@ def synthesize_hub_v2(
 	# se contaba como `invalid_output` y penalizaba a la sesión (2026-12-05).
 	provider_choice = {"model": ""}
 	provider_unavailable = {"flag": False, "error": ""}
+	# El JSON cortado no es «formato inválido»: el modelo agotó `max_tokens`.
+	# Se distingue para que una PARTE se divida (input la mitad) en vez de
+	# re-pagarse cada 7 días con el mismo input (2026-12-05: `e0ac5dc5`).
+	truncated_output = {"flag": False}
+
+	def _parse(content: str) -> Optional[Dict[str, Any]]:
+		parsed = _parse_hub_payload(content, dominant_lang)
+		if parsed is None and _json_looks_truncated(content):
+			truncated_output["flag"] = True
+		return parsed
 
 	def _call(system: str, user: str, *, master: bool = False) -> str:
 		# El motivo del fallback pertenece a ESTA llamada: un parcial que falló
 		# antes no debe etiquetar como transitorio un master que respondió mal.
 		provider_unavailable["flag"] = False
 		provider_unavailable["error"] = ""
+		truncated_output["flag"] = False
 		use_large = bool(large_enabled and len(user) >= large_threshold)
 		call_system = system
 		call_prompt_file = prompt_file
@@ -1392,8 +1414,12 @@ def synthesize_hub_v2(
 		return ""
 
 	def _fallback_reason() -> str:
-		"""Motivo honesto: excepción del proveedor ≠ salida inválida del modelo."""
-		return "llm_unavailable" if provider_unavailable["flag"] else "invalid_output"
+		"""Motivo honesto: proveedor caído ≠ salida inválida ≠ salida truncada."""
+		if provider_unavailable["flag"]:
+			return "llm_unavailable"
+		if truncated_output["flag"]:
+			return "invalid_output_truncated"
+		return "invalid_output"
 
 	# El total (`calls`) no dice QUÉ campo se compactó: summary, textura,
 	# partición de textura y reescritura de idioma comparten contador. Un
@@ -1628,7 +1654,7 @@ def synthesize_hub_v2(
 
 	# Caso normal: cabe en una llamada (sin truncar; si no cupiera, map-reduce).
 	if len(full_prompt) <= budget:
-		parsed = _parse_hub_payload(_call(system_prompt, full_prompt, master=True), dominant_lang)
+		parsed = _parse(_call(system_prompt, full_prompt, master=True))
 		if parsed is None:
 			return _make_fallback(_fallback_reason())
 		parsed["input_chars"] = len(full_prompt)
@@ -1653,7 +1679,7 @@ def synthesize_hub_v2(
 			cache_hits += 1
 		else:
 			header = f"PART {idx + 1}/{len(batches)} of the chronological fragments of ONE interaction.\n\n"
-			parsed = _parse_hub_payload(_call(partial_system_prompt, header + render_hub_items(batch)), dominant_lang)
+			parsed = _parse(_call(partial_system_prompt, header + render_hub_items(batch)))
 			if parsed is None:
 				parsed = _mechanical_partial(batch, dominant_lang)
 		used_cache[key] = parsed
@@ -1670,7 +1696,7 @@ def synthesize_hub_v2(
 	while True:
 		prompt = render_hub_items(current)
 		if len(prompt) <= reduce_budget:
-			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
+			final = _parse(_call(system_prompt, prompt, master=True))
 			if final is None:
 				return _make_fallback(_fallback_reason())
 			break
@@ -1689,14 +1715,14 @@ def synthesize_hub_v2(
 					return _make_fallback("map_reduce_exhausted")
 				continue
 			# No se puede partir más: última llamada (prompt ya mínimo).
-			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
+			final = _parse(_call(system_prompt, prompt, master=True))
 			if final is None:
 				return _make_fallback(_fallback_reason())
 			break
 		groups = partition_hub_items(current, reduce_pack, max_chunks)
 		next_level: List[Dict[str, Any]] = []
 		for group in groups:
-			parsed = _parse_hub_payload(_call(system_prompt, render_hub_items(group)), dominant_lang)
+			parsed = _parse(_call(system_prompt, render_hub_items(group)))
 			if parsed is None:
 				parsed = _mechanical_partial(group, dominant_lang)
 			next_level.append(parsed)

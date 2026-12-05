@@ -136,7 +136,9 @@ def test_json_cortado_por_max_tokens_no_se_rescata(monkeypatch):
 	_mock_provider(monkeypatch, truncado)
 	hub = synthesize_hub_v2(CHUNKS)
 	assert hub["_is_fallback"] is True
-	assert hub["_fallback_reason"] == "invalid_output"
+	# 2026-12-05: el corte se distingue de «formato inválido». Una PARTE con
+	# este motivo se divide en mitades en vez de armar el reloj de 7 días.
+	assert hub["_fallback_reason"] == "invalid_output_truncated"
 
 
 def test_json_incompleto_con_llave_dentro_no_se_rescata(monkeypatch):
@@ -151,7 +153,7 @@ def test_json_incompleto_con_llave_dentro_no_se_rescata(monkeypatch):
 	_mock_provider(monkeypatch, salvageable_pero_incompleto)
 	hub = synthesize_hub_v2(CHUNKS)
 	assert hub["_is_fallback"] is True
-	assert hub["_fallback_reason"] == "invalid_output"
+	assert hub["_fallback_reason"] == "invalid_output_truncated"
 
 
 def test_compactacion_dura_una_vez_si_el_modelo_no_baja(monkeypatch):
