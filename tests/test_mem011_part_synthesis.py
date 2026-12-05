@@ -190,3 +190,83 @@ def test_la_resintesis_sin_partes_cae_al_hub_simple(monkeypatch):
 	monkeypatch.setattr(hub_synthesis, "_synthesize_one", fake_mono)
 	assert hub_synthesis.resynthesize_session(MagicMock(), "work_memories", "work:ses_mem011") == "written"
 	assert calls == {"parts": 1, "mono": 1}
+
+
+def test_la_mitad_se_corta_por_contenido_y_sin_partir_miembros():
+	"""La frontera es siempre un miembro completo, cerca del 50% de chars.
+
+	Un miembro es un engrama/polaroid entero: partir por dentro cortaría una
+	frase. Se elige la frontera que deja las mitades más equilibradas.
+	"""
+	members = [_member(1, "l1-2", 100), _member(2, "l3-4", 100), _member(3, "l5-6", 400), _member(4, "l7-8", 100)]
+	mid = hub_parts._half_split_index(members)
+	assert 2 == mid, "100+100 (200) vs 400+100 (500): el corte más cercano al 50%"
+	left, right = members[:mid], members[mid:]
+	assert [m[0] for m in left] + [m[0] for m in right] == [m[0] for m in members], "ni corta ni duplica hojas"
+	assert sum(len(m[1]["content"]) for m in left) + sum(len(m[1]["content"]) for m in right) == 700
+
+
+def test_mitad_equilibrada_con_hojas_iguales():
+	members = [_member(i, f"l{i}", 100) for i in range(1, 5)]
+	assert hub_parts._half_split_index(members) == 2
+
+
+def test_una_parte_truncada_se_divide_en_mitades(polaroids, monkeypatch):
+	"""`output_truncated` (max_tokens) no re-paga el reloj: parte el input.
+
+	2026-12-05: `e0ac5dc5` tenía una parte de 77 miembros cuyo JSON se cortaba
+	a 11.674 chars. Con 3.072 tokens seguía sin cerrar; reintentarla igual era
+	el mismo veredicto. La mitad del input sí cierra.
+	"""
+	blocked = []
+	memory = _memory()
+	members = [_member(1, "l20-30", 200), _member(2, "l90-99", 200), _member(3, "l250-260", 200)]
+
+	calls = {"n": 0}
+
+	def synth(chunks, **kwargs):
+		calls["n"] += 1
+		if len(chunks) >= 2:
+			return {
+				"title": "",
+				"summary": "",
+				"_is_fallback": True,
+				"_fallback_reason": "invalid_output_truncated",
+			}
+		return {"title": "t", "summary": "resumen válido"}
+
+	def _mark(*args, **kwargs):
+		blocked.append(args)
+
+	import red_pill.metabolism.hub_parts as hp
+
+	monkeypatch.setattr(hp, "_mark_blocked", _mark)
+	result = hub_parts.synthesize_parts(
+		memory, "work_memories", "work:ses_mem011", members, synth, lambda c: ("neutral", 0.5), budget=500
+	)
+	assert result == "written"
+	assert not blocked, "la parte truncada se divide; no se bloquea"
+	# 1 llamada truncada (2 hojas) + 2 sub-partes de 1 hoja + 1 parte suelta.
+	assert calls["n"] == 4
+	metas = [call.kwargs["metadata"] for call in memory.add_memory.call_args_list]
+	parts = [m for m in metas if m.get("hub_role") == "part"]
+	assert len(parts) == 3
+	assert any("~1." in str(m.get("part_key")) for m in parts), "la mitad conserva identidad propia"
+
+
+def test_una_hoja_truncada_se_bloquea_sin_reloj(polaroids, monkeypatch, tmp_path):
+	"""Si ni una hoja de 1 miembro cierra, se bloquea (no se reintenta sola)."""
+	import red_pill.metabolism.hub_parts as hp
+
+	monkeypatch.setattr(hp, "_blocked_path", lambda: tmp_path / "hub_blocked.json")
+	memory = _memory()
+	members = [_member(1, "l20-30", 400), _member(2, "l120-130", 400)]
+	truncated = {"title": "", "summary": "", "_is_fallback": True, "_fallback_reason": "invalid_output_truncated"}
+
+	result = hub_parts.synthesize_parts(
+		memory, "work_memories", "work:ses_mem011", members, lambda c, **k: truncated, lambda c: ("neutral", 0.5), budget=500
+	)
+	assert result == "failed"
+	blocked = hub_parts._load_blocked()
+	assert blocked, "la hoja imposible queda bloqueada con motivo"
+	assert all(entry.get("reason") == "output_truncated" for entry in blocked.values())

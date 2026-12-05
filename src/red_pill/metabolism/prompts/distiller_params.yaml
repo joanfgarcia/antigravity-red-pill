@@ -11,8 +11,13 @@ synthesize_hub_v2:
   # Tope de generación por llamada del hub. NO es un recorte de texto: es el
   # presupuesto de salida del modelo. Sin él, un modelo con thinking (Spark)
   # genera hasta llenar el contexto (16k tokens, 194 s) y trunca la respuesta.
-  # 2048 cubre title+summary+texture+JSON con margen para la traza de 256.
-  max_tokens: 2048
+  # 3.072 (2026-12-05): con 2.048 K2 truncó dos hubs reales al cerrar el JSON
+  # (`df88603b` a 5.760 chars, `e0ac5dc5` a 7.692). El prompt pide <= 900+400,
+  # pero el modelo divaga 4-6x; el JSON cortado se contaba como `invalid_output`
+  # y volvía al reloj de 7 días. El KV se reserva por `n_ctx` (16k), no por
+  # este valor: subirlo no consume VRAM, solo deja terminar la respuesta. La
+  # compactación de `_finalize` sigue recortando a la política.
+  max_tokens: 3072
   # El path con `model` por llamada (híbrido/bake-off) usa la temperatura y
   # samplers del perfil del modelo (p. ej. Spark hub: temp 1.0, top_k 0).
   use_model_sampling: true
