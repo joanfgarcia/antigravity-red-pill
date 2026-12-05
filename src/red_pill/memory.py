@@ -2068,14 +2068,14 @@ class MemoryManager:
 			from qdrant_client.http import models
 
 			if not name:
+				# `wait=True`: un delete sin esperar es un «aceptado», no un borrado
+				# aplicado; si el proceso muere o Qdrant reinicia (replay de WAL),
+				# el dolor resucita con updated_at == created_at (medido 5-dic).
 				self.client.delete(
 					collection_name="signal_memories",
-					points_selector=models.Filter(
-						must=[models.HasIdCondition(has_id=[])]  # This is usually not enough for 'all'
-					),
+					points_selector=models.Filter(must_not=[models.HasIdCondition(has_id=[])]),
+					wait=True,
 				)
-				# Better way to delete all in Qdrant: Filter must_not with an impossible condition or just match_all
-				self.client.delete(collection_name="signal_memories", points_selector=models.Filter(must_not=[models.HasIdCondition(has_id=[])]))
 				logger.debug("Neural Reset: All signals evaporated.")
 				return 1
 
@@ -2086,10 +2086,15 @@ class MemoryManager:
 			point_id = str(uuid.UUID(sig_hash[:32]))
 
 			existed = bool(self.client.retrieve(collection_name="signal_memories", ids=[point_id]) or [])
-			self.client.delete(collection_name="signal_memories", points_selector=models.PointIdsList(points=[point_id]))
-			if existed:
-				logger.debug(f"Evaporated signal '{name}'")
-			return 1 if existed else 0
+			if not existed:
+				return 0
+			self.client.delete(collection_name="signal_memories", points_selector=models.PointIdsList(points=[point_id]), wait=True)
+			remaining = bool(self.client.retrieve(collection_name="signal_memories", ids=[point_id]) or [])
+			if remaining:
+				logger.warning(f"Signal '{name}' still present after delete (wait=True); not claiming a cure.")
+				return 0
+			logger.debug(f"Evaporated signal '{name}'")
+			return 1
 		except Exception as e:
 			logger.warning(f"Failed to evaporate signal '{name}': {e}")
 			return 0
