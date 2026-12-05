@@ -528,36 +528,3 @@ profiles:
     temperature: 0.3
     capabilities: ["logic", "npu", "xdna-poc"]
 
-  # Hub fallback (2026-12-05): si el titular de `hub` no cabe en VRAM (503),
-  # la síntesis reintenta con este perfil. Medido para hubs: schema OK y
-  # ~993 chars con thinking off. 4B en ~4 GB, cabe con 6 GB libres.
-  spark_x2_6_4b_hub:
-    model_path: "models/Spark-X2.6-4B-Q4_K_M.gguf"
-    binary_type: "gguf"
-    runtime: "llama_cpp_spark"
-    chat_format: null
-    thinking: "off"
-    extra_server_args: ["--reasoning", "off", "--reasoning-budget", "0"]
-    flash_attn: true
-    fa_capable: true
-    kv_cache:
-      preferred: q4_0
-      fallbacks: ["q8_0", "f16"]
-      bytes_per_token_kib: {f16: 64, q8_0: 34, q4_0: 14}
-    vram_footprint:
-      weights_mb: 3540
-      overhead_mb: 300
-    hardware_affinity:
-      n_ctx: 16384
-    sampling: {top_p: 0.95, top_k: 0, min_p: 0.0}
-    temperature: 1.0
-    max_tokens: 2048
-    use_mmap: false
-    device_fallback: ["gpu"]
-    license:
-      id: "apache-2.0"
-      commercial_ok: true
-      redistribution_ok: true
-      attribution_required: false
-      share_alike: false
-    capabilities: ["logic", "multilingual", "long_context", "distillation", "emotional_intelligence"]
