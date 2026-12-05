@@ -1553,6 +1553,7 @@ def synthesize_hub_v2(
 		original = str(hub.get("summary") or "")
 		current = original
 		summary_compacted = False
+		summary_target = _hub_summary_target_chars(original)
 		for _ in range(compact_attempts):
 			summary_target = _hub_summary_target_chars(current)
 			if len(current) <= summary_target:
@@ -1562,6 +1563,22 @@ def synthesize_hub_v2(
 				break
 			current = compacted
 			summary_compacted = True
+		# Un segundo intento MÁS DURO cuando el modelo no bajó del tope de
+		# política. No es un reintento del ciclo (mismo input, mismo veredicto):
+		# es un cambio de estrategia, UNA vez, y solo se acepta si acorta.
+		hard_compacted = False
+		policy_hard = _hub_summary_hard_limit(original)
+		if compact_system_prompt and len(current) > policy_hard:
+			hard_target = max(200, int(policy_hard * 0.8))
+			hard_prompt = compact_system_prompt + (
+				f"\nHARD LIMIT: the summary MUST be at most {hard_target} characters. "
+				"Preserve every idea; rewrite, do not omit content."
+			)
+			compacted = _compact_with(current, hard_prompt, hard_target, "summary")
+			if compacted and len(compacted) < len(current):
+				current = compacted
+				summary_compacted = True
+				hard_compacted = True
 		# Idioma: Granite a veces escribe el summary en inglés aunque la sesión
 		# sea española. Reescribir en español es síntesis/transcripción, no corte.
 		lang_rewritten = False
@@ -1578,6 +1595,7 @@ def synthesize_hub_v2(
 
 		hub["summary"] = current
 		hub["summary_compacted"] = summary_compacted
+		hub["summary_hard_compacted"] = hard_compacted
 		hub["summary_over_budget"] = len(current) > summary_target
 
 		body_len = len(title) + (1 if title else 0) + len(current)
