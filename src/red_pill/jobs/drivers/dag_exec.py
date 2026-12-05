@@ -56,20 +56,35 @@ def _workdir_branch(workdir: str) -> str:
 
 
 def _failure_detail(result: Dict[str, Any]) -> str:
-	"""Motivo de un fallo de etapa sin dejarlo ciego (3-dic).
+	"""Motivo de un fallo de etapa sin dejarlo ciego (3-dic, afinado 5-dic).
 
 	`command_runner` deja el diagnóstico en `stdout` (p. ej. `close-parts`
 	imprime qué sesión bloquea el cierre) y sale rc≠0 con `error`/`stderr`
 	vacíos; el job acababa `DEGRADED` con «failed: » y sin pista de qué mirar.
 	Se toma `error`/`stderr` y, si no hay, la última línea con texto de
 	`stdout`, en una sola línea y acotado.
+
+	El recorte se hace por la COLA, no por la cabeza: un `stderr` largo empieza
+	con ruido (aviso de HF Hub, barras de progreso con `\\r`, warnings de
+	carga) y el motivo real viaja al final (5-dic: un stage `hub-1` quedó
+	`DEGRADED` con solo «Warning: You are sending…» y el motivo —«summary 3451
+	> hard limit 3000… no se escribe»— se perdió al truncar por delante).
 	"""
 	for key in ("error", "stderr"):
 		text = str(result.get(key) or "").strip()
 		if text:
-			return text.replace("\n", " ")[:400]
+			return _tail(text)
 	lines = [line.strip() for line in str(result.get("stdout") or "").splitlines() if line.strip()]
 	return lines[-1][:400] if lines else ""
+
+
+def _tail(text: str, limit: int = 400) -> str:
+	"""Colapsa espacios (`\\r` incluido) y conserva el final, que es donde vive
+	el diagnóstico; prefija «…» cuando ha habido recorte para no disimularlo."""
+	collapsed = " ".join(text.replace("\r", "\n").split())
+	if len(collapsed) <= limit:
+		return collapsed
+	return "…" + collapsed[-(limit - 1):]
 
 
 def _gpu_health_probe() -> Tuple[bool, int, int]:
