@@ -16,10 +16,13 @@ synthesize_hub_v2:
   # El path con `model` por llamada (híbrido/bake-off) usa la temperatura y
   # samplers del perfil del modelo (p. ej. Spark hub: temp 1.0, top_k 0).
   use_model_sampling: true
-  # Si el titular no puede cargar (VRAM/503), reintentar con estos perfiles.
-  # Deben ser candidatos de la task `hub` en task_profiles.yaml (K1). El
-  # primero que responde queda fijo para el resto de la síntesis.
-  fallback_models: ["spark_x2_6_4b_hub"]
+  # DESACTIVADO (2026-12-05). El respaldo NO se activa por defecto: en el
+  # bake-off Spark hub midió coverage media 0,189 y la muestra real con el
+  # prompt de producción salió con alucinaciones ("el node pasé el K1").
+  # Preferimos que la sesión quede transitoria (`llm_unavailable`, no
+  # facturable) y se reintente cuando haya VRAM, antes que escribir un hub
+  # peor. Habilitar solo tras medir candidato con `hub_synthesis_v2.txt`.
+  fallback_models: []
 
 classify_category:
   temperature: 0.0
