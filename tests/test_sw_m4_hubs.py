@@ -155,25 +155,24 @@ def test_escritura_fallida_no_marca_miembros(monkeypatch):
 	assert marked["m1"]["hub_synth_reject_reason"] == "escritura_rechazada"
 
 
-def test_hub_summary_over_hard_limit_no_se_escribe(monkeypatch):
-	"""Un engrama es una idea: un summary de 3k no se inyecta en Qdrant."""
+def test_hub_summary_over_schema_no_se_escribe(monkeypatch, tmp_path):
+	"""> 4.096 no cabe en el esquema: se bloquea, no se inyecta ni se marca espera."""
 	import red_pill.config as cfgmod
+	import red_pill.metabolism.hub_parts as hp
 
+	monkeypatch.setattr(hp, "_blocked_path", lambda: tmp_path / "hub_blocked.json")
 	monkeypatch.setattr(cfgmod, "SW_HUBS_ENABLED", True, raising=False)
-	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000, raising=False)
 	client = FakeClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
 	mm = FakeMM(client)
 
 	def long_synth(chunks, **kwargs):
-		return {"title": "T", "summary": "historia " * 300, "texture": ""}
+		return {"title": "T", "summary": "historia " * 600, "texture": ""}
 
 	stats = synthesize_session_hubs(mm, collections=("work_memories",), synthesizer=long_synth, affect_fn=lambda c: ("gray", 0.5))
 	assert stats["hubs_failed"] == 1 and not mm.added
-	# Los miembros siguen recallables; lo único que se anota es el marcador de
-	# rechazo (compuerta de coste), nunca `hubbed`.
-	marked = client.marked["work_memories"]
-	assert not any(p.get("hubbed") for p in marked.values())
-	assert marked["m1"]["hub_synth_reject_count"] == 1
+	# Los miembros siguen recallables; no hay marcador de espera:
+	# el bloqueo determinista no se re-paga.
+	assert not client.marked.get("work_memories")
 
 
 def test_hub_texture_parts_se_escriben_sin_campo_texture(monkeypatch):
@@ -302,8 +301,8 @@ def test_aviso_de_hub_lista_las_sesiones_una_sola_vez(monkeypatch):
 
 
 def _over_limit_synth(chunks, **kwargs):
-	"""Maestro que se pasa del tope duro: entra en la compuerta de rechazos."""
-	return {"title": "T", "summary": "historia " * 300, "texture": "", "lang": "es"}
+	"""Maestro que devuelve una salida inservible: entra en la compuerta de rechazos."""
+	return {"title": "", "summary": "concat", "_is_fallback": True, "_fallback_reason": "invalid_output"}
 
 
 def _gate_setup(monkeypatch, **extra):
@@ -383,7 +382,7 @@ def test_un_fallo_al_caducar_vuelve_a_doler(monkeypatch):
 	assert stats["hubs_waiting"] == 0 and stats["hubs_failed"] == 1
 	pain = [sig for sig in mm.injected if sig["name"] == "hub_synthesis_failed"]
 	assert len(pain) == 1, "el fallo posterior a la caducidad vuelve a doler"
-	assert "summary_over_hard_limit" in pain[0]["message"]
+	assert "sintesis_invalid_output" in pain[0]["message"]
 	assert "EN ESPERA" not in pain[0]["message"], "el dolor no habla de esperas"
 
 

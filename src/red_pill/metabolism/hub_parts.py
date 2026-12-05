@@ -191,6 +191,29 @@ def _is_blocked(collection: str, session_id: str, part_key: Optional[str] = None
 	return False
 
 
+def _clear_blocked(collection: str, session_id: str, part_key: Optional[str] = None) -> None:
+	"""El hub real enterró la causa: el bloqueo determinista deja de aplicar.
+
+	Con `part_key=None` (raíz escrita) se limpian también las partes de la
+	sesión: el árbol está completo. Best-effort, nunca tumba la síntesis.
+	"""
+	try:
+		data = _load_blocked()
+		if not data:
+			return
+		root = f"{collection}:{session_id}"
+		keys = [root + (f":{part_key}" if part_key else "")]
+		removed = False
+		for key in list(data):
+			if key in keys or (part_key is None and key.startswith(root + ":")):
+				data.pop(key, None)
+				removed = True
+		if removed:
+			_save_blocked(data)
+	except Exception as exc:  # noqa: BLE001 — best-effort
+		logger.debug(f"[HUBS] no se pudo limpiar el bloqueo: {exc}")
+
+
 def _has_blocked_part(collection: str, session_id: str) -> bool:
 	"""True si CUALQUIER parte de la sesión está bloqueada.
 
@@ -313,6 +336,72 @@ def plan_session_parts(
 	}
 
 
+def _split_part(
+	memory_manager: Any,
+	collection: str,
+	session_id: str,
+	part: PartPlan,
+	synthesizer: Any,
+	affect_fn: Any,
+	force: bool,
+	failure_reasons: Optional[List[Tuple[str, str]]],
+	depth: int = 0,
+) -> Optional[List[PartPlan]]:
+	"""Parte una parte que no cabe en el esquema en dos mitades, recursivamente.
+
+	No es un reintento: el input cambia (mitad de miembros) y cada sub-parte se
+	sintetiza con su propia identidad. Si una sola hoja no cabe, devuelve None y
+	el llamante bloquea la parte (sin reloj de 7 días).
+	"""
+	from red_pill.metabolism.distiller import HubBudgetError
+	from red_pill.metabolism.hub_synthesis import _synthesize_one
+
+	if depth >= 3 or len(part.members) < 2:
+		return None
+	mid = len(part.members) // 2
+	out: List[PartPlan] = []
+	for idx, members in enumerate((part.members[:mid], part.members[mid:])):
+		if not members:
+			continue
+		key = f"{part.part_key}~{depth + 1}.{idx + 1}"
+		sub = PartPlan(
+			index=part.index,
+			polaroid_keys=[key],
+			members=list(members),
+			chars=sum(len(str((p or {}).get("content") or "")) for _, p in members),
+		)
+		pid = part_point_id(collection, session_id, key)
+		try:
+			result = _synthesize_one(
+				memory_manager,
+				collection,
+				session_id,
+				sub.members,
+				synthesizer,
+				affect_fn,
+				force=force,
+				failure_reasons=failure_reasons,
+				point_id=pid,
+				hub_role="part",
+				part_key=key,
+			)
+		except HubBudgetError:
+			result = "summary_over_global"
+		if result == "summary_over_global":
+			deeper = _split_part(
+				memory_manager, collection, session_id, sub, synthesizer, affect_fn, force, failure_reasons, depth + 1
+			)
+			if deeper is None:
+				return None
+			out.extend(deeper)
+		elif result in ("failed", "waiting"):
+			return None
+		else:
+			out.append(sub)
+	_clear_blocked(collection, session_id, part.part_key)
+	return out
+
+
 def synthesize_parts(
 	memory_manager: Any,
 	collection: str,
@@ -331,8 +420,10 @@ def synthesize_parts(
 	- `written` / `skipped` / `failed`: veredicto de la raíz.
 
 	Fail-soft (IC): si una parte no se escribe, **no se escribe la raíz** y las
-	partes ya escritas se quedan; la sesión se reintenta el ciclo siguiente. Nunca
-	se marca una hoja con un padre que no existe.
+	partes ya escritas se quedan. Una parte que supera el esquema se divide en
+	sub-partes (no se reintenta el mismo input); si no se puede dividir, se
+	bloquea con motivo y no se re-paga cada noche. Nunca se marca una hoja con
+	un padre que no existe.
 	"""
 	from red_pill.metabolism.distiller import HubBudgetError
 	from red_pill.metabolism.hub_synthesis import _synthesize_one
@@ -341,6 +432,7 @@ def synthesize_parts(
 	if not plan["needs_parts"]:
 		return "no_parts"
 
+	written: List[PartPlan] = []
 	for part in plan["parts"]:
 		if not part.members:
 			continue
@@ -359,12 +451,30 @@ def synthesize_parts(
 				hub_role="part",
 				part_key=part.part_key,
 			)
-		except HubBudgetError as exc:
-			_mark_blocked(collection, session_id, part.part_key, "summary_over_global", {"error": str(exc)[:300]})
-			logger.warning(f"[HUBS] parte {part.part_key} bloqueada en {collection}:{session_id}: {exc}")
+		except HubBudgetError:
+			result = "summary_over_global"
+		if result == "summary_over_global":
+			subparts = _split_part(
+				memory_manager, collection, session_id, part, synthesizer, affect_fn, force, failure_reasons
+			)
+			if subparts is None:
+				_mark_blocked(
+					collection,
+					session_id,
+					part.part_key,
+					"summary_over_global",
+					{"members": len(part.members)},
+				)
+				logger.warning(
+					f"[HUBS] parte {part.part_key} bloqueada en {collection}:{session_id}: "
+					f"no cabe en el esquema ni partida ({len(part.members)} miembros)."
+				)
+				return "failed"
+			written.extend(subparts)
+			continue
+		if result in ("failed", "waiting"):
 			return "failed"
-		if result == "failed":
-			return "failed"
-	if len(plan["parts"]) < 2:
+		written.append(part)
+	if len(written) < 2:
 		return "no_parts"
-	return _write_root_pointer(memory_manager, collection, session_id, plan["parts"])
+	return _write_root_pointer(memory_manager, collection, session_id, written)

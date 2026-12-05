@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from test_hub_synth_rejection_gate import FakeMM, MutableClient, _counting, _member, _over_limit, _run
+from test_hub_synth_rejection_gate import FakeMM, MutableClient, _counting, _fallback, _member, _ok, _run
 
 
 def _setup(monkeypatch, retry_days, max_rejections=1, hard_limit=1000):
@@ -41,7 +41,7 @@ def _age_marker(client, days):
 def test_la_espera_caduca_y_paga_un_intento(monkeypatch):
 	_setup(monkeypatch, retry_days=7)
 	client = _client()
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 
 	_run(FakeMM(client), synth)
 	assert synth.calls == 1, "el primer rechazo paga"
@@ -60,7 +60,7 @@ def test_la_espera_caduca_y_paga_un_intento(monkeypatch):
 def test_dentro_de_la_ventana_sigue_en_espera(monkeypatch):
 	_setup(monkeypatch, retry_days=7)
 	client = _client()
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 	_run(FakeMM(client), synth)
 	_age_marker(client, 1)
 	for _ in range(3):
@@ -72,7 +72,7 @@ def test_marcador_sin_fecha_caduca(monkeypatch):
 	"""Marcador legacy (anterior al 2026-11-12) sin `hub_synth_reject_at`."""
 	_setup(monkeypatch, retry_days=7)
 	client = _client()
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 	_run(FakeMM(client), synth)
 	for payload in client.points.values():
 		payload.pop("hub_synth_reject_at", None)
@@ -83,7 +83,7 @@ def test_marcador_sin_fecha_caduca(monkeypatch):
 def test_ventana_cero_es_espera_indefinida(monkeypatch):
 	_setup(monkeypatch, retry_days=0)
 	client = _client()
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 	_run(FakeMM(client), synth)
 	_age_marker(client, 365)
 	for _ in range(3):
@@ -95,13 +95,10 @@ def test_caducidad_no_resucita_un_hub_ya_escrito(monkeypatch):
 	"""Caducada la espera, si la causa murió el hub se escribe y el marcador se limpia."""
 	_setup(monkeypatch, retry_days=7)
 	client = _client()
-	_run(FakeMM(client), _over_limit)
+	_run(FakeMM(client), _fallback("invalid_output"))
 	assert client.points["m1"]["hub_synth_reject_count"] == 1
 	_age_marker(client, 30)
-	import red_pill.config as cfgmod
-
-	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 100000, raising=False)
-	stats = _run(FakeMM(client), _over_limit)
+	stats = _run(FakeMM(client), _ok)
 	assert stats["hubs_written"] == 1
 	assert client.points["m1"]["hub_synth_reject_count"] == 0
 

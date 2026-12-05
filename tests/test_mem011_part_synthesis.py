@@ -123,11 +123,13 @@ def test_la_resintesis_honra_el_flag_de_polaroids(monkeypatch):
 	Sin esto escribía una raíz monolítica e ignoraba las partes; y si ya existían,
 	re-parentaba todas las hojas a la raíz (aplanado, auditoría F-2).
 	"""
+	import red_pill.config as cfgmod
 	from red_pill.config import get_config
 	from red_pill.metabolism import hub_synthesis
 
 	cfg = get_config()
 	monkeypatch.setattr(cfg, "SW_HUB_POLAROID_ENABLED", True, raising=False)
+	monkeypatch.setattr(cfgmod, "SW_HUB_POLAROID_ENABLED", True, raising=False)
 	monkeypatch.setattr(hub_synthesis, "_load_session_members", lambda *_a, **_k: [("m1", {"content": "a"}), ("m2", {"content": "b"})])
 	calls = {"parts": 0, "mono": 0}
 
@@ -147,11 +149,13 @@ def test_la_resintesis_honra_el_flag_de_polaroids(monkeypatch):
 
 
 def test_la_resintesis_con_el_flag_apagado_sigue_siendo_monolitica(monkeypatch):
+	import red_pill.config as cfgmod
 	from red_pill.config import get_config
 	from red_pill.metabolism import hub_synthesis
 
 	cfg = get_config()
 	monkeypatch.setattr(cfg, "SW_HUB_POLAROID_ENABLED", False, raising=False)
+	monkeypatch.setattr(cfgmod, "SW_HUB_POLAROID_ENABLED", False, raising=False)
 	monkeypatch.setattr(hub_synthesis, "_load_session_members", lambda *_a, **_k: [("m1", {"content": "a"}), ("m2", {"content": "b"})])
 	calls = {"parts": 0, "mono": 0}
 	monkeypatch.setattr(hub_parts, "synthesize_parts", lambda *_a, **_k: calls.__setitem__("parts", calls["parts"] + 1) or "written")
@@ -168,11 +172,13 @@ def test_la_resintesis_sin_partes_cae_al_hub_simple(monkeypatch):
 	ciclo porque `synthesize_parts` devolvía `no_parts` y la re-síntesis lo
 	trataba como éxito sin escribir nada.
 	"""
+	import red_pill.config as cfgmod
 	from red_pill.config import get_config
 	from red_pill.metabolism import hub_synthesis
 
 	cfg = get_config()
 	monkeypatch.setattr(cfg, "SW_HUB_POLAROID_ENABLED", True, raising=False)
+	monkeypatch.setattr(cfgmod, "SW_HUB_POLAROID_ENABLED", True, raising=False)
 	monkeypatch.setattr(hub_synthesis, "_load_session_members", lambda *_a, **_k: [("m1", {"content": "a"}), ("m2", {"content": "b"})])
 	calls = {"parts": 0, "mono": 0}
 	monkeypatch.setattr(hub_parts, "synthesize_parts", lambda *_a, **_k: calls.__setitem__("parts", calls["parts"] + 1) or "no_parts")

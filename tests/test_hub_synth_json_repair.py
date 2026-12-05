@@ -152,3 +152,37 @@ def test_json_incompleto_con_llave_dentro_no_se_rescata(monkeypatch):
 	hub = synthesize_hub_v2(CHUNKS)
 	assert hub["_is_fallback"] is True
 	assert hub["_fallback_reason"] == "invalid_output"
+
+
+def test_compactacion_dura_una_vez_si_el_modelo_no_baja(monkeypatch):
+	"""Si el modelo ignora el target normal, un intento MÁS DURO puede acortar.
+
+	No es un reintento del ciclo: es un cambio de estrategia dentro de la misma
+	síntesis, y solo se acepta si el texto resultante es más corto.
+	"""
+	import json
+
+	from red_pill.core import providers
+
+	long_summary = " ".join("x" * 399 + "." for _ in range(8))  # 3.200 chars, 8 ideas
+	hard_summary = "z" * 2399 + "."  # 2.400 chars
+
+	provider = MagicMock()
+	provider.model = ""
+
+	def _generate(**kwargs):
+		system = kwargs["messages"][0]["content"]
+		if "HARD LIMIT" in system:
+			return hard_summary
+		if kwargs.get("prompt") == long_summary:
+			return long_summary  # el target normal no acorta
+		return json.dumps({"title": "T", "summary": long_summary, "texture": "", "lang": "es"})
+
+	provider.generate.side_effect = _generate
+	monkeypatch.setattr(providers.ProviderRegistry, "get_inference_provider", classmethod(lambda cls, name=None: provider))
+	hub = synthesize_hub_v2(CHUNKS, override_params={"use_model_sampling": False})
+
+	assert "_is_fallback" not in hub
+	assert hub["summary_hard_compacted"] is True
+	assert hub["summary"] == hard_summary
+	assert len(hub["summary"]) < len(long_summary)

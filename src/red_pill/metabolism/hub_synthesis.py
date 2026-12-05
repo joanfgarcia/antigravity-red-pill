@@ -390,8 +390,27 @@ def _synthesize_one(
 				"un intento más (el fallo re-arma la ventana)."
 			)
 
+	from red_pill.metabolism.distiller import HUB_CONTENT_MAX_CHARS, HubBudgetError, _hub_summary_hard_limit
+
+	def _global_overflow(exc: Exception) -> str:
+		"""El body no cabe en el ESQUEMA (4.096). No es un rechazo de política.
+
+		Para una PARTE se propaga: `synthesize_parts` la divide en sub-partes.
+		Para la raíz se bloquea: no se re-paga el mismo input cada noche.
+		"""
+		if part_key is not None:
+			raise HubBudgetError(str(exc)) from exc
+		from red_pill.metabolism.hub_parts import _mark_blocked
+
+		_mark_blocked(collection, session_id, None, "summary_over_global", {"error": str(exc)[:300]})
+		logger.warning(f"[HUBS] hub fuera del esquema en {collection}:{session_id}; bloqueado: {exc}")
+		return _fail("summary_over_global", billable=False)
+
 	chunks = _members_to_chunks(members)
-	hub = synthesizer(chunks, cache_namespace=f"{collection}:{session_id}") or {}
+	try:
+		hub = synthesizer(chunks, cache_namespace=f"{collection}:{session_id}") or {}
+	except HubBudgetError as exc:
+		return _global_overflow(exc)
 	if hub.get("_is_fallback"):
 		# El sintetizador cayó al fallback mecánico (LLM caído): NO se escribe un
 		# hub-basura ni se marcan miembros (quedarían ocultos sin hub real). Se
@@ -415,39 +434,24 @@ def _synthesize_one(
 		)
 		return _fail(f"sintesis_{fallback_reason}")
 	body = str(hub.get("summary") or "")
-	# Un engrama es una IDEA, no una historia: el summary que va a Qdrant (y
-	# por tanto al contexto de una búsqueda) tiene un tope duro RELATIVO al
-	# número de ideas (2026-12-03). Un fijo de 1.000 es 100 chars/idea para 10
-	# ideas; el maestro real mide ~172 chars/idea (10 ideas = 2.839; el caso de 6
-	# ideas compactadas midió 2.065 = 344/idea). El detalle
-	# vive en Memento (notas/polaroids/raw) y en los miembros; si el maestro no
-	# baja por síntesis, NO se escribe el hub: se reintenta, no se inyectan 3k.
-	from red_pill.metabolism.distiller import _hub_summary_hard_limit
-
-	hard_limit = _hub_summary_hard_limit(body)
-	if len(body) > hard_limit:
-		# El veredicto necesita su traza, y el TOTAL no la da: `compaction_calls`
-		# suma summary, textura, partición y reescritura de idioma. Vale
-		# `summary_calls=0` para saber que la compactación del summary no llegó a
-		# correr (nada que reintentar igual) y `>0` para saber que el maestro la
-		# ignoró N veces (medido 2026-11-20: 1.441 chars contra tope 1.000 tras
-		# dos intentos). Sin este dato, el marcador de rechazo solo dice «no cupo».
-		detail = {
-			"chars": len(body),
-			"hard": hard_limit,
-			"compaction_calls": int(hub.get("compaction_calls") or 0),
-			"summary_calls": int(hub.get("summary_compaction_calls") or 0),
-			"texture_calls": int(hub.get("texture_compaction_calls") or 0),
-			"compacted": bool(hub.get("summary_compacted")),
-		}
-		logger.warning(
-			f"[HUBS] summary {len(body)} > hard limit {hard_limit} en {collection}:{session_id} "
-			f"(+{len(body) - hard_limit} chars, {100.0 * (len(body) - hard_limit) / hard_limit:.1f} % sobre el tope; "
-			f"summary_calls={detail['summary_calls']}/{detail['compaction_calls']} totales "
-			f"(textura={detail['texture_calls']}), compacted={detail['compacted']}); "
-			"no se escribe (se reintenta; el detalle sigue en Memento)"
+	# El ESQUEMA es el único techo que rechaza. El tope relativo por ideas
+	# (1.000-3.000) es una POLÍTICA de longitud: si el summary cae entre la
+	# política y el esquema, se escribe y se marca `hub_summary_over_policy`.
+	# Antes se rechazaba y se reintentaba el mismo input cada ciclo, con el
+	# mismo veredicto (medido 2026-12-05: 20 sesiones, todas <= 4.096).
+	if len(body) > HUB_CONTENT_MAX_CHARS:
+		return _global_overflow(
+			HubBudgetError(f"summary {len(body)} chars > esquema {HUB_CONTENT_MAX_CHARS}")
 		)
-		return _fail("summary_over_hard_limit", billable=True, detail=detail)
+	policy_limit = _hub_summary_hard_limit(body)
+	over_policy = len(body) > policy_limit
+	if over_policy:
+		logger.info(
+			f"[HUBS] summary {len(body)} > política {policy_limit} en {collection}:{session_id}; "
+			f"se escribe dentro del esquema y se marca over-policy "
+			f"(compacted={bool(hub.get('summary_compacted'))}, "
+			f"hard_compacted={bool(hub.get('summary_hard_compacted'))})."
+		)
 	if hub.get("summary_lang_mismatch"):
 		logger.warning(f"[HUBS] summary en idioma distinto al dominante en {collection}:{session_id}; no se escribe (se reintenta con reescritura)")
 		return _fail("summary_lang_mismatch", billable=True)
@@ -540,6 +544,11 @@ def _synthesize_one(
 	metadata["hub_input_chars"] = int(hub.get("input_chars") or 0)
 	metadata["hub_summary_compacted"] = bool(hub.get("summary_compacted", False))
 	metadata["hub_summary_over_budget"] = bool(hub.get("summary_over_budget", False))
+	# Política vs esquema: over_budget es el target; over_policy es el tope
+	# relativo. Un hub puede superar la política y ser válido (<= 4.096).
+	metadata["hub_summary_over_policy"] = bool(over_policy)
+	metadata["hub_summary_policy_limit"] = int(policy_limit)
+	metadata["hub_summary_hard_compacted"] = bool(hub.get("summary_hard_compacted", False))
 	metadata["hub_summary_language_rewritten"] = bool(hub.get("summary_language_rewritten", False))
 	metadata["hub_summary_lang_mismatch"] = bool(hub.get("summary_lang_mismatch", False))
 	metadata["hub_title_over_target"] = bool(hub.get("title_over_target", False))
@@ -627,6 +636,13 @@ def _synthesize_one(
 	# F3: marcar los miembros SOLO tras escribir el hub CON ÉXITO.
 	_mark_members(memory_manager, collection, members, hid)
 	_clear_rebuild_pending(memory_manager, collection, session_id, hid)
+	# El hub real enterró el bloqueo determinista de esta parte/raíz.
+	try:
+		from red_pill.metabolism.hub_parts import _clear_blocked
+
+		_clear_blocked(collection, session_id, part_key)
+	except Exception:
+		pass
 	return "written"
 
 
@@ -805,6 +821,15 @@ def synthesize_session_hubs(
 				continue
 			stats["sessions"] += 1
 			force = bool(force_sessions and session_id in force_sessions)
+			# Un bloqueo determinista (body > esquema, sin split posible) no se
+			# re-paga cada noche: el input no cambia solo. El Operador puede
+			# forzarlo (force_sessions / resynthesize_hubs.py) o limpiar el bloqueo.
+			from red_pill.metabolism.hub_parts import _has_blocked_part, _is_blocked
+
+			if not force and (_is_blocked(collection, session_id) or _has_blocked_part(collection, session_id)):
+				stats["hubs_skipped"] += 1
+				logger.info(f"[HUBS] {collection}:{session_id} bloqueada; se omite (sin reintento determinista).")
+				continue
 			# Fail-soft POR SESIÓN: un hub malo no puede abortar la colección
 			# (incidente 2026-11-09: una textura fuera de esquema se llevó por
 			# delante 7 grupos pendientes).
@@ -1138,6 +1163,13 @@ def is_stale_hub(payload: Dict[str, Any], hard_limit: Optional[int] = None) -> b
 	title = str(payload.get("hub_title") or "")
 	# `content` = title + "\n" + summary; el hard gate se aplica al summary.
 	summary = content[len(title) + 1:] if title and content.startswith(title + "\n") else content
+	# Un hub marcado over-policy se escribió a propósito dentro del esquema:
+	# no es legacy ni debe re-sintetizarse por superar la política.
+	if bool(payload.get("hub_summary_over_policy")):
+		from red_pill.metabolism.distiller import HUB_CONTENT_MAX_CHARS
+
+		if len(summary) <= HUB_CONTENT_MAX_CHARS:
+			return False
 	if hard_limit is not None:
 		limit = int(hard_limit)
 	else:
