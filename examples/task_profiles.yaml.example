@@ -72,3 +72,6 @@ tasks:
     temperature: 0.1
     models:
     - profile: granite_8b
+    # Respaldo si el titular no cabe en VRAM (K1: debe figurar aquí para que
+    # el llamante pueda pedirlo con `model`). Perfil medido para hubs.
+    - profile: spark_x2_6_4b_hub

@@ -1282,6 +1282,7 @@ def synthesize_hub_v2(
 	provider_alias = params.get("provider_alias", "sip")
 	temperature = float(params.get("temperature", 0.1))
 	forced_model = str(params.get("model") or "").strip()
+	fallback_models = [str(m).strip() for m in (params.get("fallback_models") or []) if str(m).strip()]
 	call_extra = {
 		key: params[key]
 		for key in ("max_tokens", "top_p", "top_k", "min_p", "thinking", "reasoning_effort", "chat_template_kwargs")
@@ -1296,62 +1297,103 @@ def synthesize_hub_v2(
 		logger.warning(f"[HUB-V2] No inference provider ({e}). Falling back to legacy concatenation.")
 		return _make_fallback("llm_unavailable")
 
+	# Estado de la cadena de modelos. `provider_choice` recuerda el respaldo que
+	# ya respondió (pegajoso dentro de la síntesis); `provider_unavailable`
+	# distingue «el proveedor no generó nada» (excepción: transitorio) de «generó
+	# una salida inservible» (determinista). Sin esta frontera, un 503 por VRAM
+	# se contaba como `invalid_output` y penalizaba a la sesión (2026-12-05).
+	provider_choice = {"model": ""}
+	provider_unavailable = {"flag": False, "error": ""}
+
 	def _call(system: str, user: str, *, master: bool = False) -> str:
+		# El motivo del fallback pertenece a ESTA llamada: un parcial que falló
+		# antes no debe etiquetar como transitorio un master que respondió mal.
+		provider_unavailable["flag"] = False
+		provider_unavailable["error"] = ""
 		use_large = bool(large_enabled and len(user) >= large_threshold)
 		call_system = system
 		call_prompt_file = prompt_file
 		if use_large and master and large_system_prompt:
 			call_system = large_system_prompt
 			call_prompt_file = large_prompt_file
-		call_model = (
+		base_model = (
 			forced_model
 			or str(getattr(provider, "model", "") or "")
 			or (large_model if use_large and isinstance(provider, SipInferenceProvider) else "")
 		)
-		if master:
-			large_used.update({"flag": bool(call_model), "model": call_model, "prompt": call_prompt_file})
-		call_temperature = temperature
-		extra = dict(call_extra)
-		# Guardia de diagnóstico: un prompt de hub nunca debe acercarse al
-		# contexto del modelo. Si aparece uno gigante, el stack dice qué etapa
-		# lo construyó (map/reduce/master) en vez de esperar un HTTP 500.
-		if len(user) > 20000:
-			import traceback
+		# Cadena de modelos: el titular y, si falla, los respaldos declarados para
+		# la task. Es PEGAJOSA: el primer respaldo que responde sirve al resto de
+		# la síntesis, para no pagar el mismo 503 en cada llamada de la sesión.
+		sticky = provider_choice["model"]
+		candidates = [sticky or base_model]
+		if not sticky:
+			candidates += [m for m in fallback_models if m and m != base_model]
+		last_error: Optional[Exception] = None
+		for idx, call_model in enumerate(candidates):
+			call_temperature = temperature
+			extra = dict(call_extra)
+			# Guardia de diagnóstico: un prompt de hub nunca debe acercarse al
+			# contexto del modelo. Si aparece uno gigante, el stack dice qué etapa
+			# lo construyó (map/reduce/master) en vez de esperar un HTTP 500.
+			if len(user) > 20000:
+				import traceback
 
-			logger.error(f"[HUB-V2] prompt {len(user)} chars > 20000; stack:\n{''.join(traceback.format_stack())}")
-			raise RuntimeError(f"oversized hub prompt {len(user)} chars")
-		if call_model and bool(params.get("use_model_sampling")):
-			# La receta del perfil manda cuando el modelo se fija por llamada:
-			# es la diferencia entre Spark hub a temp 1.0/top_k 0 (993 chars)
-			# y el default 0.1 (4.418 chars, rechazado por el contrato).
-			from red_pill.core.model_registry import ModelRegistry
+				logger.error(f"[HUB-V2] prompt {len(user)} chars > 20000; stack:\n{''.join(traceback.format_stack())}")
+				raise RuntimeError(f"oversized hub prompt {len(user)} chars")
+			if call_model and bool(params.get("use_model_sampling")):
+				# La receta del perfil manda cuando el modelo se fija por llamada:
+				# es la diferencia entre Spark hub a temp 1.0/top_k 0 (993 chars)
+				# y el default 0.1 (4.418 chars, rechazado por el contrato).
+				from red_pill.core.model_registry import ModelRegistry
 
-			profile = ModelRegistry.get_profile(call_model) or {}
-			if profile.get("temperature") is not None:
-				call_temperature = float(profile["temperature"])
-			for key in ("top_p", "top_k", "min_p"):
-				value = (profile.get("sampling") or {}).get(key)
-				if value is not None:
-					extra[key] = value
-		try:
-			return str(
-				provider.generate(
-					prompt=user,
-					messages=[{"role": "system", "content": call_system}, {"role": "user", "content": user}],
-					temperature=call_temperature,
-					# AD-030: el proveedor SIP defaultea a `conversation`. El hub
-					# debe resolverse por SU task (modelo/thinking/max_tokens).
-					task="hub",
-					# AD-115: el híbrido fija el modelo por llamada; vacío = task.
-					**({"model": call_model} if call_model else {}),
-					# Tope de generación + conducta oficial (thinking/effort/
-					# samplers) por llamada, sin recorte de texto.
-					**extra,
+				profile = ModelRegistry.get_profile(call_model) or {}
+				if profile.get("temperature") is not None:
+					call_temperature = float(profile["temperature"])
+				for key in ("top_p", "top_k", "min_p"):
+					value = (profile.get("sampling") or {}).get(key)
+					if value is not None:
+						extra[key] = value
+			try:
+				content = str(
+					provider.generate(
+						prompt=user,
+						messages=[{"role": "system", "content": call_system}, {"role": "user", "content": user}],
+						temperature=call_temperature,
+						# AD-030: el proveedor SIP defaultea a `conversation`. El hub
+						# debe resolverse por SU task (modelo/thinking/max_tokens).
+						task="hub",
+						# AD-115: el híbrido fija el modelo por llamada; vacío = task.
+						**({"model": call_model} if call_model else {}),
+						# Tope de generación + conducta oficial (thinking/effort/
+						# samplers) por llamada, sin recorte de texto.
+						**extra,
+					)
 				)
-			)
-		except Exception as e:
-			logger.warning(f"[HUB-V2] LLM call failed ({e}).")
-			return ""
+			except Exception as e:
+				last_error = e
+				if idx + 1 < len(candidates):
+					logger.warning(
+						f"[HUB-V2] modelo '{call_model or 'task'}' no disponible ({e}); "
+						f"reintentando con '{candidates[idx + 1]}'."
+					)
+					continue
+				break
+			if call_model and call_model != base_model and not sticky:
+				provider_choice["model"] = call_model
+				logger.warning(f"[HUB-V2] síntesis de hub servida por el respaldo '{call_model}'.")
+			if master:
+				large_used.update({"flag": bool(call_model), "model": call_model, "prompt": call_prompt_file})
+			return content
+		# Fallo del PROVEEDOR: no hubo salida del modelo. Es transitorio, no una
+		# salida inservible; el motivo del fallback debe decirlo así.
+		provider_unavailable["flag"] = True
+		provider_unavailable["error"] = str(last_error or "unknown")
+		logger.warning(f"[HUB-V2] LLM call failed ({last_error}).")
+		return ""
+
+	def _fallback_reason() -> str:
+		"""Motivo honesto: excepción del proveedor ≠ salida inválida del modelo."""
+		return "llm_unavailable" if provider_unavailable["flag"] else "invalid_output"
 
 	# El total (`calls`) no dice QUÉ campo se compactó: summary, textura,
 	# partición de textura y reescritura de idioma comparten contador. Un
@@ -1570,7 +1612,7 @@ def synthesize_hub_v2(
 	if len(full_prompt) <= budget:
 		parsed = _parse_hub_payload(_call(system_prompt, full_prompt, master=True), dominant_lang)
 		if parsed is None:
-			return _make_fallback("invalid_output")
+			return _make_fallback(_fallback_reason())
 		parsed["input_chars"] = len(full_prompt)
 		return _finalize(parsed)
 
@@ -1612,7 +1654,7 @@ def synthesize_hub_v2(
 		if len(prompt) <= reduce_budget:
 			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
 			if final is None:
-				return _make_fallback("invalid_output")
+				return _make_fallback(_fallback_reason())
 			break
 		if len(current) == 1:
 			# Un único parcial que aún no cabe: partirlo lossless y seguir
@@ -1631,7 +1673,7 @@ def synthesize_hub_v2(
 			# No se puede partir más: última llamada (prompt ya mínimo).
 			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
 			if final is None:
-				return _make_fallback("invalid_output")
+				return _make_fallback(_fallback_reason())
 			break
 		groups = partition_hub_items(current, reduce_pack, max_chunks)
 		next_level: List[Dict[str, Any]] = []

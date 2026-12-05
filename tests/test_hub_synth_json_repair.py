@@ -82,6 +82,47 @@ def test_proveedor_caido_es_un_fallback_transitorio(monkeypatch):
 	assert hub["_fallback_reason"] == "llm_unavailable"
 
 
+def test_excepcion_al_generar_es_transitoria_no_invalid_output(monkeypatch):
+	"""Medido 2026-12-05: el SIP devolvió 503 por VRAM y el KeyError 'choices'
+	se contaba como `invalid_output` (determinista). Si `generate` lanza, NO
+	hubo salida del modelo: el fallback correcto es `llm_unavailable`.
+	"""
+	provider = _mock_provider(monkeypatch, "")
+	provider.generate.side_effect = RuntimeError("SIP generate failed (HTTP 503): VRAM insuficiente")
+	hub = synthesize_hub_v2(CHUNKS)
+	assert hub["_is_fallback"] is True
+	assert hub["_fallback_reason"] == "llm_unavailable"
+
+
+def test_fallback_model_se_usa_si_el_titular_falla(monkeypatch):
+	"""B: con el titular caído, la síntesis reintenta con el respaldo declarado."""
+	import json
+
+	from red_pill.core import providers
+	from red_pill.core.providers import SipInferenceError
+
+	provider = MagicMock()
+	provider.model = ""
+	calls = []
+
+	def _generate(**kwargs):
+		calls.append(kwargs.get("model"))
+		if kwargs.get("model") == "spark_x2_6_4b_hub":
+			return json.dumps({"title": "T", "summary": "Idea del respaldo.", "texture": "técnico", "lang": "es"})
+		raise SipInferenceError("SIP generate failed (HTTP 503): VRAM insuficiente")
+
+	provider.generate.side_effect = _generate
+	monkeypatch.setattr(providers.ProviderRegistry, "get_inference_provider", classmethod(lambda cls, name=None: provider))
+	hub = synthesize_hub_v2(
+		CHUNKS,
+		override_params={"fallback_models": ["spark_x2_6_4b_hub"], "use_model_sampling": False},
+	)
+	assert "_is_fallback" not in hub, "el respaldo escribe el hub, no un fallback mecánico"
+	assert hub["summary"] == "Idea del respaldo."
+	assert calls[0] in ("", None)
+	assert calls[-1] == "spark_x2_6_4b_hub"
+
+
 def test_json_cortado_por_max_tokens_no_se_rescata(monkeypatch):
 	"""AD-115: un summary a medias NO se escribe como hub.
 
