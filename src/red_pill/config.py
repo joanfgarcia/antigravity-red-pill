@@ -304,7 +304,13 @@ class RedPillConfig(BaseSettings):
 	EMBEDDING_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 	VECTOR_SIZE: int = 384
 	FASTEMBED_CACHE_PATH: str = str(get_models_dir())
+	# Deprecado (compat de lectura): la política vive en HF_OFFLINE.
 	EMBEDDING_LOCAL_FILES_ONLY: bool = True
+	# Política ÚNICA de Hugging Face (core/hf_policy.py). True = el proceso
+	# carga de la caché local y no habla con el Hub: ni HEAD de frescura ni
+	# descargas sobre demanda. Las excepciones son el refresco programado del
+	# Janitor y los instaladores, que corren en un subproceso con HF_OFFLINE=0.
+	HF_OFFLINE: bool = True
 	EXECUTION_PROVIDER: Optional[str] = None
 
 	@model_validator(mode="after")
@@ -1585,7 +1591,21 @@ def get_config() -> RedPillConfig:
 	cfg = get_config_cached(env_path)
 	if _enterprise_overrides_store:
 		cfg._enterprise_overrides.update(_enterprise_overrides_store)
+	_apply_hf_env(cfg)
 	return cfg
+
+
+def _apply_hf_env(cfg: RedPillConfig) -> None:
+	"""Fija HF_HUB_OFFLINE/TRANSFORMERS_OFFLINE antes de importar HF.
+
+	`huggingface_hub` congela la constante al importarse; los cargadores que
+	puedan hacerlo antes (fastembed, transformers) llaman también a
+	`hf_policy.apply_env()` justo antes del import. Esta es la red de
+	seguridad para todo lo demás.
+	"""
+	flag = "1" if cfg.HF_OFFLINE else "0"
+	os.environ["HF_HUB_OFFLINE"] = flag
+	os.environ["TRANSFORMERS_OFFLINE"] = flag
 
 
 @lru_cache(maxsize=1)
@@ -1668,3 +1688,12 @@ def __getattr__(name: str) -> Any:
 		return getattr(cfg, name)
 	except AttributeError:
 		raise AttributeError(f"module 'red_pill.config' has no attribute '{name}'")
+
+
+# La política de HF se aplica al IMPORTAR, no al primer acceso: `huggingface_hub`
+# congela HF_HUB_OFFLINE al importarse y cualquier módulo puede importarlo antes
+# de tocar un atributo de config. Idempotente y barato (config ya se cachea).
+try:
+	_apply_hf_env(get_config())
+except Exception:  # una política no debe impedir el import de config
+	logging.getLogger(__name__).warning("[HF-POLICY] no se pudo aplicar HF_OFFLINE al importar", exc_info=True)

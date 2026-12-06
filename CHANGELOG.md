@@ -3,6 +3,27 @@
 > Trabajo acumulado en `next` tras `8.6.0`: endurecimiento de la síntesis de
 > hubs. El número y la fecha se fijan en el merge `next → main`.
 
+### 🔌 Hugging Face — una política, no una petición por etapa
+
+- **[NEW] `HF_OFFLINE` es la única llave.** Un proceso en offline no hace ni el
+  `HEAD` de frescura: carga de la caché local. Se traduce a
+  `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE` al importar `config`, antes de que
+  `huggingface_hub` congele sus constantes; cubre fastembed, transformers y
+  cualquier librería que consulte la constante. `EMBEDDING_LOCAL_FILES_ONLY`
+  queda como alias deprecado.
+- **[FIX] Emotion ya no sale al Hub en cada etapa.** `boltuix/bert-emotion` se
+  carga con `local_files_only`; antes cada subproceso hacía ~7 peticiones
+  (HEAD/GET de `config.json`, `tree/main`, `processor_config…`) y, sin red,
+  desactivaba el módulo. Verificado: carga offline en ~2 s, sin `HTTP Request`.
+- **[FIX] Embeddings: fuera el fallback silencioso a red.** Con `HF_OFFLINE=1`,
+  si la caché no se puede cargar, el error dice qué hacer; ya no se va al Hub
+  por la espalda del operador.
+- **[NEW] Refresco programado y controlado.** `hf_model_refresh` (plugin del
+  Janitor) compara cada 7 días la revisión cacheada con la upstream según
+  `seeds/settings/hf_models.yaml`: `auto` descarga (auxiliares), `notify` solo
+  avisa (embeddings: cambiar el modelo exige re-embedding). Un Hub caído no es
+  un fallo del Janitor.
+
 ### 🧠 Memento — un veredicto por causa, no uno para todo
 
 - **[FIX] Un 503/VRAM ya no cuenta como hub inválido.** `SipInferenceProvider.generate`

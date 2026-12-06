@@ -1,0 +1,25 @@
+# Inventario de modelos de Hugging Face (RFC: política HF_OFFLINE).
+#
+# El proceso normal NUNCA habla con el Hub: carga de la caché local
+# (`HF_OFFLINE=1`). Este manifiesto alimenta el refresco programado del Janitor
+# (`hf_model_refresh`, cadencia en janitor.yaml): compara la revisión cacheada
+# con la upstream y aplica solo lo autorizado aquí.
+#
+# mode:
+#   auto   → si hay revisión nueva, la descarga y actualiza la caché.
+#   notify → la detecta y avisa (señal INFO); NO descarga. Para modelos cuyo
+#            cambio altera datos ya escritos.
+#   off    → se ignora.
+#
+# Añadir un modelo = una entrada aquí. Nada se descarga si no está declarado.
+
+models:
+  - repo: boltuix/bert-emotion
+    role: emotion
+    mode: auto
+    reason: "Metadatos auxiliares (emoción/color/intensidad); no altera vectores ni contenido."
+
+  - repo: Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q
+    role: embedding
+    mode: notify
+    reason: "Cambiar el modelo de embeddings cambia el espacio vectorial: exige re-embedding de la colección (scripts/reembed_collections.py)."
