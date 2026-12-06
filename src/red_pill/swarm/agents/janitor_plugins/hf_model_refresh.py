@@ -5,11 +5,11 @@ El proceso normal NO habla con el Hub: `HF_OFFLINE=1` (ver
 única vía de descarga, y solo una vez cada `interval_days` (default 7):
 
 - respeta la cadencia con `state/hf_model_refresh.json` (el timer del Janitor
-  es diario; el refresco no);
+	es diario; el refresco no);
 - lanza `scripts/hf_model_refresh.py` en un subproceso con `HF_OFFLINE=0`
-  (el proceso del Janitor sigue en offline; la excepción no contamina);
+	(el proceso del Janitor sigue en offline; la excepción no contamina);
 - aplica lo que el manifiesto autoriza (`auto`) y, para lo que solo se avisa
-  (`notify`, p. ej. embeddings), deja una señal INFO con la revisión nueva.
+	(`notify`, p. ej. embeddings), deja una señal INFO con la revisión nueva.
 
 Un Hub inalcanzable no es un fallo del Janitor: se registra y se reintenta en
 el siguiente pase.

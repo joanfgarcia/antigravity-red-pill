@@ -10,10 +10,10 @@ Se aplica en dos capas, porque `huggingface_hub` congela sus constantes al
 importarse (`constants.HF_HUB_OFFLINE`):
 
 - `apply_env()` fija `HF_HUB_OFFLINE` / `TRANSFORMERS_OFFLINE` antes de ese
-  import (lo llama `config.get_config()`). Cubre a fastembed, transformers y
-  cualquier librería que consulte la constante por dentro.
+	import (lo llama `config.get_config()`). Cubre a fastembed, transformers y
+	cualquier librería que consulte la constante por dentro.
 - `pretrained_kwargs()` devuelve `local_files_only=True` para nuestras
-  llamadas a transformers, por si HF ya estaba importado en el proceso.
+	llamadas a transformers, por si HF ya estaba importado en el proceso.
 
 `download_env()` es la excepción controlada: construye el entorno de un
 subproceso que SÍ puede descargar (refresco del Janitor, instaladores).

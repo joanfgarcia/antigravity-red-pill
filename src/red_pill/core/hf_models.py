@@ -20,7 +20,6 @@ nada.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,10 +60,10 @@ class ModelResult:
 
 
 def get_hf_cache_root() -> Path:
-	"""Caché de `huggingface_hub` (`HF_HOME/hub` o `~/.cache/huggingface/hub`)."""
-	home = os.environ.get("HF_HOME")
-	base = Path(home) if home else Path.home() / ".cache" / "huggingface"
-	return base / "hub"
+	"""Caché de `huggingface_hub` (resuelta por core/paths.py)."""
+	from red_pill.core.paths import get_hf_cache_dir
+
+	return get_hf_cache_dir()
 
 
 def cache_ref_path(repo: str, revision: str = "main", root: Optional[Path] = None) -> Path:

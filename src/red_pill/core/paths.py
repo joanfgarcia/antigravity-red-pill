@@ -241,6 +241,17 @@ def get_models_dir() -> Path:
 	return path
 
 
+def get_hf_cache_dir() -> Path:
+	"""Caché de `huggingface_hub` (`$HF_HOME/hub` o `$XDG_CACHE_HOME/huggingface/hub`).
+
+	No se crea: si no existe, el modelo no está descargado y el cargador en
+	offline falla con remedio explícito (core/hf_policy.py).
+	"""
+	hf_home = os.environ.get("HF_HOME")
+	base = Path(hf_home) if hf_home else Path(platformdirs.user_cache_dir()) / "huggingface"
+	return base / "hub"
+
+
 def get_image_models_dir() -> Path:
 	"""Raíz de modelos de imagen custom/no-HF (`$REDPILL_IMAGE_MODELS_DIR`,
 	default `~/opt/red-pill-custom-image-models`). Modelos multi-repo/composición
