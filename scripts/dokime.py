@@ -632,7 +632,11 @@ def up(args: argparse.Namespace) -> int:
 			# modelo y el sandbox no tiene egress para bajarlo.
 			"FASTEMBED_CACHE_PATH=/models",
 			"-e",
+			# Compat: el kernel dokime pinneado (red_pill < 8.7) aún lee esta
+			# clave; el kernel actual usa HF_OFFLINE. Ambas dicen lo mismo.
 			"EMBEDDING_LOCAL_FILES_ONLY=1",
+			"-e",
+			"HF_OFFLINE=1",
 			# El espacio vectorial es del alma, no del arnés: si su memoria se
 			# escribió con otro modelo, hay que correr con ESE modelo o los
 			# recuerdos existen y no significan.

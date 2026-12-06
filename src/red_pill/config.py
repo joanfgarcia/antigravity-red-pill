@@ -304,8 +304,6 @@ class RedPillConfig(BaseSettings):
 	EMBEDDING_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 	VECTOR_SIZE: int = 384
 	FASTEMBED_CACHE_PATH: str = str(get_models_dir())
-	# Deprecado (compat de lectura): la política vive en HF_OFFLINE.
-	EMBEDDING_LOCAL_FILES_ONLY: bool = True
 	# Política ÚNICA de Hugging Face (core/hf_policy.py). True = el proceso
 	# carga de la caché local y no habla con el Hub: ni HEAD de frescura ni
 	# descargas sobre demanda. Las excepciones son el refresco programado del

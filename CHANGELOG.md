@@ -10,7 +10,11 @@
   `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE` al importar `config`, antes de que
   `huggingface_hub` congele sus constantes; cubre fastembed, transformers y
   cualquier librería que consulte la constante. `EMBEDDING_LOCAL_FILES_ONLY`
-  queda como alias deprecado.
+  se **retira** (sin alias: no quedaban lectores), no se deja deprecado.
+- **[NEW] Registro de deprecaciones con fecha.** `docs/CORE/DEPRECATIONS.md` +
+  `tests/test_deprecations.py`: una deprecación dura una release; el bump hace
+  fallar el suite si su `Remove in` ya llegó, y entonces se borra y se mueve a
+  `Removed` (CONVENTIONS §10.11, checklist de release).
 - **[FIX] Emotion ya no sale al Hub en cada etapa.** `boltuix/bert-emotion` se
   carga con `local_files_only`; antes cada subproceso hacía ~7 peticiones
   (HEAD/GET de `config.json`, `tree/main`, `processor_config…`) y, sin red,

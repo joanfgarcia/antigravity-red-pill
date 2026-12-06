@@ -28,6 +28,7 @@ This document provides a comprehensive list of all parameters available in the `
 | `VECTOR_SIZE` | `384` | Expected dimensional output from the embedding model. Must match the model exactly. |
 | `EXECUTION_PROVIDER`| `None` | Hardware acceleration strategy (e.g., `cpu`, `cuda`, `coreml`). |
 | `FASTEMBED_CACHE_PATH` | `<project>/storage/models` | Absolute path to the locally cached embedding model weights. |
+| `HF_OFFLINE` | `True` | Única política de Hugging Face: con `True` ningún proceso consulta el Hub (ni HEAD de frescura ni descargas): carga de caché. Se traduce a `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`. La única excepción es el refresco programado del Janitor (`hf_model_refresh`), que corre en un subproceso con `HF_OFFLINE=0`. |
 | `READ_PATH_PRUNING_ENABLED` | `False` | When `False`, `search_and_reinforce` hides eroded engrams from a result but never DELETES them — forgetting is the sleep cycle's job, not a lookup's. `True` restores the legacy destructive-read behavior. |
 | `SLEEP_CHUNK_SIZE` | `500` | Max characters per chunk the sleep cycle feeds the distiller. Large with a big-context distiller (qwen35_9b, 32k); keep `<=1000` with Samantha (4k ctx). The shipped `.env.example` overrides it to `6000`. |
 
@@ -526,7 +527,6 @@ Code-default value shown; override by the field name via env.
 | `DEFAULT_COLOR` | `"gray"` |
 | `DEFAULT_EMOTION` | `"neutral"` |
 | `DUAL_BIND_PROXY_URL` | `"http://127.0.0.1:8760"  # Base URL of the dual-bind proxy (VRAM unload endpoint)` |
-| `EMBEDDING_LOCAL_FILES_ONLY` | `True` |
 | `EMERGENCY_CLOUD_OVERRIDE` | `False` |
 | `FLOW_REGISTRY_PATH` | `os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flow_registry.yaml")` |
 | `GRAPHIFY_RAG_ENABLED` | `True` |

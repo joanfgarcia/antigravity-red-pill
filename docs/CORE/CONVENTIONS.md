@@ -505,6 +505,29 @@ Reference implementation: `session/mirror.py` (`stats`/`purge`) +
 
 ---
 
+## 10.11 Deprecations — one release, then removal
+
+A deprecated symbol is **debt with a date**. It survives one release, not
+forever:
+
+1. **Register it** in `docs/CORE/DEPRECATIONS.md` (`## Active`) with
+   `Deprecated in`, `Remove in` (the next release) and the **replacement**. A
+   deprecation without a removal release is not allowed.
+2. **Mark the code** next to the symbol:
+   `# DEPRECATED(<version>): <reason> — remove in <version> (docs/CORE/DEPRECATIONS.md)`.
+3. **The release bump is the trigger.** `tests/test_deprecations.py` fails when a
+   row's `Remove in` is at or below `__version__`; in that same release commit you
+   remove the symbol and move the row to `## Removed`. The failure is the reminder.
+4. **If it can be removed now, remove it now.** No alias "just in case": the
+   operator's `.env` is `extra="ignore"`-tolerant, and a dead field is a future
+   surprise.
+5. **Pinned consumers are compatibility shims, not deprecations.** When an older
+   image/kernel still reads the old key, the shim lives where that consumer is
+   configured, names the consumer, and has no removal date; it must not appear in
+   the register.
+
+---
+
 ## 11. Why This Matters for Agents
 
 An AI agent working on this codebase without this document would likely:

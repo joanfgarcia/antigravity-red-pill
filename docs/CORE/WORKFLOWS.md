@@ -285,6 +285,8 @@ git status --short | grep -E "^[AM].*\.(json|log|md)" | grep -v docs/
 [ ] Tests: all pass (xfail documented, integration skips acceptable)
 [ ] Coverage: gate in pyproject.toml met
 [ ] CHANGELOG: entry present for this version
+[ ] Deprecations: docs/CORE/DEPRECATIONS.md sin filas con `Remove in` <= versión
+    (tests/test_deprecations.py lo bloquea); lo retirado movido a `Removed`
 [ ] No runtime artifacts committed (SOVEREIGNTY_PROOF.json, *.log, etc.)
 [ ] No hardcoded local paths (~/...) in src/
 [ ] docs/README.md updated if docs files were added/removed
