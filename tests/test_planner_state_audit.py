@@ -425,3 +425,30 @@ def test_fichero_con_otro_separador_cuenta_como_evidencia(tmp_path):
 	subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "docs: bitácora"], check=True, capture_output=True, text=True)
 	desk = _desk_with_rfc(tmp_path, "BITACORA-BIT-V2", "in-progress")
 	assert m.audit(desk, [repo], max_commits=10) == []
+
+
+def _desk_doc(tmp_path: Path, doc_type: str, status: str, doc_id: str = "X-001") -> Path:
+	desk = tmp_path / "desk"
+	doc = desk / "planner" / "in_progress" / "Y" / "DOC.md"
+	doc.parent.mkdir(parents=True)
+	doc.write_text(f"---\ntype: {doc_type}\nid: {doc_id}\nstatus: {status}\n---\n\n# Doc\n", encoding="utf-8")
+	return desk
+
+
+def test_artefacto_closed_no_pide_merge(tmp_path):
+	"""Una cata/auditoría `closed` está terminada como documento, no como rama:
+	`unverified-closed` sobre cada artefacto ahogaba lo que sí pide revisión."""
+	m = _load()
+	repo = _git_repo(tmp_path, "OTRA-COSA-9")
+	desk = _desk_doc(tmp_path, "audit", "closed")
+	assert m.audit(desk, [repo], max_commits=10) == []
+
+
+def test_plan_closed_sin_evidencia_sigue_siendo_bandera(tmp_path):
+	"""El filtro es por `type`, no un barrido: un plan cerrado sin merge sigue
+	pidiendo confirmación a mano."""
+	m = _load()
+	repo = _git_repo(tmp_path, "OTRA-COSA-9")
+	desk = _desk_doc(tmp_path, "plan", "closed")
+	kinds = {p["kind"] for p in m.audit(desk, [repo], max_commits=10)[0]["proposals"]}
+	assert "unverified-closed" in kinds
