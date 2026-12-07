@@ -308,7 +308,7 @@ ranking: sirve para ver si el instrumento separa exposición de uso.
 | recuperaciones de `useful_naming` sin uso | 10 → 0,818 | 8 → 0,889 |
 | `useful_budget`: 4 recuperaciones + 1 uso | 0,808 | 0,867 |
 | distractor con 1–2 recuperaciones y 0 usos | 0,802–0,821 | 0,818–0,833 |
-| exposición sola, por recuperación | ≈ +0,002 | ≈ +0,018 |
+| exposición sola, por recuperación | ≈ +0,002 | ≈ +0,011 |
 | uso, por `mark_used` | ≈ +0,020 | ≈ +0,060 |
 | ¿la exposición adelanta al uso? | **no** | **sí** (0,889 > 0,867) |
 
