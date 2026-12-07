@@ -16,6 +16,7 @@ receta completa para levantarlo en otra máquina.
 | Deriva | ¿la identidad aguanta 20 turnos? | `scripts/drift_probe.py` |
 | Ventana de memoria | ¿cuántos turnos atrás conserva el hilo? | `scripts/window_probe.py` |
 | RAG-uso | ¿la memoria premia lo usado o solo lo recuperado? | `scripts/rag_usage_probe.py` |
+| RAG-uso: brazos | ¿la exposición adelanta al uso con otro peso? | `scripts/rag_usage_compare.py` |
 | Techo de contexto | ¿cuánta ventana cabe según la cuantización del KV? | `scripts/kv_ceiling.py` |
 | Perplejidad del KV | ¿cuánto cuesta cuantizar el KV? | `scripts/kv_perplexity_probe.py` |
 | Capacidades | ¿responden las 15 tools por el transporte real? | `scripts/capability_bench.py` |
