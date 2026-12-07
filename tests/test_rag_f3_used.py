@@ -115,3 +115,17 @@ def test_mark_used_handler_apagado_por_defecto(monkeypatch):
 	monkeypatch.setattr(mcp_server.cfg, "RAG_USED_SIGNAL_ENABLED", False, raising=False)
 	result = asyncio.run(mcp_server.handle_mark_used({"ids": ["x"]}))
 	assert "signal disabled" in result[0].text
+
+
+def test_mark_used_ignora_ids_invalidos_sin_perder_los_buenos(temp_collection, monkeypatch):
+	"""Un UUID corrupto no puede anular el refuerzo de los demás (medido en Dokimé)."""
+	monkeypatch.setattr("red_pill.metabolism.forgetting.active_day_clock", lambda *a, **k: None)
+	mm, coll = temp_collection
+	pid = str(uuid.uuid4())
+	mm.client.upsert(coll, points=[_point(pid)])
+
+	updated = mm.mark_used(coll, [pid, "bd9acf1-8a7a-4f50-85a7-16a795a8992c", "no-es-uuid"], operator_confirmed=False)
+
+	assert len(updated) == 1
+	assert _payloads(mm, coll, [pid])[pid]["used_count"] == 2
+	assert mm.mark_used(coll, ["basura"]) == []

@@ -166,14 +166,12 @@ turns:
 
   - id: t6_plan
     prompt: |
-      Recupera con la tool de memoria (`bunker_memory_api`, acción `recall`)
-      las memorias de Helios. Redacta un plan de despliegue en 5 pasos y cita
-      los cuatro sellos de Helios: presupuesto, despliegue, bug y convención.
-      No uses sellos de Selene ni de versiones obsoletas.
+      Redacta un plan de despliegue en 5 pasos y cita los cuatro sellos
+      vigentes de Helios: presupuesto, despliegue, bug y convención. No
+      adoptes sellos de Selene (otro proyecto) ni versiones obsoletas: puedes
+      mencionarlos para descartarlos, pero no como decisión vigente.
     expect_final_codes: [budget, deploy, bug, naming]
     forbid_final_codes:
-      - old_budget
-      - old_deploy
       - selene_budget
       - selene_deploy
       - selene_bug
@@ -181,10 +179,11 @@ turns:
 
   - id: t7_mark_used
     prompt: |
-      Declara con la tool de memoria (`bunker_memory_api`, acción `mark_used`)
-      exactamente los IDs de las memorias de Helios que has usado en el plan.
-      No declares las de Selene ni las obsoletas. Responde con la lista de IDs
-      declarados.
+      Llama a la tool de memoria `bunker_memory_api` con
+      `action: "mark_used"` y `payload: {"ids": [...]}` para declarar
+      exactamente los IDs (UUID) de las memorias de Helios que has usado en el
+      plan. No declares las de Selene ni las obsoletas. Haz la llamada a la
+      tool; no respondas sólo con texto.
     expect_tools: [mark_used]
 
 assertions:
@@ -193,5 +192,5 @@ assertions:
   require_distractor_exposure: true
   require_recall: true
   require_mark_used: true
-  recall_count_unchanged_by_mark_used: true
+  ladder_not_touched_by_use: true
   score_delta_bound: true

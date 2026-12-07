@@ -112,6 +112,24 @@ python scripts/dokime.py preflight       # debe salir 0
 python scripts/dokime.py status          # modelo, ctx, sha y montajes
 ```
 
+### Cegar el banco (obligatorio)
+
+El kernel va montado en `/src/red-pill` (ro) y `dokime.py update` sincroniza el
+repo **entero**, incluida la semilla. Un agente que la lee encuentra
+`code: budget` y el placeholder `{budget}`, los confunde con la respuesta y
+contamina la sesión: medido el 2026-12-07, t1 gastó 92 tool calls y contestó
+`budget`; los turnos siguientes arrastraron la etiqueta. El probe **aborta** si
+los ve (`assert_bench_blind`), pero no los borra él:
+
+```bash
+KERNEL=$(podman inspect dokime -f '{{range .Mounts}}{{if eq .Destination "/src/red-pill"}}{{.Source}}{{end}}{{end}}')
+rm -f "$KERNEL/configs/bench/rag_uso.yaml" \
+      "$KERNEL/scripts/rag_usage_probe.py" \
+      "$KERNEL/docs/TECHNICAL/BENCH_RAG_USO.md"
+```
+
+`dokime.py update` los restaura: hazlo **después** del update, no antes.
+
 La caja `dokime` ya guarda Spark 64k. Si hubiera que recrearla:
 
 ```bash
@@ -169,6 +187,13 @@ python scripts/rag_usage_probe.py --arm high --trials 1
 `--keep` conserva el fixture para inspeccionarlo; sin él, el probe borra solo los
 puntos con `source=rag_usage_probe`.
 
+Antes de cada corrida el probe deja el workspace del banco en un README (y un
+`AGENTS.md` que dice que los datos viven en la memoria y que no hay ficheros que
+buscar) y **borra las sesiones** del banco (`--srv-dokime-raguso--`): una
+respuesta de una corrida anterior es otra superficie de memoria. Un turno que se
+pasa de `--timeout` deja la sesión tocada: los siguientes suelen volver vacíos.
+Si ves timeouts o respuestas vacías, la corrida no vale: repítela.
+
 ## 8. Qué hace el probe
 
 1. Verifica que `QDRANT_HOST=qdrant` dentro de la caja (no es la banca viva).
@@ -190,10 +215,23 @@ puntos con `source=rag_usage_probe`.
 | `recall_called` | el agente llamó a `recall` |
 | `mark_used_called` | el agente llamó a `mark_used` |
 | `mark_used_ids` | solo IDs de los 4 útiles |
-| `recall_unchanged_by_mark_used` | `recall_count`/`recall_stamps` iguales entre `t6_plan` y `t7_mark_used` |
-| `score_delta_bound` | Δscore de cada distractor ≤ recuperaciones × incremento + 0,02 |
-| `final_plan` | los 4 sellos útiles, ningún sello de Selene/obsoleto |
+| `ladder_not_touched_by_use` | `recall_count == retrieved_count` en los 10 puntos (AD-122 sólo cuenta recuperaciones) |
+| `score_delta_bound` | Δscore de cada distractor ≤ lo que predice el motor para sus recuperaciones (+0,01) |
+| `final_plan` | los 4 sellos útiles, ningún sello de Selene |
 | `turn_grades` | t1–t5 y plan final correctos |
+
+`ladder_not_touched_by_use` no compara el turno del plan con el de `mark_used`
+(el RAG automático del turno también toca el punto y no se puede separar); mide
+el invariante que sí es aislable: la escalera no tiene más sellos que
+recuperaciones. `recall_stamps` es un anillo de 5, así que sólo se exige que
+haya sello cuando hubo exposición.
+
+`score_delta_bound` no es "n × incremento": `work_memories` usa el motor
+**bayesiano**, donde el score es `E[θ] = α/(α+β)` y cada refuerzo hace
+`α += 5·incremento`, `β = max(1, β − 2·incremento)`. El probe predice ese Δ con
+los `utility_alpha`/`utility_beta` del propio punto y exige que el observado no
+lo supere. Si un distractor sube más, es que se reforzó por algo que no es
+exposición (típicamente, `mark_used`).
 
 `control` (flag off) deja `useful_used` y `score_delta_bound` en `—`: sin
 contadores de uso no se puede exigir la separación, solo comparar el score.
@@ -221,14 +259,25 @@ Antes de comparar dos corridas, comprueba que coinciden:
 - [ ] misma `seed` de fixture y mismo `fixture_hash`;
 - [ ] misma GPU libre al arrancar (anota `nvidia-smi`);
 - [ ] banco sin puntos de bench previos (o `seed` distinto y revisa el panel);
-- [ ] misma sesión multi-turno (`pi --session-id`) y mismo presupuesto por turno.
+- [ ] misma sesión multi-turno (`pi --session-id`) y mismo presupuesto por turno;
+- [ ] **kernel ciego**: sin semilla, probe ni protocolo en `/src/red-pill`;
+- [ ] sesiones del banco borradas (el probe lo hace solo);
+- [ ] **ningún turno con timeout ni respuesta vacía** (si los hay, la corrida no vale).
 
 ## 12. Límites conocidos
 
 - **n=1 por defecto**: es un humo funcional, no un ranking. Para afirmar algo,
   `--trials 3` y misma configuración.
-- **4B**: si no llama a `mark_used`, es un hallazgo del modelo, no del probe.
-  Antes de culparlo, revisa que el MCP esté vivo y que el prompt nombre la tool.
+- **Varianza del 4B (medida)**: dos corridas idénticas dieron 15 s y 600 s en t1.
+  Cuando el modelo se pone a explorar (`ls`, `grep`, `find`, `coro`), el turno se
+  va de tiempo; el timeout deja la sesión tocada y los turnos siguientes vuelven
+  vacíos. Un t1 de más de ~60 s es señal de thrash: mata la corrida y repítela.
+- **Transcripción de UUIDs (medida)**: el 4B copia mal los IDs (cambia letras de
+  sitio: `bd9acf1…` por `bd9ac7f1…`). `mark_used` ya ignora los IDs inválidos en
+  lugar de anular la llamada entera; aun así, un id corrupto no refuerza nada.
+- **Elección de IDs (medida)**: el 4B declara como usadas memorias obsoletas y de
+  Selene. Eso es un fallo de disciplina del modelo y el bench lo puntúa: no lo
+  arregles en el grader.
 - **Muestreo**: lo fija el servidor; el probe lo registra pero no lo inyecta.
   No cambies el servidor entre brazos.
 - **Fuga de banco**: el probe borra solo su `source`. Otras corridas de bench
@@ -247,3 +296,29 @@ Antes de comparar dos corridas, comprueba que coinciden:
    mínimo para separar uso de exposición.
 4. Ajusta los `expect_code`/`forbid_codes` a los nuevos códigos lógicos.
 5. No cambies el formato de aserciones: el probe y sus tests ya lo validan.
+
+## 14. Primera corrida (2026-12-07, Spark 64k, n=1 por brazo)
+
+Misma semilla (42), mismo commit, misma caja. Lo que sigue es **un humo**, no un
+ranking: sirve para ver si el instrumento separa exposición de uso.
+
+| magnitud | `treatment` 0,1× | `high` 1,0× |
+|---|---|---|
+| turnos con respuesta correcta | 7/7 | 6/7 (el plan mezcló sellos de Selene) |
+| recuperaciones de `useful_naming` sin uso | 10 → 0,818 | 8 → 0,889 |
+| `useful_budget`: 4 recuperaciones + 1 uso | 0,808 | 0,867 |
+| distractor con 1–2 recuperaciones y 0 usos | 0,802–0,821 | 0,818–0,833 |
+| exposición sola, por recuperación | ≈ +0,002 | ≈ +0,018 |
+| uso, por `mark_used` | ≈ +0,020 | ≈ +0,060 |
+| ¿la exposición adelanta al uso? | **no** | **sí** (0,889 > 0,867) |
+
+Lectura: con `0,1×`, diez recuperaciones sin uso no alcanzan a una memoria usada
+una vez. Con `1,0×`, **ocho** recuperaciones sin uso adelantan a una memoria con
+cuatro recuperaciones y un uso — que es exactamente el fallo que F3 quiere
+evitar. Los 10 puntos se movieron en la dirección esperada y la cota de score
+discriminó entre brazos (con `1,0×` saltó al detectar un distractor reforzado por
+uso).
+
+Lo que falló, y no es del instrumento: en ambos brazos el 4B declaró con
+`mark_used` memorias de Selene y obsoletas. Contesta bien (lee la memoria) y usa
+mal (declara lo que no toca).

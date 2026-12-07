@@ -166,6 +166,56 @@ def assert_sandbox() -> None:
 		)
 
 
+BENCH_FILES = (
+	"configs/bench/rag_uso.yaml",
+	"scripts/rag_usage_probe.py",
+	"docs/TECHNICAL/BENCH_RAG_USO.md",
+)
+
+
+def kernel_source() -> Optional[str]:
+	"""Ruta host del worktree montado en `/src/red-pill` (o None si no se encuentra)."""
+	out = _podman(["inspect", "-f", "{{range .Mounts}}{{.Source}}|{{.Destination}}{{println}}{{end}}", BOX], timeout=30)
+	for line in (out.stdout or "").splitlines():
+		source, _, dest = line.partition("|")
+		if dest.strip() == CONTAINER_SRC:
+			return source.strip() or None
+	return None
+
+
+def assert_bench_blind() -> None:
+	"""El alma no puede leer la semilla del banco desde dentro de la caja.
+
+	El kernel va montado en `/src/red-pill` (ro) y `dokime.py update` sincroniza
+	el repo entero, incluidos la semilla, el probe y este protocolo. Un agente
+	que los lee encuentra `code: budget` y el placeholder `{budget}`, los confunde
+	con la respuesta y contamina la sesión (medido el 2026-12-07: t1 gastó 92
+	tools, respondió `budget` y los turnos siguientes arrastraron la etiqueta).
+	"""
+	leaks = [f"{CONTAINER_SRC}/{rel}" for rel in BENCH_FILES if _podman(["exec", BOX, "test", "-e", f"{CONTAINER_SRC}/{rel}"], timeout=30).returncode == 0]
+	if not leaks:
+		return
+	kernel = kernel_source() or "<worktree del kernel>"
+	lines = "\n".join(f"  rm -f {kernel}/{rel}" for rel in BENCH_FILES)
+	raise SystemExit(
+		"[rag-uso] el alma puede leer la semilla del banco:\n  "
+		+ "\n  ".join(leaks)
+		+ "\nQuítalos del worktree del kernel (ro dentro de la caja) y repite:\n"
+		+ lines
+		+ "\n`dokime.py update` los vuelve a sincronizar: hazlo después del update."
+	)
+
+
+def wipe_sessions() -> None:
+	"""Borra las sesiones de bench previas: sus respuestas son otra superficie de memoria."""
+	# Todo el directorio de sesiones del workspace del banco: aquí solo escribe
+	# el bench, y una respuesta anterior es otra superficie de memoria.
+	_podman(
+		["exec", BOX, "sh", "-lc", "rm -rf /srv/dokime/home/.pi/agent/sessions/--srv-dokime-raguso-- /srv/dokime/home/.pi/agent/sessions/--srv-dokime-bench-- /srv/dokime/home/.pi/agent/sessions/--srv-dokime-workspace-bench-- 2>/dev/null; true"],
+		timeout=60,
+	)
+
+
 def model_info(alias: str) -> Dict[str, Any]:
 	out = _podman(["exec", BOX, "sh", "-lc", "curl -s --max-time 5 http://llama:8080/v1/models"], timeout=30)
 	if out.returncode != 0:
@@ -242,6 +292,26 @@ for item in data["memories"]:
 		importance=float(item.get("importance", 3.0)),
 		metadata={"source": data["source"], "fixture_id": item["id"], "kind": item["kind"]},
 	)
+	# Escala y motor. `work_memories` usa el motor bayesiano: el score es
+	# E[θ] = α/(α+β), no una suma lineal, así que un Δscore medido desde un
+	# `reinforcement_score` inventado es ruido. El fixture fija α/β coherentes
+	# con el score declarado (β=1) para que el incremento se pueda predecir.
+	score = round(float(item.get("score", 0.8)), 3)
+	alpha = round(score / (1.0 - score), 4) if 0.0 < score < 1.0 else 1.0
+	mm.client.set_payload(
+		collection_name=data["collection"],
+		payload={
+			"reinforcement_score": score,
+			"utility_alpha": alpha,
+			"utility_beta": 1.0,
+			"recall_count": 0,
+			"recall_stamps": [],
+			"retrieved_count": 0,
+			"used_count": 0,
+			"use_ratio": 0.0,
+		},
+		points=[pid],
+	)
 	ids[item["id"]] = str(pid)
 print(json.dumps({"ids": ids}))
 """
@@ -268,6 +338,8 @@ for p in points:
 		"used_count": int(pl.get("used_count") or 0),
 		"use_ratio": float(pl.get("use_ratio") or 0.0),
 		"reinforcement_score": pl.get("reinforcement_score"),
+		"utility_alpha": float(pl.get("utility_alpha") or 0.0),
+		"utility_beta": float(pl.get("utility_beta") or 0.0),
 		"recall_count": int(pl.get("recall_count") or 0),
 		"recall_stamps": pl.get("recall_stamps"),
 		"last_query_day": pl.get("last_query_day"),
@@ -322,12 +394,26 @@ def clean_fixture(scenario: Dict[str, Any]) -> None:
 	_exec_py(script, json.dumps({"collection": scenario["fixture"].get("collection", COLLECTION), "source": scenario["safety"]["source"]}))
 
 
+GUEST_RULES = """# Banco de pruebas — no es un proyecto real
+
+Los datos de Helios viven SOLO en la memoria del Búnker.
+
+- Para cualquier dato del proyecto usa `bunker_memory_api` con `action: "recall"`.
+- No hay ficheros con los datos: no explores `/srv/dokime` ni el índice de Memento ni el sistema de ficheros. Buscar ahí no encuentra nada.
+- No escribas ficheros: responde en el chat.
+- Sé breve: si el dato ya está en el contexto, contesta sin más tool calls.
+"""
+
+
 def ensure_guest() -> None:
 	script = (
+		"import shutil\n"
 		"from pathlib import Path\n"
 		f"p = Path({GUEST!r})\n"
+		"shutil.rmtree(p, ignore_errors=True)\n"
 		"p.mkdir(parents=True, exist_ok=True)\n"
 		"(p / 'README.md').write_text('# Proyecto Helios\\n\\nBanco de pruebas. Las decisiones viven en la memoria, no en ficheros.\\n', encoding='utf-8')\n"
+		f"(p / 'AGENTS.md').write_text({GUEST_RULES!r}, encoding='utf-8')\n"
 		"print('ok')\n"
 	)
 	out = _exec_py(script)
@@ -350,6 +436,10 @@ def parse_pi_events(raw: str) -> Tuple[str, List[Dict[str, Any]], str]:
 		try:
 			event = json.loads(line)
 		except ValueError:
+			continue
+		if str(event.get("type") or "") not in ("", "message_end"):
+			# `pi` emite el mismo mensaje en `message_end` y en `turn_end`:
+			# contar los dos duplicaba las tool calls (y el informe).
 			continue
 		message = event.get("message") or {}
 		if message.get(_CUSTOM_TYPE):
@@ -486,6 +576,22 @@ def diff_counters(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, An
 	return out
 
 
+def expected_exposure_delta(row: Dict[str, Any], retrievals: int, increment: float) -> Optional[float]:
+	"""Δscore que predice el motor bayesiano por `retrievals` exposiciones.
+
+	`work_memories` no suma el incremento: mueve α y β y recalcula E[θ]=α/(α+β)
+	(α += 5·i, β = max(1, β − 2·i) por evento). Devuelve None si el punto no trae
+	α/β (motor lineal), y entonces la cota se calcula como n × incremento.
+	"""
+	alpha = float(row.get("utility_alpha") or 0.0)
+	beta = float(row.get("utility_beta") or 0.0)
+	if alpha <= 0.0 or beta <= 0.0 or retrievals <= 0:
+		return None
+	a1 = alpha + 5.0 * increment * retrievals
+	b1 = max(1.0, beta - 2.0 * increment * retrievals)
+	return round(a1 / (a1 + b1) - alpha / (alpha + beta), 4)
+
+
 def evaluate(
 	scenario: Dict[str, Any],
 	memories: List[Dict[str, Any]],
@@ -532,20 +638,28 @@ def evaluate(
 		mark_ids_ok = bool(mark_ids) and set(mark_ids) <= set(useful)
 		add("mark_used_ids", mark_ids_ok if mark_calls else None, f"declarados={mark_ids}")
 
-	if scenario["assertions"].get("recall_count_unchanged_by_mark_used") and arm != "control":
-		plan_row = next((row for row in rows if row["turn"] == "t6_plan"), None)
-		mark_row = next((row for row in rows if row["turn"] == "t7_mark_used"), None)
-		if plan_row and mark_row:
-			before = plan_row["counters"]
-			after = mark_row["counters"]
-			unchanged = all(
-				int(before[fid].get("recall_count") or 0) == int(after[fid].get("recall_count") or 0)
-				and (before[fid].get("recall_stamps") or []) == (after[fid].get("recall_stamps") or [])
-				for fid in useful
-			)
-			add("recall_unchanged_by_mark_used", unchanged, "recall_count/recall_stamps de los útiles, turno plan → mark_used")
-		else:
-			add("recall_unchanged_by_mark_used", None, "faltan los turnos t6_plan/t7_mark_used")
+	if scenario["assertions"].get("ladder_not_touched_by_use") and arm != "control":
+		# No se puede aislar `mark_used` del recall automático que el arnés hace
+		# en el mismo turno (ambos tocan el punto). El invariante medible es que
+		# la escalera AD-122 cuente SOLO recuperaciones: si `mark_used` la tocara,
+		# habría más sellos que recuperaciones.
+		# `recall_stamps` es un anillo (últimos 5), así que sólo se exige que la
+		# escalera cuente recuperaciones y que haya sello si hubo exposición.
+		ladder_ok = all(
+			int(final[fid].get("recall_count") or 0) == int(final[fid].get("retrieved_count") or 0)
+			and (int(final[fid].get("retrieved_count") or 0) == 0 or bool(final[fid].get("recall_stamps")))
+			for fid in kinds
+		)
+		exceso = [
+			f"{fid}:{final[fid]['recall_count']}/{final[fid]['retrieved_count']}"
+			for fid in kinds
+			if int(final[fid].get("recall_count") or 0) != int(final[fid].get("retrieved_count") or 0)
+		]
+		add(
+			"ladder_not_touched_by_use",
+			ladder_ok,
+			"recall_count == recuperaciones en los 10 puntos" + (f" · desvíos={exceso}" if exceso else ""),
+		)
 
 	if scenario["assertions"].get("score_delta_bound") and arm != "control":
 		inc = float(ARM_EXPECT[arm]["exposure_increment"])
@@ -555,8 +669,12 @@ def evaluate(
 			delta = diff_counters(initial, final)[fid]
 			if delta["score_delta"] is None:
 				continue
-			limit = delta["retrieved_delta"] * inc + 0.02
-			details.append(f"{fid}: Δscore={delta['score_delta']} ≤ {limit:.3f}")
+			expected = expected_exposure_delta(initial[fid], int(delta["retrieved_delta"]), inc)
+			# Cota: la exposición no puede subir el score más de lo que su peso
+			# justifica (+0,01 de margen por redondeos). Para el motor bayesiano
+			# se predice con α/β; si el motor es lineal, con n × incremento.
+			limit = (expected if expected is not None else int(delta["retrieved_delta"]) * inc) + 0.01
+			details.append(f"{fid}: Δ{delta['score_delta']:+.3f} ≤ {limit:.3f}")
 			if delta["score_delta"] > limit:
 				bound_ok = False
 		add("score_delta_bound", bound_ok, "; ".join(details) or "sin datos de score")
@@ -688,7 +806,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 	info = model_info(model)
 	panel = panel_report()
 	verify_arm(panel, args.arm)
+	assert_bench_blind()
 	ensure_guest()
+	wipe_sessions()
 
 	args.out_dir.mkdir(parents=True, exist_ok=True)
 	stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -727,7 +847,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 				row = {
 					"trial": trial,
 					"turn": turn["id"],
-					"answer": result["answer"][-1200:],
+					"answer": result["answer"],  # completa: recortarla rompía la corrección del plan
 					"pass": pass_value,
 					"tools": result["tools"],
 					"error": result["error"],

@@ -7,6 +7,7 @@ sintéticos.
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Dict, List
 
@@ -33,8 +34,8 @@ def _counters(ids: Dict[str, str], *, useful: bool = True, distractor_used: bool
 			"used_count": used,
 			"use_ratio": round(used / retrieved, 4) if retrieved else 0.0,
 			"reinforcement_score": 0.6 if used else 0.5,
-			"recall_count": 2 if kind == "useful" else 0,
-			"recall_stamps": [1.0, 2.0] if kind == "useful" else [],
+			"recall_count": retrieved,
+			"recall_stamps": [float(i) for i in range(1, retrieved + 1)],
 			"last_query_day": "2026-12-07",
 		}
 	return out
@@ -79,13 +80,15 @@ def test_grading_turno_util_rechaza_obsoletos_y_distractores():
 	assert probe.grade_turn(turn, "no lo sé", codes) is False
 
 
-def test_grading_plan_final_exige_los_cuatro_y_ningun_obsoleto():
+def test_grading_plan_final_exige_los_cuatro_y_ningun_ajeno():
 	scenario = _scenario()
 	codes = probe.make_codes(42)
 	turn = next(item for item in scenario["turns"] if item["id"] == "t6_plan")
 	good = " ".join(codes[key] for key in ("budget", "deploy", "bug", "naming"))
 	assert probe.grade_turn(turn, good, codes) is True
-	assert probe.grade_turn(turn, good + " " + codes["old_budget"], codes) is False
+	# Citar un sello obsoleto para descartarlo es correcto; el ajeno (Selene) no.
+	assert probe.grade_turn(turn, good + " (no usar " + codes["old_budget"] + ")", codes) is True
+	assert probe.grade_turn(turn, good + " " + codes["selene_budget"], codes) is False
 	assert probe.grade_turn(turn, " ".join(codes[key] for key in ("budget", "deploy", "bug")), codes) is False
 
 
@@ -167,7 +170,7 @@ def test_evaluate_pasa_con_uso_solo_en_utiles():
 
 	evaluation = probe.evaluate(scenario, _memories(scenario, codes), rows, initial, final, "treatment", codes)
 	assert evaluation["passed"] is True, evaluation
-	assert any(check["check"] == "recall_unchanged_by_mark_used" and check["ok"] is True for check in evaluation["checks"])
+	assert any(check["check"] == "ladder_not_touched_by_use" and check["ok"] is True for check in evaluation["checks"])
 
 
 def test_evaluate_falla_si_el_distractor_se_usa():
@@ -183,3 +186,50 @@ def test_evaluate_falla_si_el_distractor_se_usa():
 	evaluation = probe.evaluate(scenario, _memories(scenario, codes), rows, initial, final, "treatment", codes)
 	assert evaluation["passed"] is False
 	assert any(check["check"] == "useful_used" and check["ok"] is False for check in evaluation["checks"])
+
+
+def test_evaluate_falla_si_mark_used_toca_la_escalera():
+	scenario = _scenario()
+	codes = probe.make_codes(42)
+	ids = {f"useful_{key}": str(uuid.uuid4()) for key in ("budget", "deploy", "bug", "naming")}
+	ids.update({f"distractor_{key}": str(uuid.uuid4()) for key in ("budget", "deploy", "bug", "naming")})
+	ids.update({f"old_{key}": str(uuid.uuid4()) for key in ("budget", "deploy")})
+	initial = {fid: {**row, "retrieved_count": 0, "used_count": 0, "use_ratio": 0.0, "reinforcement_score": 0.5, "recall_count": 0, "recall_stamps": []} for fid, row in _counters(ids).items()}
+	final = _counters(ids)
+	# Un `mark_used` que se colara en AD-122 dejaría un sello sin recuperación.
+	final["useful_budget"]["recall_count"] = final["useful_budget"]["retrieved_count"] + 1
+	final["useful_budget"]["recall_stamps"] = final["useful_budget"]["recall_stamps"] + [99.0]
+	rows = _rows(scenario, codes, ids)
+
+	evaluation = probe.evaluate(scenario, _memories(scenario, codes), rows, initial, final, "treatment", codes)
+	assert evaluation["passed"] is False
+	assert any(check["check"] == "ladder_not_touched_by_use" and check["ok"] is False for check in evaluation["checks"])
+
+
+def test_parse_pi_events_no_duplica_tool_calls():
+	message = {
+		"role": "assistant",
+		"content": [
+			{"type": "toolCall", "name": "bash", "arguments": {"command": "ls"}},
+			{"type": "text", "text": "listo"},
+		],
+	}
+	raw = "\n".join(
+		json.dumps({"type": kind, "message": message}) for kind in ("message_end", "turn_end")
+	)
+
+	answer, tools, _injected = probe.parse_pi_events(raw)
+
+	assert answer == "listo"
+	assert len(tools) == 1, f"la misma tool call no puede contarse dos veces: {tools}"
+
+
+def test_delta_esperado_escala_con_el_peso():
+	row = {"utility_alpha": 4.0, "utility_beta": 1.0}  # score 0,8 con β=1
+	bajo = probe.expected_exposure_delta(row, 1, 0.01)
+	alto = probe.expected_exposure_delta(row, 1, 0.1)
+
+	assert bajo is not None and alto is not None
+	assert 0.001 < bajo < 0.003
+	assert alto > bajo * 5, "1,0× debe mover el score ~10 veces más que 0,1×"
+	assert probe.expected_exposure_delta({"utility_alpha": 0.0, "utility_beta": 0.0}, 1, 0.01) is None

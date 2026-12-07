@@ -559,8 +559,24 @@ class MemoryManager:
 		"""
 		if not point_ids:
 			return []
+		# Un id mal formado (el modelo transcribe UUIDs a mano) hacía fallar el
+		# `retrieve` entero y devolvía 0 actualizaciones: se ignoran los inválidos
+		# y se refuerza el resto (medido en Dokimé, 2026-12-07: `[USED] 0/6` con
+		# 2 ids válidos y 4 corruptos).
+		valid_ids: List[str] = []
+		for raw in point_ids:
+			pid = str(raw)
+			try:
+				uuid.UUID(pid)
+			except (ValueError, AttributeError):
+				logger.warning(f"mark_used: id inválido ignorado ({pid[:36]!r})")
+				continue
+			if pid not in valid_ids:
+				valid_ids.append(pid)
+		if not valid_ids:
+			return []
 		try:
-			points = self.client.retrieve(collection_name=collection, ids=point_ids, with_payload=True, with_vectors=False)
+			points = self.client.retrieve(collection_name=collection, ids=valid_ids, with_payload=True, with_vectors=False)
 		except Exception as e:
 			logger.error(f"mark_used retrieval failed: {_mask_pii_exception(e)}")
 			return []
