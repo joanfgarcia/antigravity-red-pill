@@ -328,6 +328,11 @@ class RedPillConfig(BaseSettings):
 	DECAY_STRATEGY: str = "linear"
 	EROSION_RATE: float = 0.01
 	REINFORCEMENT_INCREMENT: float = 0.1
+	# RAG soberano (F3): separar EXPOSICIÓN de USO. `RAG_EXPOSURE_WEIGHT` es una
+	# fracción del incremento unitario, no un score absoluto: 0.1 × 0.1 = 0.01.
+	# Apagado por defecto: con el flag en false el comportamiento es el actual.
+	RAG_USED_SIGNAL_ENABLED: bool = False
+	RAG_EXPOSURE_WEIGHT: float = 0.1
 	PROPAGATION_FACTOR: float = 0.5
 	IMMUNITY_THRESHOLD: float = 10.0
 	PROPAGATION_DEPTH: int = 2

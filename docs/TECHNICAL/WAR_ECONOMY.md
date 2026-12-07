@@ -307,7 +307,7 @@ A single MCP process that exposes **all** Bünker capabilities to the agent:
 | Group | Tools | Purpose |
 |-------|-------|---------|
 | `metabolism_health_api` | heal_tissue, sentinel_audit, samantha_analysis | Auto-healing |
-| `bunker_memory_api` | read/write/search memories, refresh_session_context | Memory |
+| `bunker_memory_api` | read/write/search memories, navigate/status, refresh_session_context | Memory |
 | `swarm_orchestrator_api` | interceptor_rp, configure_interceptor, mark_task | Orchestration |
 
 **Economy**: A single MCP server, a single process. All cognitive, health, and orchestration tools live in the same process. The agent doesn't need to connect to multiple servers.
@@ -841,7 +841,7 @@ Un solo proceso MCP que expone **todas** las capacidades del Bünker al agente:
 | Grupo | Herramientas | Propósito |
 |-------|-------------|-----------| 
 | `metabolism_health_api` | heal_tissue, sentinel_audit, samantha_analysis | Auto-curación |
-| `bunker_memory_api` | read/write/search memories, refresh_session_context | Memoria |
+| `bunker_memory_api` | read/write/search memories, navigate/status, refresh_session_context | Memoria |
 | `swarm_orchestrator_api` | interceptor_rp, configure_interceptor, mark_task | Orquestación |
 
 **Economía**: Un solo servidor MCP, un solo proceso. Todas las herramientas cognitivas, de salud, y de orquestación están en el mismo proceso. El agente no necesita conectarse a múltiples servidores.

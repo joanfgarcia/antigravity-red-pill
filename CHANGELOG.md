@@ -3,6 +3,16 @@
 > Trabajo acumulado en `next` tras `8.6.0`: endurecimiento de la síntesis de
 > hubs. El número y la fecha se fijan en el merge `next → main`.
 
+### 🧭 Búnker — navegar antes de grepear
+
+- **[NEW] `navigate` y `status` de primera clase.** El Búnker responde “¿dónde está el plan?” y “¿cómo va el banco?” en una llamada determinista: mapa de `MEMORY.md`, snapshot, plan vivo (arista enfocada al nocturno), última nota fechada, `memento_diagnose --bank` y recibo de fuentes. Read-only; sin embeddings y sin escribir nada. Cierra el fallo de política de recuperación del 2026-12-07: la tool de memoria estaba detrás de un `search` y el agente fue al disco.
+- **Alias y errores accionables.** `sharing` resuelve a `red-pill-sharing`; un workspace desconocido devuelve la lista de registrados.
+- **[NEW] Reporte de limbo read-only.** `scripts/limbo_report.py` y `memento_diagnose --limbo` derivan el estado de cada engrama (`active/cold/purgeable/immune/unknown`, más `structural` para hubs) sin borrar ni mover el gate de 0.2. `status` lo incluye en una línea. Medido en vivo: **18.319 puntos → 17.160 active · 14 cold · 0 purgeable · 0 unknown · 1.138 structural**; el frío más antiguo lleva 21 días activos (score 0.136).
+- **[NEW] Backfill aplicado.** `--backfill --apply` escribió `memory_state`/`cold_*`/`state_updated_at` en **17.181 puntos en 4,3 s** (agrupado, aditivo, sin tocar el score). `cold_since_source=last_activity` deja claro que el timestamp es un proxy, no el cruce real. Segunda pasada: **0 cambios** (idempotente). `--backfill` sin `--apply` sigue siendo dry-run.
+- **[NEW] Exposición vs uso (F3).** `recall` refuerza la exposición a `0,1×` del incremento (**0,01**) en vez de `1,0×` (0,1); `mark_used` refuerza por uso real (`1,0×`, `1,5×` con confirmación del Operador) **sin tocar `recall_count`/`recall_stamps`**. Antes, 2 recuperaciones cruzaban el suelo 0,2; ahora hacen falta 20. La propagación solo sigue al uso (`0,25×`). Flag `RAG_USED_SIGNAL_ENABLED` armado en `.env` y **activo tras reiniciar el daemon MCP** (14:00). **Vigilancia abierta** para calibrar el peso con A/B.
+- **[NEW] Panel de uso read-only.** `scripts/usage_report.py`, `python -m red_pill.cli_usage` y `memento_diagnose --usage` cruzan `retrieved_count`/`used_count`/`use_ratio` con el score y el limbo: expuestos, usados, ratio global y medio, brecha de score usado-vs-expuesto-sin-uso, **popular-inútil** (≥5 recuperaciones y 0 usos; ≥20 con exposición `0,1×`) y **usados en frío** (el uso aún no los cruzó del suelo). Los hubs se miden en el total con desglose (`engramas + hubs`), no se esconden. Barrido filtrado (`retrieved_count ≥ 1`), `--full` para los nunca vistos, `--save`/`--diff` para comparar la ventana de vigilancia. `status` incorpora una línea `uso:`. **A/B controlado pendiente** (el panel es el instrumento).
+- **Tests:** `tests/test_navigate_status.py` (núcleo + recibo) y la superficie consolidada; `tests/test_usage.py` (ratio/deriva, clusters, snapshot/diff, barrido Qdrant). **Pre-PR 2026-12-07:** `premerge_gate` verde — estilo, **5.418 passed** (17 skipped, 3 xfailed), hook vivo y presupuesto 71 %; capacidades `SKIP` porque el sandbox `dokime` está apagado.
+
 ### 🔌 Hugging Face — una política, no una petición por etapa
 
 - **[NEW] `HF_OFFLINE` es la única llave.** Un proceso en offline no hace ni el

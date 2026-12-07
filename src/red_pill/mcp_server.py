@@ -786,7 +786,59 @@ async def handle_recall(arguments: Dict[str, Any]):
 			lines.append(pointer)
 	if not results:
 		lines.append("(sin resultados en el Búnker)")
+	if getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
+		candidate_ids = [str(getattr(hit, "id", "")) for hit in results if str(getattr(hit, "id", "")) in above_ids]
+		lines.append(f"used_ids: [] · candidatos: {', '.join(candidate_ids) or '-'} · declara los usados con mark_used")
 	return [types.TextContent(type="text", text="\n".join(lines))]
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="mark_used",
+	description="Mark recalled engrams as USED (F3): reinforce by use, not by exposure. Does not touch the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED.",
+	schema={
+		"type": "object",
+		"properties": {
+			"collection": {
+				"type": "string",
+				"enum": ["work_memories", "social_memories", "story_memories", "directive_memories"],
+				"description": "Colección de los ids. Default: work_memories.",
+			},
+			"ids": {"type": "array", "items": {"type": "string"}, "description": "IDs devueltos por recall que has citado/usado."},
+			"operator_confirmed": {
+				"type": "boolean",
+				"default": False,
+				"description": "El Operador confirma el uso (1.5× en vez de 1.0×).",
+			},
+		},
+		"required": ["ids"],
+	},
+)
+async def handle_mark_used(arguments: Dict[str, Any]):
+	from red_pill.cli import get_collection
+
+	if not getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
+		return [types.TextContent(type="text", text="[USED] signal disabled: set RAG_USED_SIGNAL_ENABLED=true.")]
+	ids = [str(i) for i in (arguments.get("ids") or [])]
+	if not ids:
+		return [types.TextContent(type="text", text="[ERROR] Missing 'ids' argument.")]
+	collection = get_collection(arguments.get("collection", "work"))
+	confirmed = bool(arguments.get("operator_confirmed", False))
+
+	def _run():
+		return MemoryManager().mark_used(collection, ids, operator_confirmed=confirmed)
+
+	try:
+		updated = await asyncio.to_thread(_run)
+	except Exception as exc:
+		logger.error(f"mark_used failed: {exc}", exc_info=True)
+		return [types.TextContent(type="text", text=f"[USED] error: {exc}")]
+	return [
+		types.TextContent(
+			type="text",
+			text=f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}",
+		)
+	]
 
 
 @registry.register_action(
@@ -1563,6 +1615,118 @@ async def handle_list_workspace_memory(arguments: Dict[str, Any]):
 
 	res = await asyncio.to_thread(_list)
 	return [types.TextContent(type="text", text=res)]
+
+
+_NAVIGATE_SCHEMA = {
+	"type": "object",
+	"properties": {
+		"workspace": {"type": "string", "description": "Registered workspace name or short alias (e.g. 'red-pill-sharing' or 'sharing')."},
+		"topic": {
+			"type": "string",
+			"description": "What the question is about (e.g. 'memento', 'olvido'). Used to pick the plan and the latest note.",
+		},
+		"plan": {"type": "string", "description": "Optional plan id or folder name when the topic is ambiguous (e.g. 'MEMENTO-CIERRE-OPERATIVO')."},
+		"format": {"type": "string", "enum": ["text", "json"], "default": "text", "description": "Human-readable receipt (default) or machine JSON."},
+	},
+	"required": ["workspace"],
+}
+
+
+def _resolve_navigate_workspace(workspace: str):
+	from red_pill.core import navigate as navigate_core
+	from red_pill.core import workspaces as ws_core
+
+	ws = ws_core.find_workspace(workspace)
+	if ws:
+		return ws
+	return navigate_core.resolve_workspace(workspace, ws_core.list_workspaces())
+
+
+async def _navigate_status(arguments: Dict[str, Any], *, with_diagnose: bool):
+	from red_pill.core import navigate as navigate_core
+	from red_pill.core import workspaces as ws_core
+
+	workspace = str(arguments.get("workspace") or "").strip()
+	if not workspace:
+		return [types.TextContent(type="text", text=_workspace_lookup_error(workspace))]
+	ws = _resolve_navigate_workspace(workspace)
+	if not ws:
+		return [types.TextContent(type="text", text=_workspace_lookup_error(workspace))]
+	memory_dir = ws.get_memory_path
+	if not memory_dir:
+		return [types.TextContent(type="text", text=f"[ERROR] Memory serving is disabled for workspace '{ws.name}'.")]
+
+	topic = str(arguments.get("topic") or "").strip()
+	plan_query = str(arguments.get("plan") or "").strip()
+	fmt = str(arguments.get("format") or "text").strip().lower()
+	agent_core = Path(ws_core.agent_core_dir())
+
+	diagnose = None
+	limbo = None
+	usage = None
+	if with_diagnose:
+		from red_pill.core import limbo as limbo_core
+		from red_pill.core import usage as usage_core
+
+		diagnose = await asyncio.to_thread(navigate_core.diagnose_bank, Path(PROJECT_ROOT), GET_PYTHON())
+		# Un solo MemoryManager para los dos barridos: limbo y uso leen la misma
+		# banca y no tiene sentido cargar dos veces motores y cliente Qdrant.
+		try:
+			bank = MemoryManager()
+		except Exception as exc:  # sin banca, los dos reportes fallan visiblemente
+			bank = None
+			memory_error = f"{type(exc).__name__}: {exc}"
+			limbo = {"error": memory_error}
+			usage = {"error": memory_error}
+		if bank is not None:
+			try:
+				limbo = await asyncio.to_thread(limbo_core.scan, bank)
+			except Exception as exc:  # el limbo no puede tumbar `status`
+				limbo = {"error": f"{type(exc).__name__}: {exc}"}
+			try:
+				usage = await asyncio.to_thread(usage_core.scan, bank)
+			except Exception as exc:  # el panel de uso tampoco
+				usage = {"error": f"{type(exc).__name__}: {exc}"}
+
+	data = await asyncio.to_thread(
+		navigate_core.build_status,
+		workspace=ws.name,
+		root=Path(ws.root),
+		memory_dir=Path(memory_dir),
+		agent_core=agent_core,
+		topic=topic,
+		plan_query=plan_query,
+		focus=navigate_core.STATUS_FOCUS if with_diagnose else (),
+		diagnose=diagnose,
+		limbo=limbo,
+		usage=usage,
+	)
+	if plan_query and not data.get("plan"):
+		hint = ", ".join(navigate_core.list_live_plans(agent_core)) or "(ninguno)"
+		return [types.TextContent(type="text", text=f"[ERROR] Plan '{plan_query}' not found among live plans. Live: {hint}.")]
+	if fmt == "json":
+		return [types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, indent=2))]
+	return [types.TextContent(type="text", text=navigate_core.render_status(data))]
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="navigate",
+	description="Symbolic navigation of a workspace: MEMORY.md map, active snapshot, live plan and latest dated note (pointers, no diagnosis). Read-only. Use it BEFORE grep/read when the question is WHERE something lives.",
+	schema=_NAVIGATE_SCHEMA,
+)
+async def handle_navigate(arguments: Dict[str, Any]):
+	return await _navigate_status(arguments, with_diagnose=False)
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="status",
+	description="Reconcile current state in one call: navigation map + latest dated note + live plan + memento_diagnose --bank + limbo report + usage panel + source receipt. Read-only. Use it BEFORE grep/read when the question is HOW THINGS STAND.",
+	schema=_NAVIGATE_SCHEMA,
+)
+async def handle_navigate_status(arguments: Dict[str, Any]):
+	return await _navigate_status(arguments, with_diagnose=True)
 
 
 @registry.register_action(

@@ -41,6 +41,28 @@ def _mask_pii_exception(e: Exception) -> str:
 	return msg if len(msg) < 150 else msg[:150] + "... [TRUNCATED]"
 
 
+def retrieval_stats(payload: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+	"""Contadores de exposición (F3): recuperado ≠ usado.
+
+	`distinct_query_days` cuenta días con al menos una consulta que devolvió el
+	engrama, no recuperaciones: dos consultas el mismo día no inflan el conteo.
+	"""
+	now = time.time() if now is None else now
+	retrieved = int(payload.get("retrieved_count") or 0) + 1
+	used = int(payload.get("used_count") or 0)
+	day = time.strftime("%Y-%m-%d", time.localtime(now))
+	days = int(payload.get("distinct_query_days") or 0)
+	if payload.get("last_query_day") != day:
+		days += 1
+	return {
+		"retrieved_count": retrieved,
+		"last_retrieved_at": now,
+		"last_query_day": day,
+		"distinct_query_days": days,
+		"use_ratio": round(used / retrieved, 4) if retrieved else 0.0,
+	}
+
+
 class PointUpdate:
 	"""Internal helper for point updates."""
 
@@ -413,7 +435,25 @@ class MemoryManager:
 	def purge_dead_memories(self, collection: str) -> None:
 		self.metabolism.purge_dead_memories(collection)
 
-	def _reinforce_points(self, collection: str, point_ids: List[str], increments: Dict[str, float]) -> List[Any]:
+	def exposure_increment(self) -> float:
+		"""Refuerzo por exposición (F3): 1.0× si `used` está apagado; si no, el peso.
+
+		El peso es una fracción del incremento unitario, no un score absoluto:
+		con `REINFORCEMENT_INCREMENT=0.1` y `RAG_EXPOSURE_WEIGHT=0.1`, son 0.01.
+		"""
+		weight = 1.0
+		if getattr(self.cfg, "RAG_USED_SIGNAL_ENABLED", False):
+			weight = max(0.0, min(1.0, float(getattr(self.cfg, "RAG_EXPOSURE_WEIGHT", 0.1))))
+		return float(self.cfg.REINFORCEMENT_INCREMENT) * weight
+
+	def _reinforce_points(
+		self,
+		collection: str,
+		point_ids: List[str],
+		increments: Dict[str, float],
+		extra_updates: Optional[Dict[str, Dict[str, Any]]] = None,
+		touch_recall_history: bool = True,
+	) -> List[Any]:
 		if not point_ids:
 			return []
 
@@ -467,31 +507,34 @@ class MemoryManager:
 
 				# Calculate reinforcement using the engine
 				reinforced_updates = engine.calculate_reinforcement(p.payload, increment=inc)
+				if extra_updates and p_id_str in extra_updates:
+					reinforced_updates.update(extra_updates[p_id_str])
 
 				if reinforced_updates:
 					p.payload.update(reinforced_updates)
-					# Also explicitly bump the frequency timestamp
-					p.payload["last_recalled_at"] = time.time()
-					p.payload["recall_count"] = p.payload.get("recall_count", 0) + 1
+					if touch_recall_history:
+						# Also explicitly bump the frequency timestamp
+						p.payload["last_recalled_at"] = time.time()
+						p.payload["recall_count"] = p.payload.get("recall_count", 0) + 1
 
-					# Ensure updates are included for the batch operation
-					reinforced_updates["last_recalled_at"] = p.payload["last_recalled_at"]
-					reinforced_updates["recall_count"] = p.payload["recall_count"]
-					# RFC-OLV-001 F2: historia de recuperaciones (ring de 5). Es lo
-					# que permite exigir DOS recuperaciones en DÍAS ACTIVOS distintos
-					# (D-06) en vez de dos golpes en el mismo turno: el espaciado es
-					# lo que consolida (Bjork & Bjork, 1992).
-					_stamps = list(p.payload.get("recall_stamps") or [])[-(_RECALL_STAMPS_MAX - 1) :]
-					_stamps.append(p.payload["last_recalled_at"])
-					p.payload["recall_stamps"] = _stamps
-					reinforced_updates["recall_stamps"] = _stamps
-					# D-16: epoch de días activos en el momento de la recuperación.
-					# Un día sin actividad no cobra olvido, y la migración no purga.
-					if _active_epoch is not None and _active_epoch > 0:
-						p.payload["active_days_at_recall"] = _active_epoch
-						reinforced_updates["active_days_at_recall"] = _active_epoch
-					# RFC-OLV-001 D-21: `last_reinforced_at` era una copia literal de
-					# `last_recalled_at` y su único lector era el demote retirado.
+						# Ensure updates are included for the batch operation
+						reinforced_updates["last_recalled_at"] = p.payload["last_recalled_at"]
+						reinforced_updates["recall_count"] = p.payload["recall_count"]
+						# RFC-OLV-001 F2: historia de recuperaciones (ring de 5). Es lo
+						# que permite exigir DOS recuperaciones en DÍAS ACTIVOS distintos
+						# (D-06) en vez de dos golpes en el mismo turno: el espaciado es
+						# lo que consolida (Bjork & Bjork, 1992).
+						_stamps = list(p.payload.get("recall_stamps") or [])[-(_RECALL_STAMPS_MAX - 1) :]
+						_stamps.append(p.payload["last_recalled_at"])
+						p.payload["recall_stamps"] = _stamps
+						reinforced_updates["recall_stamps"] = _stamps
+						# D-16: epoch de días activos en el momento de la recuperación.
+						# Un día sin actividad no cobra olvido, y la migración no purga.
+						if _active_epoch is not None and _active_epoch > 0:
+							p.payload["active_days_at_recall"] = _active_epoch
+							reinforced_updates["active_days_at_recall"] = _active_epoch
+						# RFC-OLV-001 D-21: `last_reinforced_at` era una copia literal de
+						# `last_recalled_at` y su único lector era el demote retirado.
 
 					updated_points.append(p)
 					update_operations.append(
@@ -506,6 +549,61 @@ class MemoryManager:
 				return []
 
 		return updated_points
+
+	def mark_used(self, collection: str, point_ids: List[str], operator_confirmed: bool = False) -> List[Any]:
+		"""Refuerzo por USO real (F3): no toca `recall_count`/`recall_stamps`.
+
+		La escalera del olvido (AD-122) sigue leyendo recuperaciones; D-03b la
+		cambiará a `used` tras E3. Aquí solo se escriben `used_*`, `use_ratio` y
+		el score, y se propaga un salto a 0.25× solo desde lo usado.
+		"""
+		if not point_ids:
+			return []
+		try:
+			points = self.client.retrieve(collection_name=collection, ids=point_ids, with_payload=True, with_vectors=False)
+		except Exception as e:
+			logger.error(f"mark_used retrieval failed: {_mask_pii_exception(e)}")
+			return []
+
+		now = time.time()
+		multiplier = 1.5 if operator_confirmed else 1.0
+		increments: Dict[str, float] = {}
+		extra: Dict[str, Dict[str, Any]] = {}
+		for p in points:
+			if not p.payload or p.payload.get("immune"):
+				continue
+			pid = str(p.id)
+			increments[pid] = float(self.cfg.REINFORCEMENT_INCREMENT) * multiplier
+			used = int(p.payload.get("used_count") or 0) + 1
+			retrieved = int(p.payload.get("retrieved_count") or 0)
+			extra[pid] = {
+				"used_count": used,
+				"last_used_at": now,
+				"use_ratio": round(used / retrieved, 4) if retrieved else 0.0,
+			}
+		if not increments:
+			return []
+
+		updated = self._reinforce_points(collection, list(increments), increments, extra_updates=extra, touch_recall_history=False)
+
+		# Propagación de un salto: solo desde lo USADO, a 0.25× del incremento.
+		prop: Dict[str, float] = {}
+		cap = int(getattr(self.cfg, "MAX_PROPAGATION_POINTS", 20))
+		for p in updated:
+			for axon in normalize_associations((p.payload or {}).get("associations", [])):
+				if axon.is_cross(collection):
+					continue
+				aid = str(axon.id)
+				if aid in increments:
+					continue
+				prop[aid] = prop.get(aid, 0.0) + float(self.cfg.REINFORCEMENT_INCREMENT) * 0.25
+				if len(prop) >= cap:
+					break
+			if len(prop) >= cap:
+				break
+		if prop:
+			self._reinforce_points(collection, list(prop), prop, touch_recall_history=False)
+		return updated
 
 	def record_interaction_pair(
 		self,
@@ -905,6 +1003,9 @@ class MemoryManager:
 			)
 
 		increment_map: Dict[str, float] = {}
+		exposure_increment = self.exposure_increment()
+		extra_updates: Dict[str, Dict[str, Any]] = {}
+		now = time.time()
 		decayed_results = []
 		update_operations = []
 
@@ -945,7 +1046,9 @@ class MemoryManager:
 					)
 
 			decayed_results.append(hit)
-			increment_map[str(hit.id)] = self.cfg.REINFORCEMENT_INCREMENT
+			increment_map[str(hit.id)] = exposure_increment
+			if getattr(self.cfg, "RAG_USED_SIGNAL_ENABLED", False):
+				extra_updates[str(hit.id)] = retrieval_stats(hit.payload, now=now)
 
 		if update_operations:
 			try:
@@ -962,6 +1065,8 @@ class MemoryManager:
 		current_increment = self.cfg.REINFORCEMENT_INCREMENT * self.cfg.PROPAGATION_FACTOR
 
 		for depth in range(1, self.cfg.PROPAGATION_DEPTH + 1):
+			if getattr(self.cfg, "RAG_USED_SIGNAL_ENABLED", False):
+				break  # F3: la propagación sigue al USO (mark_used), no a la exposición
 			next_hop_ids = set()
 			if depth == 1:
 				for hit in decayed_results:
@@ -998,7 +1103,7 @@ class MemoryManager:
 		if not increment_map:
 			return decayed_results
 
-		points_to_update = self._reinforce_points(collection, list(increment_map.keys()), increment_map)
+		points_to_update = self._reinforce_points(collection, list(increment_map.keys()), increment_map, extra_updates=extra_updates or None)
 		if points_to_update:
 			update_map = {str(p.id): p.payload for p in points_to_update}
 			for hit in decayed_results:

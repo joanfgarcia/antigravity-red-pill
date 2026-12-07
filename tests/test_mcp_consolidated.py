@@ -24,6 +24,9 @@ async def test_consolidated_list_tools():
 	assert "search_memory_research" in schema["properties"]["action"]["enum"]
 	# Scored recall (RFC-002 §4.7.1) must be exposed as a first-class action.
 	assert "recall" in schema["properties"]["action"]["enum"]
+	assert "navigate" in schema["properties"]["action"]["enum"]
+	assert "status" in schema["properties"]["action"]["enum"]
+	assert "mark_used" in schema["properties"]["action"]["enum"]
 
 
 async def test_consolidated_execute_success():

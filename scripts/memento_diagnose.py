@@ -383,6 +383,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 	grupo = ap.add_mutually_exclusive_group(required=True)
 	grupo.add_argument("--session", help="src:ses_x (acepta también src:src:ses_x)")
 	grupo.add_argument("--bank", action="store_true", help="todas las sesiones del registro")
+	grupo.add_argument("--limbo", action="store_true", help="reporte de limbo de engramas (Qdrant, read-only)")
+	grupo.add_argument("--usage", action="store_true", help="panel de uso de engramas (Qdrant, read-only)")
 	ap.add_argument("--part", help="limita el probe a una hoja (cycle-001/part-01)")
 	ap.add_argument("--probe", action="store_true", help="llama al modelo (GPU) y clasifica cada respuesta")
 	ap.add_argument("--repeat", type=int, default=1, help="repite cada trozo N veces (fallos intermitentes)")
@@ -391,6 +393,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 	ap.add_argument("--full", action="store_true", help="con --bank, imprime también las sesiones limpias")
 	ap.add_argument("--json", action="store_true", help="salida máquina")
 	args = ap.parse_args(argv)
+
+	if args.limbo:
+		from red_pill.cli_limbo import main as limbo_main
+
+		return limbo_main(["--json"] if args.json else [])
+
+	if args.usage:
+		from red_pill.cli_usage import main as usage_main
+
+		return usage_main(["--json"] if args.json else [])
 
 	root = get_memento_root()
 	reg = MementoRegistry()
