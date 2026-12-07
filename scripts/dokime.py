@@ -132,6 +132,10 @@ LLAMA_REASONING_BUDGET = int(os.getenv("DOKIME_REASONING_BUDGET", "256"))
 # Un solo slot: el banco sirve a UN agente. Con 4 slots, llama.cpp reparte la KV y
 # un Spark de 64k en 8 GB se queda sin margen (visto: segfault 139 al servir).
 LLAMA_PARALLEL = int(os.getenv("DOKIME_PARALLEL", "1"))
+# Argumentos extra para `llama-server` (muestreo del banco). Sin esto el server
+# usa los defaults de llama.cpp (temp 0.8): el escenario registraba 0.2 pero el
+# modelo corría a 0.8, y el 4B se iba de exploración en el bucle de tools.
+LLAMA_EXTRA = os.getenv("DOKIME_LLAMA_EXTRA", "").split()
 
 # Compactación de pi: los defaults (reserveTokens 16384, keepRecentTokens 20000) son
 # para ventanas enormes. Con 16k, el umbral queda en 0: no compacta, el prompt se pasa
@@ -845,6 +849,7 @@ def _start_llama() -> None:
 			if LLAMA_REASONING != "off"
 			else ["--reasoning", "off", "--reasoning-budget", "0"]
 		),
+		*LLAMA_EXTRA,
 	]
 	if LLAMA_GPU:
 		cmd += ["-ngl", "99"]

@@ -35,9 +35,11 @@ model:
   reasoning_budget: 256
 
 sampling_record:
-  # El probe NO inyecta muestreo: lo fija el servidor de la caja. Esto solo
-  # documenta la configuración esperada; no cambies el servidor entre brazos.
-  note: "Registrado, no aplicado por el probe. Mismo servidor en todos los brazos."
+  # El probe NO inyecta muestreo: lo fija `llama-server` de la caja. Arrancarlo
+  # con DOKIME_LLAMA_EXTRA="--temp 0.2 --top-p 0.95" (ver BENCH_RAG_USO §6);
+  # sin eso corre a 0.8 y el 4B se va de exploración. No cambies el servidor
+  # entre brazos.
+  note: "Aplicado por llama-server de la caja; el probe lo registra."
   temperature: 0.2
   top_p: 0.95
   max_tokens: 4096

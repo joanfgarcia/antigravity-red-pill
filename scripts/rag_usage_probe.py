@@ -779,6 +779,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 	ap.add_argument("--timeout", type=int, default=300, help="presupuesto por turno (s)")
 	ap.add_argument("--dry-run", action="store_true", help="imprime fixture y turnos; no toca el contenedor")
 	ap.add_argument("--seed-only", action="store_true", help="siembra el fixture y sale")
+	ap.add_argument("--retries", type=int, default=1, help="reintentos por turno con respuesta vacía (sin timeout)")
 	ap.add_argument("--keep", action="store_true", help="no borra el fixture al terminar")
 	ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
 	args = ap.parse_args(argv)
@@ -837,6 +838,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 		with jsonl.open("a", encoding="utf-8") as fh:
 			for turn in turns:
 				result = run_turn(str(turn["prompt"]), session, model, args.timeout)
+				retries = 0
+				# Respuesta vacía sin error = el modelo no llegó a escribir texto
+				# (no es una respuesta equivocada): se repite la pregunta, no se
+				# inventa un resultado. Un timeout sí invalida el trial: deja la
+				# sesión tocada y seguir sólo gasta GPU.
+				while not str(result["answer"] or "").strip() and not result["error"] and retries < args.retries:
+					retries += 1
+					print(f"  ↻ {turn['id']} vacío · reintento {retries}/{args.retries}", flush=True)
+					result = run_turn(str(turn["prompt"]), session, model, args.timeout)
 				after = read_counters(scenario["fixture"].get("collection", COLLECTION), ids)
 				pass_value = grade_turn(turn, result["answer"], trial_codes)
 				tools_ok = not turn.get("expect_tools") or all(
@@ -852,6 +862,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 					"tools": result["tools"],
 					"error": result["error"],
 					"elapsed_s": result["elapsed_s"],
+					"retries": retries,
 					"counters": after,
 				}
 				rows.append(row)
@@ -861,9 +872,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 				print(
 					f"{turn['id']:14s} {mark} {result['elapsed_s']:6.1f}s tools={len(result['tools']):2d} "
 					f":: {result['answer'][:80]!r}"
-					+ (f" ERR={result['error'][:60]!r}" if result["error"] else ""),
+					+ (f" ERR={result['error'][:60]!r}" if result["error"] else "")
+					+ (f" [{retries} reintento(s)]" if retries else ""),
 					flush=True,
 				)
+				if str(result["error"] or "").startswith("timeout"):
+					print(f"  ✗ {turn['id']} agotó {args.timeout}s: trial inválido, corto aquí", flush=True)
+					break
 
 		final = read_counters(scenario["fixture"].get("collection", COLLECTION), ids)
 		panel_after = panel_report()

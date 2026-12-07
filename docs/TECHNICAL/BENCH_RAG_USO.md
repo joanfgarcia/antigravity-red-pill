@@ -139,6 +139,21 @@ DOKIME_REASONING=on DOKIME_REASONING_BUDGET=256 \
 python scripts/dokime.py up --recreate
 ```
 
+### Fijar el muestreo
+
+El escenario declara `temp 0.2`, pero `llama-server` arranca con los defaults de
+llama.cpp (`0.8`). A `0.8` el 4B se pone a explorar y un turno puede pasar de
+15 s a 600 s. El banco arranca el servidor con el muestreo del escenario:
+
+```bash
+podman rm -f dokime-llama
+DOKIME_LLAMA_EXTRA="--temp 0.2 --top-p 0.95" python scripts/dokime.py up
+podman inspect dokime-llama -f '{{join .Config.Cmd " "}}' | grep -- --temp
+```
+
+Sin `DOKIME_LLAMA_EXTRA` vuelve a 0.8. Es la misma caja, el mismo modelo y el
+mismo servidor en todos los brazos; sólo cambia el peso del `.env`.
+
 ### Fijar el brazo
 
 El backend lee el `.env` del sandbox al arrancar. Cambiarlo sin reiniciar deja el
@@ -307,43 +322,45 @@ Antes de comparar dos corridas, comprueba que coinciden:
 4. Ajusta los `expect_code`/`forbid_codes` a los nuevos códigos lógicos.
 5. No cambies el formato de aserciones: el probe y sus tests ya lo validan.
 
-## 14. Resultados (2026-12-07, commit `28ff7e8`, n=3 por brazo)
+## 14. Resultados y cierre de F3 (2026-12-07)
 
-Tres semillas (42, 43, 44) por brazo. Un trial sólo cuenta si **ningún turno**
-salió vacío ni con timeout: un turno muerto deja la sesión tocada y el resto de
-la fila ya no mide nada. Descartados 6 de 15 (40 %), todos por eso.
+Criterio: el punto más inflado **sólo por exposición** no puede superar a la
+memoria **usada** menos reforzada. Un trial sólo cuenta si ningún turno salió
+vacío ni con timeout; un turno vacío se reintenta una vez, un timeout corta el
+trial.
 
-`python scripts/rag_usage_compare.py scratch/benchmarks/RAG_USO_*_MANIFEST.json`
-reproduce la tabla.
+### Lote con el muestreo aplicado (`temp 0.2`)
 
-| brazo | trials válidos | exp/rec (mediana) | máx por exposición sin uso | mín con uso | ¿la exposición adelanta al uso? |
+| brazo | trials válidos | exp/rec (mediana) | máx. sin uso | mín. con uso | ¿la exposición adelanta al uso? |
 |---|---:|---:|---|---:|---:|
-| `treatment` 0,1× | 4 | **+0,0020** | 0,804–0,815 | 0,821–0,847 | **0/4** |
-| `high` 1,0× | 3 | **+0,0153** | 0,882–0,895 | 0,857–0,867 | **3/3** |
-| `control` (flag off) | 2 | — | — | — | — |
+| `treatment` 0,1× | **4/4** | **+0,0020** | 0,804–0,818 | 0,821–0,825 | **0/4** |
+| `high` 1,0× | **2/4** | **+0,0159** | 0,867–0,882 | 0,833–0,857 | **2/2** |
 
-- **`0,1×` separa.** Con 8–13 recuperaciones sin uso, el punto más inflado se
-  queda en 0,804–0,815; una memoria usada una vez arranca en 0,821. En 4 de 4
-  trials la exposición **no** alcanza al uso.
-- **`1,0×` no separa.** Con 8–9 recuperaciones sin uso llega a 0,882–0,895 y
-  adelanta a memorias usadas (0,857–0,867) en **3 de 3**. Es el fallo que F3
-  quiere evitar, y con el peso viejo se reproduce siempre.
-- La exposición por recuperación es **7,7× mayor** con `1,0×` (+0,0153 vs
-  +0,0020): el motor bayesiano es sublineal, así que la razón no es exactamente
-  10, pero el orden de magnitud es el que toca.
-- **`control` no puede separar** porque el flag apagado no escribe
-  `retrieved_count`/`used_count`: sin contadores no hay nada que comparar. Su
-  score final (0,875–0,882) se parece al de `high`, que es lo esperable: el
-  comportamiento viejo refuerza a 0,1 por recuperación.
+Con `0,1×` hacen falta muchas recuperaciones para moverse (+0,002 cada una) y
+nunca alcanzan a una memoria usada. Con `1,0×` la exposición sola llega a
+0,867–0,882 y adelanta a las usadas; además, lo que más sube sin usarse son
+justamente las memorias **obsoletas** (`old_budget`, `old_deploy`), que es el
+riesgo que F3 quería cerrar.
 
-Lo que no arregla el peso, y es del modelo: el 4B contesta bien (6-7 de 7
-turnos) pero declara con `mark_used` memorias de Selene y obsoletas. El `0,1×`
-evita que la exposición infle el score; no evita que el alma elija mal qué usó.
+Los dos trials no válidos de `high` cayeron en `t7` (timeout de 300 s): el 4B se
+atasca declarando IDs. No es el peso; es el modelo.
 
-### Varianza
+### Lote anterior (`temp 0.8`), replicación
 
-- 40 % de trials inválidos por turnos vacíos; el que más falla es `t7`
-  (`mark_used`) y, a veces, `t1`.
-- Dos corridas idénticas de `t1` dieron 15 s y 600 s. Un `t1` de más de ~60 s es
-  thrash (explorar el sistema de ficheros): la sesión siguiente sale tocada.
-- Para afirmar diferencias finas hacen falta más trials, no más turnos.
+Misma dirección con el servidor por defecto: `0,1×` **4/4** trials sin que la
+exposición adelante al uso (+0,0020/recuperación) y `1,0×` **3/3** con la
+exposición por delante (+0,0153).
+
+### Varianza y descartes
+
+- A `0.8` se descartó el 40 % de los trials (turnos vacíos o timeouts de hasta
+  600 s). A `0.2` el primer lote salió **6/7 válidos** y sin timeouts salvo `t7`.
+- `t7` (`mark_used`) es el turno más frágil: 23–78 tool calls y timeouts
+  ocasionales a 300 s.
+- El 4B contesta bien (6-7 de 7) pero declara como usadas memorias de Selene y
+  obsoletas, en ambos brazos. Es disciplina del modelo: no lo arregla el peso.
+
+### Cierre
+
+F3 se cierra con `RAG_EXPOSURE_WEIGHT=0.1` (AD-172). D-03b (escalera leyendo
+`used`) sigue fuera hasta E3.
