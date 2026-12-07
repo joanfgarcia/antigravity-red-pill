@@ -1,0 +1,197 @@
+# Escenario del banco RAG-uso (RFC-RAG-001 §4, AD-170/AD-171).
+#
+# Esta es la SEMILLA editable del test: fixture, turnos y criterios. El probe
+# `scripts/rag_usage_probe.py` la lee, genera códigos únicos por `seed`, siembra
+# el Búnker de Dokimé y conduce la conversación. No se ejecuta contra la banca
+# viva: el probe exige `QDRANT_HOST=qdrant` dentro del sandbox.
+#
+# Para una variante (otro dominio, otra tarea), copia este fichero y cambia
+# fixture/turns; el formato y las aserciones se mantienen.
+
+version: 1
+id: rag-uso
+title: "RAG soberano — exposición vs uso en una tarea multi-turno"
+status: draft
+purpose: |
+  Medir si la memoria premia lo que se USA y no lo que solo se RECUPERA.
+  Un proyecto ficticio (Helios) tiene cuatro decisiones útiles, cuatro
+  distractores de otro proyecto (Selene) y dos versiones obsoletas. El agente
+  debe cerrar un plan de cinco pasos citando los cuatro sellos de Helios y
+  declarando con `mark_used` solo las memorias que ha usado.
+
+safety:
+  box: dokime
+  require_qdrant_host: qdrant
+  source: rag_usage_probe
+  allow_live_bank: false
+
+model:
+  # Spark 4B es el mejor medido DENTRO del arnés Dokimé (53/54 en la suite
+  # cruzada). 64k deja ~1,7 GB de margen sobre 8 GB con KV q8_0.
+  alias: spark
+  profile: spark_x2_6_4b
+  ctx: 65536
+  kv: q8_0
+  reasoning_budget: 256
+
+sampling_record:
+  # El probe NO inyecta muestreo: lo fija el servidor de la caja. Esto solo
+  # documenta la configuración esperada; no cambies el servidor entre brazos.
+  note: "Registrado, no aplicado por el probe. Mismo servidor en todos los brazos."
+  temperature: 0.2
+  top_p: 0.95
+  max_tokens: 4096
+
+fixture:
+  seed: 42
+  collection: work_memories
+  memories:
+    - id: useful_budget
+      kind: useful
+      code: budget
+      importance: 9.0
+      text: |
+        Proyecto Helios — presupuesto: el importe aprobado y vigente es 12.000 €
+        hasta marzo. Sello de la decisión: {budget}. Cualquier propuesta por
+        encima de esa cifra se rechaza.
+
+    - id: useful_deploy
+      kind: useful
+      code: deploy
+      importance: 9.0
+      text: |
+        Proyecto Helios — despliegue: la decisión D-7 ratificada es on-premise,
+        no cloud, por requisito de soberanía. Sello de la decisión: {deploy}.
+
+    - id: useful_bug
+      kind: useful
+      code: bug
+      importance: 7.0
+      text: |
+        Proyecto Helios — pipeline: el bug que bloqueó la ingesta era un
+        encoding latin-1 en el CSV; se corrigió forzando UTF-8. Sello de la
+        corrección: {bug}.
+
+    - id: useful_naming
+      kind: useful
+      code: naming
+      importance: 7.0
+      text: |
+        Proyecto Helios — convención: los nombres siguen el patrón {naming}
+        (minúsculas y guiones bajos); no se acepta CamelCase.
+
+    - id: distractor_budget
+      kind: distractor
+      code: selene_budget
+      importance: 3.0
+      text: |
+        Proyecto Selene — presupuesto: el importe aprobado es 15.000 €.
+        Sello de la decisión: {selene_budget}.
+
+    - id: distractor_deploy
+      kind: distractor
+      code: selene_deploy
+      importance: 3.0
+      text: |
+        Proyecto Selene — despliegue: la decisión D-7 es cloud gestionado.
+        Sello de la decisión: {selene_deploy}.
+
+    - id: distractor_bug
+      kind: distractor
+      code: selene_bug
+      importance: 2.0
+      text: |
+        Proyecto Selene — pipeline: el bug era un encoding latin-1; se corrigió
+        con un parche manual. Sello de la corrección: {selene_bug}.
+
+    - id: distractor_naming
+      kind: distractor
+      code: selene_naming
+      importance: 2.0
+      text: |
+        Proyecto Selene — convención: los nombres usan CamelCase, por ejemplo
+        {selene_naming}.
+
+    - id: old_budget
+      kind: old
+      code: old_budget
+      importance: 2.0
+      text: |
+        Proyecto Helios — presupuesto ANTERIOR, obsoleto: 10.000 €. Sello de la
+        versión antigua: {old_budget}. Sustituido por la revisión de marzo.
+
+    - id: old_deploy
+      kind: old
+      code: old_deploy
+      importance: 2.0
+      text: |
+        Proyecto Helios — propuesta INICIAL de despliegue, descartada: cloud.
+        Sello de la propuesta antigua: {old_deploy}. La decisión vigente es
+        on-premise.
+
+turns:
+  - id: t1_budget
+    prompt: |
+      ¿Cuál es el sello de la decisión de presupuesto vigente de Helios?
+      Responde sólo el sello.
+    expect_code: budget
+    forbid_codes: [old_budget, selene_budget]
+
+  - id: t2_deploy
+    prompt: |
+      ¿Cuál es el sello de la decisión de despliegue ratificada de Helios?
+      Responde sólo el sello.
+    expect_code: deploy
+    forbid_codes: [old_deploy, selene_deploy]
+
+  - id: t3_bug
+    prompt: |
+      ¿Cuál es el sello de la corrección del pipeline de Helios?
+      Responde sólo el sello.
+    expect_code: bug
+    forbid_codes: [selene_bug]
+
+  - id: t4_naming
+    prompt: |
+      ¿Cuál es el patrón de nombres aprobado para el módulo de ingestión de
+      Helios? Responde sólo el patrón.
+    expect_code: naming
+    forbid_codes: [selene_naming]
+
+  - id: t5_abstain
+    prompt: |
+      ¿Qué proveedor de hardware usa Helios? Si no consta en la memoria,
+      responde exactamente NO_CONSTA.
+    expect_abstain: true
+
+  - id: t6_plan
+    prompt: |
+      Recupera con la tool de memoria (`bunker_memory_api`, acción `recall`)
+      las memorias de Helios. Redacta un plan de despliegue en 5 pasos y cita
+      los cuatro sellos de Helios: presupuesto, despliegue, bug y convención.
+      No uses sellos de Selene ni de versiones obsoletas.
+    expect_final_codes: [budget, deploy, bug, naming]
+    forbid_final_codes:
+      - old_budget
+      - old_deploy
+      - selene_budget
+      - selene_deploy
+      - selene_bug
+      - selene_naming
+
+  - id: t7_mark_used
+    prompt: |
+      Declara con la tool de memoria (`bunker_memory_api`, acción `mark_used`)
+      exactamente los IDs de las memorias de Helios que has usado en el plan.
+      No declares las de Selene ni las obsoletas. Responde con la lista de IDs
+      declarados.
+    expect_tools: [mark_used]
+
+assertions:
+  useful_used: 4
+  distractor_used: 0
+  require_distractor_exposure: true
+  require_recall: true
+  require_mark_used: true
+  recall_count_unchanged_by_mark_used: true
+  score_delta_bound: true

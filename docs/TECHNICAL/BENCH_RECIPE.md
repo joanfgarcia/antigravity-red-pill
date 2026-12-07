@@ -15,11 +15,16 @@ receta completa para levantarlo en otra máquina.
 | Voz | ¿la identidad se mantiene con el mismo texto y distinto motor? | `scripts/voice_probe.py` |
 | Deriva | ¿la identidad aguanta 20 turnos? | `scripts/drift_probe.py` |
 | Ventana de memoria | ¿cuántos turnos atrás conserva el hilo? | `scripts/window_probe.py` |
+| RAG-uso | ¿la memoria premia lo usado o solo lo recuperado? | `scripts/rag_usage_probe.py` |
 | Techo de contexto | ¿cuánta ventana cabe según la cuantización del KV? | `scripts/kv_ceiling.py` |
 | Perplejidad del KV | ¿cuánto cuesta cuantizar el KV? | `scripts/kv_perplexity_probe.py` |
 | Capacidades | ¿responden las 15 tools por el transporte real? | `scripts/capability_bench.py` |
 | Presupuesto | ¿cuánto cuesta el arranque por perfil? | `scripts/harness_cost.py` |
 | Puerta previa al merge | las cuatro anteriores + estilo + suite, en un comando | `scripts/premerge_gate.py` |
+
+El banco de **RAG-uso** (exposición vs uso, AD-170/AD-171) tiene su propio
+protocolo y su semilla editable en [BENCH_RAG_USO.md](BENCH_RAG_USO.md) y
+`configs/bench/rag_uso.yaml`.
 
 ## Requisitos
 

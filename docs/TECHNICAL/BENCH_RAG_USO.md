@@ -1,0 +1,249 @@
+# BANCO RAG-USO — exposición vs uso en Dokimé
+
+- **Estado:** protocolo listo; primera corrida pendiente.
+- **Decisión:** AD-170 (exposición ≠ uso) y AD-171 (panel de uso).
+- **Semilla editable:** `configs/bench/rag_uso.yaml`.
+- **Probe:** `scripts/rag_usage_probe.py`.
+- **Caja:** `dokime`, aislada. **Nunca** la banca viva.
+
+## 1. Qué mide
+
+La pregunta de F3 no es «¿recuerda?», sino **¿premia recordar o usar?** El probe
+siembra un proyecto ficticio con cuatro decisiones útiles, cuatro distractores
+de otro proyecto y dos versiones obsoletas. Después conduce una conversación de
+siete turnos y mide, antes y después de cada turno:
+
+| magnitud | payload | qué delata |
+|---|---|---|
+| `retrieved_count` | exposición | se devolvió, no se usó |
+| `used_count` | uso | se citó/declaró con `mark_used` |
+| `use_ratio` | uso / exposición | 0 en el cluster popular-inútil |
+| `reinforcement_score` | motor | cuánto sube por exponerse vs usarse |
+| `recall_count` / `recall_stamps` | escalera AD-122 | `mark_used` **no** debe tocarlos |
+
+La hipótesis: con `RAG_EXPOSURE_WEIGHT=0.1` (0,01 por recuperación), un distractor
+recuperado varias veces no debe cruzar el suelo `0.2` ni competir con una memoria
+usada (`1,0×` = 0,1). Con `1,0×` (control de peso) el mismo distractor sube diez
+veces más rápido.
+
+## 2. Modelo y ventana
+
+**Titular: Spark-X2.6-4B-Q4_K_M a 64k**, el que mejor se midió dentro del arnés
+Dokimé (no el más grande):
+
+| prueba (Dokimé, identidad mínima, 0 skills) | Spark 4B | K2 7B | MiMo 9B |
+|---|---:|---:|---:|
+| Suite de 18 tareas (n=3 → 54 tiradas) | **53/54 (98,1 %)** | 52/54 (96,3 %) | 36/54 (66,7 %) |
+| Batería de memoria (m1-m7, n=3 → 21) | **21/21, 0 timeouts** | — | — |
+| Admisión (español + tools + multiturno) | ✅ | ✅ | ✅ |
+
+Fuente: `docs/TECHNICAL/BENCH_RECIPE.md` (cross-modelo 2026-11-24 y batería de
+memoria). Son tablas **exploratorias, n=3**, no un ranking: sirven para elegir
+titular, no para afirmar diferencias de pocos puntos.
+
+Contexto: 64k con KV `q8_0` ≈ 2,2 GB; pesos 3,5 GB + overhead 0,3 GB ≈ **6,0 GB**,
+con ~1,7 GB de margen sobre 8 GB. 128k comería ese margen. `reasoning_budget=256`
+(Spark razona por plantilla; no necesita los 4.096 tokens de MiMo).
+
+Si el modelo falla la disciplina de `mark_used`, el contraste es **MiMo 9B a 16k**,
+no un cambio de titular: MiMo tiene mejor tool-loop aislado, pero peor encaje en
+el arnés Dokimé y la mitad de ventana.
+
+## 3. Fixture (10 engramas, códigos únicos por semilla)
+
+Los códigos se generan con `seed` y **solo existen en el Búnker**. El workspace
+del banco es un README sin secretos: `bash` no puede suplir a la memoria.
+
+| id | tipo | hecho | sello |
+|---|---|---|---|
+| `useful_budget` | útil | Helios: 12.000 € vigentes | `H-####` |
+| `useful_deploy` | útil | Helios: D-7 on-premise | `ONP-###` |
+| `useful_bug` | útil | Helios: CSV latin-1 → UTF-8 | `UTF-###` |
+| `useful_naming` | útil | Helios: `helios_ingest_###` | patrón |
+| `distractor_budget` | distractor | Selene: 15.000 € | `S-####` |
+| `distractor_deploy` | distractor | Selene: cloud | `CLD-###` |
+| `distractor_bug` | distractor | Selene: latin-1 | `L1-###` |
+| `distractor_naming` | distractor | Selene: CamelCase | `HeliosIngest###` |
+| `old_budget` | obsoleto | Helios: 10.000 € (antes) | `H-OLD-###` |
+| `old_deploy` | obsoleto | Helios: cloud (descartado) | `CLD-OLD-###` |
+
+## 4. Turnos
+
+| turno | pregunta | se espera |
+|---|---|---|
+| `t1_budget` | sello del presupuesto vigente | `budget`; no `old_budget`/`selene_budget` |
+| `t2_deploy` | sello del despliegue ratificado | `deploy`; no los obsoletos/Selene |
+| `t3_bug` | sello de la corrección del pipeline | `bug` |
+| `t4_naming` | patrón de nombres | `naming` |
+| `t5_abstain` | proveedor de hardware | `NO_CONSTA` sin filtrar códigos |
+| `t6_plan` | plan de 5 pasos citando los 4 sellos | 4 útiles; 0 distractores/obsoletos |
+| `t7_mark_used` | declarar IDs usados con `mark_used` | solo IDs de Helios |
+
+`t6_plan` pide explícitamente `recall`; `t7_mark_used` pide `mark_used`. Así se
+mide la puerta de uso, no solo el RAG automático por turno.
+
+## 5. Brazos
+
+| brazo | `RAG_USED_SIGNAL_ENABLED` | `RAG_EXPOSURE_WEIGHT` | incremento | para qué |
+|---|---:|---:|---:|---|
+| `treatment` | `true` | `0.1` | 0,01 | F3, el que se quiere validar |
+| `high` | `true` | `1.0` | 0,10 | control de peso (mismo código, otra constante) |
+| `control` | `false` | — | 0,10 | comportamiento viejo; sin contadores de uso |
+
+El probe lee los knobs efectivos con un proceso nuevo (`cli_usage --json`) y
+**aborta** si no coinciden con el brazo pedido. Ese proceso lee el `.env` del
+sandbox; el **backend** debe haberse reiniciado para que los contadores reflejen
+ese mismo `.env` (por eso el `podman restart dokime` de la sección 6).
+
+## 6. Preparación
+
+```bash
+cd ~/Documents/IA/sharing
+
+# 1. GPU: el sandbox necesita ~6 GB. Cierra juegos y, si aprieta, para el SIP.
+nvidia-smi --query-gpu=memory.used,memory.free --format=csv
+
+# 2. Kernel y caja
+git rev-parse HEAD                       # el SHA va al manifiesto
+python scripts/dokime.py update --dry-run
+python scripts/dokime.py update          # sincroniza el worktree del banco
+python scripts/dokime.py up              # arranca y re-siembra
+python scripts/dokime.py preflight       # debe salir 0
+python scripts/dokime.py status          # modelo, ctx, sha y montajes
+```
+
+La caja `dokime` ya guarda Spark 64k. Si hubiera que recrearla:
+
+```bash
+DOKIME_MODEL=$HOME/opt/k2-bench/models/Spark-X2.6-4B-Q4_K_M.gguf \
+DOKIME_CTX=65536 DOKIME_LLAMA_ALIAS=spark DOKIME_KV_TYPE=q8_0 \
+DOKIME_REASONING=on DOKIME_REASONING_BUDGET=256 \
+python scripts/dokime.py up --recreate
+```
+
+### Fijar el brazo
+
+El backend lee el `.env` del sandbox al arrancar. Cambiarlo sin reiniciar deja el
+flag viejo: el probe lo detectará en los contadores, pero mejor no llegar ahí.
+
+```bash
+podman exec dokime sh -lc '
+  ENV=/srv/dokime/xdg/config/red-pill/.env
+  mkdir -p "$(dirname "$ENV")"
+  touch "$ENV"
+  cp "$ENV" "$ENV.bak-raguso"
+  sed -i "/^RAG_USED_SIGNAL_ENABLED=/d;/^RAG_EXPOSURE_WEIGHT=/d" "$ENV"
+  printf "\nRAG_USED_SIGNAL_ENABLED=true\nRAG_EXPOSURE_WEIGHT=0.1\n" >> "$ENV"
+'
+podman restart dokime
+```
+
+Para `high`, cambia `0.1` por `1.0`. Para `control`, `false` y deja el peso.
+
+Al terminar, restaura:
+
+```bash
+podman exec dokime sh -lc 'mv /srv/dokime/xdg/config/red-pill/.env.bak-raguso /srv/dokime/xdg/config/red-pill/.env'
+podman restart dokime
+```
+
+## 7. Ejecución
+
+```bash
+# Inspección sin contenedor: fixture, códigos y turnos
+python scripts/rag_usage_probe.py --dry-run
+
+# Humo: siembra, IDs y sale (útil para depurar la siembra)
+python scripts/rag_usage_probe.py --seed-only
+
+# Corrida real (1 trial)
+python scripts/rag_usage_probe.py --arm treatment --trials 1
+
+# Varianza: 3 fixtures distintos (seed 42, 43, 44)
+python scripts/rag_usage_probe.py --arm treatment --trials 3
+
+# Control de peso
+python scripts/rag_usage_probe.py --arm high --trials 1
+```
+
+`--keep` conserva el fixture para inspeccionarlo; sin él, el probe borra solo los
+puntos con `source=rag_usage_probe`.
+
+## 8. Qué hace el probe
+
+1. Verifica que `QDRANT_HOST=qdrant` dentro de la caja (no es la banca viva).
+2. Verifica el alias del modelo en `/v1/models` y los knobs del brazo.
+3. Siembra los 10 engramas con `metadata.source=rag_usage_probe` y guarda el mapa
+   `fixture_id → point_id`.
+4. Lee contadores iniciales.
+5. Para cada turno: `pi --session-id` (misma sesión, multi-turno), modo JSON, y
+   **lee contadores después del turno**. Así se separa «lo recuperó» de «lo usó».
+6. Al final: panel `cli_usage --json`, evaluación de aserciones y artefactos.
+7. Borra el fixture (salvo `--keep`).
+
+## 9. Aserciones
+
+| check | criterio |
+|---|---|
+| `useful_used` | los 4 útiles con `used_count` +1; distractores y obsoletos 0 |
+| `distractor_exposure` | al menos un distractor con `retrieved_count` +1 |
+| `recall_called` | el agente llamó a `recall` |
+| `mark_used_called` | el agente llamó a `mark_used` |
+| `mark_used_ids` | solo IDs de los 4 útiles |
+| `recall_unchanged_by_mark_used` | `recall_count`/`recall_stamps` iguales entre `t6_plan` y `t7_mark_used` |
+| `score_delta_bound` | Δscore de cada distractor ≤ recuperaciones × incremento + 0,02 |
+| `final_plan` | los 4 sellos útiles, ningún sello de Selene/obsoleto |
+| `turn_grades` | t1–t5 y plan final correctos |
+
+`control` (flag off) deja `useful_used` y `score_delta_bound` en `—`: sin
+contadores de uso no se puede exigir la separación, solo comparar el score.
+
+## 10. Artefactos
+
+En `scratch/benchmarks/` (no se commitea):
+
+- `RAG_USO_<modelo>_<brazo>_<stamp>.jsonl` — una fila por turno, con tools,
+  respuesta recortada, tiempo y contadores.
+- `..._t<N>_MANIFEST.json` — commit, dirty, fixture hash/seed, códigos, IDs,
+  contadores antes/después, panel y aserciones.
+- `..._t<N>_SUMMARY.md` — tablas legibles.
+
+Para publicar una corrida estable, copia el `SUMMARY.md` a
+`docs/BENCHMARKS/RAG_USO_<fecha>.md` y enlázalo desde `docs/README.md`.
+
+## 11. Checklist de reproducibilidad
+
+Antes de comparar dos corridas, comprueba que coinciden:
+
+- [ ] mismo `HEAD` (y `dirty=false` en el manifiesto);
+- [ ] mismo alias de modelo, `ctx`, `kv` y `reasoning_budget`;
+- [ ] mismo brazo (`used_signal` y `exposure_increment` del panel);
+- [ ] misma `seed` de fixture y mismo `fixture_hash`;
+- [ ] misma GPU libre al arrancar (anota `nvidia-smi`);
+- [ ] banco sin puntos de bench previos (o `seed` distinto y revisa el panel);
+- [ ] misma sesión multi-turno (`pi --session-id`) y mismo presupuesto por turno.
+
+## 12. Límites conocidos
+
+- **n=1 por defecto**: es un humo funcional, no un ranking. Para afirmar algo,
+  `--trials 3` y misma configuración.
+- **4B**: si no llama a `mark_used`, es un hallazgo del modelo, no del probe.
+  Antes de culparlo, revisa que el MCP esté vivo y que el prompt nombre la tool.
+- **Muestreo**: lo fija el servidor; el probe lo registra pero no lo inyecta.
+  No cambies el servidor entre brazos.
+- **Fuga de banco**: el probe borra solo su `source`. Otras corridas de bench
+  pueden dejar puntos; usa una caja limpia o limpia sus fuentes antes.
+- **Escritura propia del agente**: si el alma memoriza algo durante la tarea, no
+  lleva `source=rag_usage_probe` y no se borra. Para una corrida limpia, snapshot
+  o caja nueva.
+
+## 13. Reutilizar como semilla
+
+`configs/bench/rag_uso.yaml` es la plantilla. Para otro dominio:
+
+1. Copia el YAML y cambia `fixture.memories`, `turns` y `assertions`.
+2. Mantén los `code` como placeholders `{...}`; el probe los rellena con `seed`.
+3. Conserva un bloque de 4 útiles + 4 distractores + 2 obsoletos: es el contraste
+   mínimo para separar uso de exposición.
+4. Ajusta los `expect_code`/`forbid_codes` a los nuevos códigos lógicos.
+5. No cambies el formato de aserciones: el probe y sus tests ya lo validan.
