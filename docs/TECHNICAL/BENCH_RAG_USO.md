@@ -1,6 +1,6 @@
 # BANCO RAG-USO — exposición vs uso en Dokimé
 
-- **Estado:** protocolo listo; primera corrida pendiente.
+- **Estado:** protocolo medido; F3 cerrado (AD-172) y guard de procedencia de `mark_used` cerrado y fusionado (AD-173).
 - **Decisión:** AD-170 (exposición ≠ uso) y AD-171 (panel de uso).
 - **Semilla editable:** `configs/bench/rag_uso.yaml`.
 - **Probe:** `scripts/rag_usage_probe.py`.
