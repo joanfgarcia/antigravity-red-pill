@@ -457,4 +457,8 @@ al `pi`/proxy, así que cada trial tiene su propio ring; el bloque y el
 `mark_used` quedan aislados. El veredicto del banco pasa a **efecto**
 (`used_count`), no a la lista del modelo: el guard completa y rechaza, y lo que
 importa es qué memorias quedaron reforzadas. Smoke `142608`: t7 **4/4** en
-18,2 s y 1 tool, PASS. Job final n=3: `fbb6e70f`.
+18,2 s y 1 tool, PASS. **Job final n=3 `fbb6e70f`: COMPLETED 3/3 PASS.** En los tres
+trials: t7 **4/4**, `declared_precision`/`declared_recall` **1.0**, **0
+ajenos/obsoletos**, `final_plan` y 7/7 turnos. El guard de procedencia cierra el
+fallo original; el 4B declara las 4 memorias vigentes de Helios y ninguna de
+Selene/obsoleta.
