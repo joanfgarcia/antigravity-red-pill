@@ -118,7 +118,8 @@ def test_recipe_de_mark_used_se_resuelve_en_t7():
 	turn = next(item for item in scenario["turns"] if item["id"] == "t7_mark_used")
 	assert turn.get("recipe") == "rag/mark_used/minimal-4b"
 	assert "evidence" in turn["prompt"]
-	assert "scope" in turn["prompt"]
+	assert "target" in turn["prompt"]
+	assert "scope" in turn["prompt"], "la receta debe avisar de que `scope` es del recall"
 	assert "no es una verdad universal" in turn["prompt"].lower()
 
 

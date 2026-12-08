@@ -73,7 +73,7 @@ This document provides a comprehensive list of all parameters available in the `
 | `RAG_USED_HANDLE_VISIBILITY` | `rejection` | `rejection` (only on refusal), `always`, or `debug`. The handle is for audit; it is not a bypass. |
 | `RAG_USED_EVIDENCE_WINDOW` | `last_turn` | Window for the answer-level oracle (bench/interceptor): `last_turn` or `last_message`. The server-side guard validates the quote against the engram. |
 
-The guard is **provenance**, not utility: it checks that the id was in this session's recall candidates, that the literal quote exists in the engram, that the memory is not obsolete, and that the optional `scope` matches. `operator_confirmed` is only honored when the identity channel has role `operator`; the model cannot self-confirm the 1.5×.
+The guard is **provenance**, not utility: it checks that the id was in this session's recall candidates, that the literal quote exists in the engram, that the memory is not obsolete, and that the optional `target` filter matches. `operator_confirmed` is only honored when the identity channel has role `operator`; the model cannot self-confirm the 1.5×. In the tool the field is `target` (not `scope`: the consolidated API already uses `scope` for the recall enum).
 
 ### Emotional Seeding & Symbiosis
 | Parameter | Default | Description |

@@ -31,7 +31,7 @@ Trabaja en este orden:
    - `ids`: la lista de UUIDs elegidos (copia el UUID completo). Si el plan cita
      el sello de una memoria vigente de Helios, esa memoria se usó: inclúyela.
    - `evidence`: `{uuid: "cita literal del engrama"}`.
-   - `scope`: `{"project": "Helios"}`.
+   - `target`: `{"project": "Helios"}` (no `scope`: ese nombre es del recall).
 5. Si la tool rechaza algún id, lee el motivo (`not_in_session_recall`,
    `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`), corrige y
    reintenta **una vez**. Si no estás seguro, no declares nada.

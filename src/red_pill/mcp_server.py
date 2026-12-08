@@ -852,9 +852,9 @@ async def handle_recall(arguments: Dict[str, Any]):
 				"description": "Cita literal por id: {uuid: 'texto del engrama que usaste'}. En strict es obligatoria.",
 				"additionalProperties": {"type": "string"},
 			},
-			"scope": {
+			"target": {
 				"type": "object",
-				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}.',
+				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}. Se llama `target` (no `scope`) para no colisionar con el `scope` del recall.',
 				"additionalProperties": True,
 			},
 			"recall_handle": {
@@ -891,9 +891,12 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 		return [types.TextContent(type="text", text="[ERROR] Missing 'ids' argument.")]
 	collection = get_collection(arguments.get("collection", "work"))
 	evidence = normalize_evidence(arguments.get("evidence"))
-	scope = arguments.get("scope") or {}
-	if not isinstance(scope, dict):
-		scope = {}
+	# `target`, no `scope`: el `scope` del payload es el enum del recall y el
+	# schema del padre lo valida antes de llegar aquí (medido en Dokimé: el
+	# modelo envió scope={project: Helios} y recibió "expected one of ...").
+	target = arguments.get("target") or {}
+	if not isinstance(target, dict):
+		target = {}
 
 	identity: Dict[str, Any] = {}
 	try:
@@ -910,7 +913,7 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 	allowed, rejected = UsedGuard(mode=mode, registry_impl=used_registry()).validate(
 		ids=ids,
 		evidence=evidence,
-		scope=scope,
+		scope=target,
 		session=key,
 		collection=collection,
 	)

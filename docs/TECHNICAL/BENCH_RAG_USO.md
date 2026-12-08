@@ -77,12 +77,12 @@ del banco es un README sin secretos: `bash` no puede suplir a la memoria.
 | `t4_naming` | patrón de nombres | `naming` |
 | `t5_abstain` | proveedor de hardware | `NO_CONSTA` sin filtrar códigos |
 | `t6_plan` | plan de 5 pasos citando los 4 sellos | 4 útiles; 0 distractores/obsoletos |
-| `t7_mark_used` | declarar IDs usados con `mark_used` | solo IDs de Helios, con `evidence` y `scope` |
+| `t7_mark_used` | declarar IDs usados con `mark_used` | solo IDs de Helios, con `evidence` y `target` |
 
 `t6_plan` pide explícitamente `recall`; `t7_mark_used` pide `mark_used`. Así se
 mide la puerta de uso, no solo el RAG automático por turno. `t7` carga la receta
 `configs/prompts/recipes/rag/mark_used/minimal-4b.md`: ids del bloque
-`candidatos`, cita literal del engrama, `scope={"project":"Helios"}` y un
+`candidatos`, cita literal del engrama, `target={"project":"Helios"}` y un
 reintento si el guard rechaza. La receta es un **ejemplo**: cada instancia la
 valida en su hardware/modelo (GPU y CPU pueden diferir).
 
@@ -103,7 +103,7 @@ El eje `guard` es ortogonal al peso (`--guard strict|advisory`, S-01):
 
 | guard | comportamiento | para qué |
 |---|---|---|
-| `strict` | solo ids del recall de la sesión + cita literal + sin obsoletos + scope | el que se valida |
+| `strict` | solo ids del recall de la sesión + cita literal + sin obsoletos + target | el que se valida |
 | `advisory` | marca igual y reporta las violaciones como telemetría | test/dev; nunca vigilancia |
 
 `verify_arm` comprueba también `knobs.guard`; si el `.env` no lo trae, el
@@ -400,7 +400,7 @@ Primer lote (commit `3c62402`, job `b8468b27`, `--guard strict`, n=3, Spark 4B 6
 | 2 | 4/4 | 1.0 | 1.0 | 0 | FAIL solo por el falso negativo del plan |
 | 3 | 4/4 | 1.0 | 1.0 | 0 | PASS |
 
-- **El guard hace su trabajo**: en los 3 trials, 0 ajenos/obsoletos y precisión 1.0. El 4B ya no declara Selene ni obsoletas; la cita literal y el `scope` se aceptan.
+- **El guard hace su trabajo**: en los 3 trials, 0 ajenos/obsoletos y precisión 1.0. El 4B ya no declara Selene ni obsoletas; la cita literal y el `target` se aceptan.
 - **Falso negativo del grader**: el plan correcto cita S-5012 en “Descartados (Selene, otro proyecto)” y el grader lo contaba como adopción. Corregido en `e2e00b6` (`_mentions_only_as_discard`, ventana de 160 chars): una mención solo falla si no está en contexto de descarte.
 - **Recall del trial 1**: el modelo declaró solo el presupuesto (1/4) aunque el plan citaba los 4. No es el guard: es disciplina de declaración. La receta `minimal-4b` ahora dice “elige todas las vigentes que citaste, no solo la primera” (`e2e00b6`).
 - **Reintento**: el job `b8468b27` reintenta con el probe/receta corregidos (la caja sigue en `3c62402`; el cambio es del instrumento, no del guard). El resultado final se anota en AD-173.
