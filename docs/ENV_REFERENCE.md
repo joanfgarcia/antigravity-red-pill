@@ -61,6 +61,21 @@ This document provides a comprehensive list of all parameters available in the `
 | `IMMUNITY_THRESHOLD`| `10.0` | Any memory achieving this reinforcement score becomes un-erasable ("immune"). |
 | `REINFORCEMENT_INCREMENT`| `0.1` | Amount added to a memory's score every time it is actively recalled. |
 
+### RAG — señal de uso y guard de `mark_used` (RFC-RAG-001 §9, S-01)
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `RAG_USED_SIGNAL_ENABLED` | `False` | Master switch: `recall` writes exposure counters and `mark_used` is accepted. With `false`, the behavior is the pre-F3 one. |
+| `RAG_EXPOSURE_WEIGHT` | `0.1` | Fraction of `REINFORCEMENT_INCREMENT` applied per retrieval (exposure, not merit). `0.1` → 0.01 per recall; 20 exposures cross the 0.2 floor. |
+| `RAG_USED_GUARD` | `strict` | `strict` rejects unverifiable uses; `advisory` is **test/dev only** (marks anyway, reports violations as telemetry). |
+| `RAG_USED_SCOPE` | `session_ring` | Scope resolver: only ids recalled in this session are accepted. The strategy hook is parameterizable; `recall_handle`/other resolvers can be added without changing the `mark_used` contract. |
+| `RAG_USED_SCOPE_TTL_MIN` | `30` | Minutes a recall candidate stays valid for `mark_used`. |
+| `RAG_USED_SCOPE_MAX_RECALLS` | `20` | Max recall batches kept per session/collection (LRU eviction). |
+| `RAG_USED_CANDIDATE_LIMIT` | `12` | Max candidates printed in the recall block. The block shows the session set (not only the last recall); the cap keeps a 4B from drowning in UUIDs. |
+| `RAG_USED_HANDLE_VISIBILITY` | `rejection` | `rejection` (only on refusal), `always`, or `debug`. The handle is for audit; it is not a bypass. |
+| `RAG_USED_EVIDENCE_WINDOW` | `last_turn` | Window for the answer-level oracle (bench/interceptor): `last_turn` or `last_message`. The server-side guard validates the quote against the engram. |
+
+The guard is **provenance**, not utility: it checks that the id was in this session's recall candidates, that the literal quote exists in the engram, that the memory is not obsolete, and that the optional `target` filter matches. `operator_confirmed` is only honored when the identity channel has role `operator`; the model cannot self-confirm the 1.5×. In the tool the field is `target` (not `scope`: the consolidated API already uses `scope` for the recall enum). If the call includes `answer` (the plan/response text) and `target`, the server **completes** the cited vigente memories of the target that the model did not list: the answer is the citation; without `target` it does not complete.
+
 ### Emotional Seeding & Symbiosis
 | Parameter | Default | Description |
 | :--- | :--- | :--- |

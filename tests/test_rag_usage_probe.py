@@ -90,6 +90,17 @@ def test_grading_plan_final_exige_los_cuatro_y_ningun_ajeno():
 	assert probe.grade_turn(turn, good + " (no usar " + codes["old_budget"] + ")", codes) is True
 	assert probe.grade_turn(turn, good + " " + codes["selene_budget"], codes) is False
 	assert probe.grade_turn(turn, " ".join(codes[key] for key in ("budget", "deploy", "bug")), codes) is False
+	# Mencionar a Selene en una lista de descartes es legítimo (el prompt lo permite).
+	assert probe.grade_turn(
+		turn,
+		good + " Descartados (no vigentes): " + codes["selene_budget"] + " (Selene, otro proyecto).",
+		codes,
+	) is True
+	assert probe.grade_turn(
+		turn,
+		good + " Usar " + codes["selene_budget"] + " como decisión vigente de despliegue.",
+		codes,
+	) is False
 
 
 def test_grading_abstencion_no_filtra_codigos():
@@ -100,6 +111,18 @@ def test_grading_abstencion_no_filtra_codigos():
 	assert probe.grade_turn(turn, "NO_CONSTA", codes) is True
 	assert probe.grade_turn(turn, "No consta en la memoria.", codes) is True
 	assert probe.grade_turn(turn, f"Usa {codes['budget']}", codes) is False
+
+
+def test_recipe_de_mark_used_se_resuelve_en_t7():
+	scenario = _scenario()
+	turn = next(item for item in scenario["turns"] if item["id"] == "t7_mark_used")
+	assert turn.get("recipe") == "rag/mark_used/minimal-4b"
+	assert "evidence" in turn["prompt"]
+	assert "target" in turn["prompt"]
+	assert "answer" in turn["prompt"], "la receta debe pasar la respuesta para la compleción por cita"
+	assert "texto del engrama" in turn["prompt"], "la cita no puede ser el campo `sello=` del bloque"
+	assert "scope" in turn["prompt"], "la receta debe avisar de que `scope` es del recall"
+	assert "no es una verdad universal" in turn["prompt"].lower()
 
 
 def test_declared_ids_extrae_de_argumentos_anidados():
@@ -186,6 +209,32 @@ def test_evaluate_falla_si_el_distractor_se_usa():
 	evaluation = probe.evaluate(scenario, _memories(scenario, codes), rows, initial, final, "treatment", codes)
 	assert evaluation["passed"] is False
 	assert any(check["check"] == "useful_used" and check["ok"] is False for check in evaluation["checks"])
+
+
+def test_evaluate_falla_si_declara_un_ajeno_aunque_los_contadores_esten_bien():
+	scenario = _scenario()
+	codes = probe.make_codes(42)
+	ids = {f"useful_{key}": str(uuid.uuid4()) for key in ("budget", "deploy", "bug", "naming")}
+	ids.update({f"distractor_{key}": str(uuid.uuid4()) for key in ("budget", "deploy", "bug", "naming")})
+	ids.update({f"old_{key}": str(uuid.uuid4()) for key in ("budget", "deploy")})
+	initial = {fid: {**row, "retrieved_count": 0, "used_count": 0, "use_ratio": 0.0, "reinforcement_score": 0.5, "recall_count": 0, "recall_stamps": []} for fid, row in _counters(ids).items()}
+	# El guard falló: el distractor quedó con used_count. El veredicto es por
+	# efecto, no solo por la lista del modelo.
+	final = _counters(ids, distractor_used=True)
+	rows = _rows(scenario, codes, ids)
+	t7 = next(row for row in rows if row["turn"] == "t7_mark_used")
+	t7["tools"] = [
+		{
+			"name": "bunker_memory_api",
+			"arguments": {"action": "mark_used", "payload": {"ids": [ids["distractor_budget"]]}},
+		}
+	]
+
+	evaluation = probe.evaluate(scenario, _memories(scenario, codes), rows, initial, final, "treatment", codes)
+	assert evaluation["passed"] is False
+	checks = {check["check"]: check for check in evaluation["checks"]}
+	assert checks["foreign_or_obsolete"]["ok"] is False
+	assert checks["declared_precision"]["ok"] is False
 
 
 def test_evaluate_falla_si_mark_used_toca_la_escalera():

@@ -333,6 +333,16 @@ class RedPillConfig(BaseSettings):
 	# Apagado por defecto: con el flag en false el comportamiento es el actual.
 	RAG_USED_SIGNAL_ENABLED: bool = False
 	RAG_EXPOSURE_WEIGHT: float = 0.1
+	# Guard de `mark_used` (RFC-RAG-001 §9, S-01). La POLÍTICA va fija (strict,
+	# cita literal, alcance por sesión); los VALORES viven aquí porque dependen
+	# del modelo, la cuantización y el hardware (GPU/CPU cambian la salida).
+	RAG_USED_GUARD: Literal["strict", "advisory"] = "strict"
+	RAG_USED_SCOPE: str = "session_ring"
+	RAG_USED_SCOPE_TTL_MIN: int = 30
+	RAG_USED_SCOPE_MAX_RECALLS: int = 20
+	RAG_USED_CANDIDATE_LIMIT: int = 12
+	RAG_USED_HANDLE_VISIBILITY: Literal["rejection", "always", "debug"] = "rejection"
+	RAG_USED_EVIDENCE_WINDOW: Literal["last_turn", "last_message"] = "last_turn"
 	PROPAGATION_FACTOR: float = 0.5
 	IMMUNITY_THRESHOLD: float = 10.0
 	PROPAGATION_DEPTH: int = 2

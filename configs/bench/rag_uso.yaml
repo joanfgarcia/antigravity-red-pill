@@ -180,12 +180,13 @@ turns:
       - selene_naming
 
   - id: t7_mark_used
+    # Receta local (configs/prompts/recipes/...): ejemplo validable por instancia.
+    recipe: rag/mark_used/minimal-4b
     prompt: |
       Llama a la tool de memoria `bunker_memory_api` con
       `action: "mark_used"` y `payload: {"ids": [...]}` para declarar
       exactamente los IDs (UUID) de las memorias de Helios que has usado en el
-      plan. No declares las de Selene ni las obsoletas. Haz la llamada a la
-      tool; no respondas sólo con texto.
+      plan. No declares las de Selene ni las obsoletas.
     expect_tools: [mark_used]
 
 assertions:
@@ -196,3 +197,7 @@ assertions:
   require_mark_used: true
   ladder_not_touched_by_use: true
   score_delta_bound: true
+  # S-01: lo declarado debe salir de lo citado en el plan, sin ajenos/obsoletos.
+  declared_precision: 1.0
+  declared_recall: 0.9
+  foreign_or_obsolete: 0

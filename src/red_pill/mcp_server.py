@@ -787,15 +787,60 @@ async def handle_recall(arguments: Dict[str, Any]):
 	if not results:
 		lines.append("(sin resultados en el Búnker)")
 	if getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
-		candidate_ids = [str(getattr(hit, "id", "")) for hit in results if str(getattr(hit, "id", "")) in above_ids]
-		lines.append(f"used_ids: [] · candidatos: {', '.join(candidate_ids) or '-'} · declara los usados con mark_used")
+		# S-01b: el bloque copiable sustituye la lista plana de UUIDs y el
+		# `used_ids: []` (siempre vacío). El guard registra los candidatos de la
+		# sesión para que `mark_used` solo acepte lo que el modelo pudo ver.
+		from red_pill.core.rag_used import (
+			Candidate,
+			candidate_limit,
+			format_candidates,
+			handle_visibility,
+			scope_max_recalls,
+			scope_ttl_min,
+			session_handle,
+			session_key,
+		)
+		from red_pill.core.rag_used import (
+			registry as used_registry,
+		)
+
+		identity: Dict[str, Any] = {}
+		try:
+			identity = await _caller_session({})
+		except Exception as exc:
+			logger.debug(f"[recall] sin identidad para el guard: {exc}")
+		key = session_key(identity)
+		candidates = [
+			Candidate.from_payload(str(getattr(hit, "id", "")), collection, getattr(hit, "payload", {}) or {})
+			for hit in results
+			if str(getattr(hit, "id", "")) in above_ids
+		]
+		reg = used_registry()
+		reg.register(key, collection, candidates, ttl_min=scope_ttl_min(), max_recalls=scope_max_recalls())
+		# S-01b: el bloque enseña el conjunto de la SESIÓN, no solo el último
+		# recall. Un 4B que recuperó la convención en t4 debe poder declararla en
+		# t7 sin volver a adivinar el UUID (medido en Dokimé, trial 3: 3/3).
+		session_candidates = list(reg.candidates(key, collection, ttl_min=scope_ttl_min()).values())
+		lines.extend(
+			format_candidates(
+				session_candidates,
+				limit=candidate_limit(),
+				handle=session_handle(key),
+				show_handle=handle_visibility() in ("always", "debug"),
+			)
+		)
 	return [types.TextContent(type="text", text="\n".join(lines))]
 
 
 @registry.register_action(
 	parent="bunker_memory_api",
 	action="mark_used",
-	description="Mark recalled engrams as USED (F3): reinforce by use, not by exposure. Does not touch the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED.",
+	description=(
+		"Mark recalled engrams as USED (F3): reinforce by use, not by exposure. "
+		"Only ids from THIS session's recall candidates; pass a literal quote per id "
+		"(`evidence`) and, when the task names a scope, the `target`. Does not touch "
+		"the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED."
+	),
 	schema={
 		"type": "object",
 		"properties": {
@@ -804,11 +849,33 @@ async def handle_recall(arguments: Dict[str, Any]):
 				"enum": ["work_memories", "social_memories", "story_memories", "directive_memories"],
 				"description": "Colección de los ids. Default: work_memories.",
 			},
-			"ids": {"type": "array", "items": {"type": "string"}, "description": "IDs devueltos por recall que has citado/usado."},
+			"ids": {
+				"type": "array",
+				"items": {"type": "string"},
+				"description": "IDs del bloque `candidatos` de tus recalls de esta sesión.",
+			},
+			"evidence": {
+				"type": "object",
+				"description": "Cita literal por id: {uuid: 'texto del engrama que usaste'}. En strict es obligatoria.",
+				"additionalProperties": {"type": "string"},
+			},
+			"answer": {
+				"type": "string",
+				"description": "Texto de tu respuesta/plan. El servidor completa las memorias vigentes de `target` que cites y no listes en `ids`.",
+			},
+			"target": {
+				"type": "object",
+				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}. Se llama `target` (no `scope`) para no colisionar con el `scope` del recall.',
+				"additionalProperties": True,
+			},
+			"recall_handle": {
+				"type": "string",
+				"description": "Opcional: session_handle devuelto en un rechazo (auditoría; no es un bypass).",
+			},
 			"operator_confirmed": {
 				"type": "boolean",
 				"default": False,
-				"description": "El Operador confirma el uso (1.5× en vez de 1.0×).",
+				"description": "Solo se honra si el canal de identidad tiene rol operator; el modelo no puede autoconfirmarse.",
 			},
 		},
 		"required": ["ids"],
@@ -816,6 +883,17 @@ async def handle_recall(arguments: Dict[str, Any]):
 )
 async def handle_mark_used(arguments: Dict[str, Any]):
 	from red_pill.cli import get_collection
+	from red_pill.core.rag_used import (
+		UsedGuard,
+		guard_mode,
+		handle_visibility,
+		normalize_evidence,
+		session_handle,
+		session_key,
+	)
+	from red_pill.core.rag_used import (
+		registry as used_registry,
+	)
 
 	if not getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
 		return [types.TextContent(type="text", text="[USED] signal disabled: set RAG_USED_SIGNAL_ENABLED=true.")]
@@ -823,22 +901,74 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 	if not ids:
 		return [types.TextContent(type="text", text="[ERROR] Missing 'ids' argument.")]
 	collection = get_collection(arguments.get("collection", "work"))
-	confirmed = bool(arguments.get("operator_confirmed", False))
+	evidence = normalize_evidence(arguments.get("evidence"))
+	# `target`, no `scope`: el `scope` del payload es el enum del recall y el
+	# schema del padre lo valida antes de llegar aquí (medido en Dokimé: el
+	# modelo envió scope={project: Helios} y recibió "expected one of ...").
+	target = arguments.get("target") or {}
+	if not isinstance(target, dict):
+		target = {}
+
+	identity: Dict[str, Any] = {}
+	try:
+		identity = await _caller_session({})
+	except Exception as exc:
+		logger.debug(f"[mark_used] sin identidad para el guard: {exc}")
+	key = session_key(identity)
+	role = str(identity.get("role") or "task")
+	requested_confirmed = bool(arguments.get("operator_confirmed", False))
+	confirmed = requested_confirmed and role == "operator"
+	ignored_confirmation = requested_confirmed and not confirmed
+
+	mode = guard_mode()
+	guard = UsedGuard(mode=mode, registry_impl=used_registry())
+	completed: Dict[str, str] = {}
+	completed_added = 0
+	answer = str(arguments.get("answer") or "")
+	if answer and target:
+		# Compleción por cita: si el plan cita el sello de una memoria vigente
+		# de `target` que el modelo no listó, se declara igual. Sin `target` no
+		# se completa (no se inventa alcance); sin respuesta, no hay cita.
+		completed = guard.complete_from_answer(answer, session=key, collection=collection, scope=target)
+		completed_added = 0
+		for cid, seal in completed.items():
+			if cid not in ids:
+				ids.append(cid)
+				completed_added += 1
+			evidence.setdefault(cid, seal)
+	allowed, rejected = guard.validate(
+		ids=ids,
+		evidence=evidence,
+		scope=target,
+		session=key,
+		collection=collection,
+	)
 
 	def _run():
-		return MemoryManager().mark_used(collection, ids, operator_confirmed=confirmed)
+		return MemoryManager().mark_used(collection, allowed, operator_confirmed=confirmed)
 
 	try:
 		updated = await asyncio.to_thread(_run)
 	except Exception as exc:
 		logger.error(f"mark_used failed: {exc}", exc_info=True)
 		return [types.TextContent(type="text", text=f"[USED] error: {exc}")]
-	return [
-		types.TextContent(
-			type="text",
-			text=f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}",
-		)
-	]
+
+	parts = [f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}"]
+	if completed_added:
+		parts[0] += f" · completadas={completed_added}"
+	if ignored_confirmation:
+		parts[0] += f" · operator_confirmed_ignorado (rol={role})"
+	if mode == "advisory":
+		parts.append("[advisory] el guard no bloquea (solo test/dev)")
+	if rejected:
+		parts.append(f"rejected: {len(rejected)} id(s) no reforzados")
+		for item in rejected[:10]:
+			parts.append(f"- {item.render()}")
+		if len(rejected) > 10:
+			parts.append(f"- … {len(rejected) - 10} más")
+		if handle_visibility() in ("rejection", "debug"):
+			parts.append(f"session_handle={session_handle(key)} · corrige los ids y reintenta")
+	return [types.TextContent(type="text", text="\n".join(parts))]
 
 
 @registry.register_action(
