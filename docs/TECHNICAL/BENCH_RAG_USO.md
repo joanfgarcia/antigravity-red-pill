@@ -412,3 +412,15 @@ Re-evaluación del primer lote con el grader corregido: los `t6_plan` de los tri
 ### Reintento 1: el banco no estaba aislado
 
 El primer reintento (`b8468b27`, 2026-12-08) se abortó: en `t1` el 4B dejó la memoria y se fue a `coro_api`/teatro (161 KB de sesión en 3 min). No era el guard ni el modelo “vago”: el banco hereda reglas de perfil (handshake/coro) que no aplican a un test sellado. Corregido en `0c82d2c` (`GUEST_RULES`: ignora handshake/coro/misiones/jobs/`redpill_call`; responde primero). Nuevo job `266f2cba`; con el guest aislado, `t1` volvió a 15,8 s y `t2` a 8,5 s, sin coro.
+
+### Reintento 2 (`266f2cba`, guest aislado)
+
+| trial | t7 | precisión | recall | ajenos/obsoletos | resultado |
+|---|---|---|---|---|---|
+| 1 | 4/4 | 1.0 | 1.0 | 0 | PASS |
+| 2 | 4/4 | 1.0 | 1.0 | 0 | PASS |
+| 3 | — | — | — | — | en curso |
+
+- **Trial 1**: el primer `mark_used` envió `scope={"project":"Helios"}` y el schema del padre lo rechazó (`expected one of ["all","distill",…]`): ese `scope` es el enum del recall. El 4B reintentó sin filtro y declaró 4/4. Renombrado a **`target`** (`731aa55`).
+- **Trial 2**: el 4B copió `sello=helios_ingest_880` del bloque como cita; el guard rechazó ese id (`evidence_mismatch`) y el modelo corrigió con texto del engrama. La receta ahora lo explicita (`dbce690`). 62,4 s y 7 tools: el rechazo accionable es lo que permite corregir.
+- **Lectura**: el guard no solo bloquea; **enseña** al modelo a corregir. La precisión 1,0 y 0 ajenos/obsoletos se sostienen en 2/2.
