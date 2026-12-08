@@ -424,3 +424,19 @@ El primer reintento (`b8468b27`, 2026-12-08) se abortó: en `t1` el 4B dejó la 
 - **Trial 1**: el primer `mark_used` envió `scope={"project":"Helios"}` y el schema del padre lo rechazó (`expected one of ["all","distill",…]`): ese `scope` es el enum del recall. El 4B reintentó sin filtro y declaró 4/4. Renombrado a **`target`** (`731aa55`).
 - **Trial 2**: el 4B copió `sello=helios_ingest_880` del bloque como cita; el guard rechazó ese id (`evidence_mismatch`) y el modelo corrigió con texto del engrama. La receta ahora lo explicita (`dbce690`). 62,4 s y 7 tools: el rechazo accionable es lo que permite corregir.
 - **Lectura**: el guard no solo bloquea; **enseña** al modelo a corregir. La precisión 1,0 y 0 ajenos/obsoletos se sostienen en 2/2.
+
+### Smoke final: unión de sesión + `target` (2026-12-08)
+
+El trial 3 falló solo por `declared_recall` (3/4): el 4B declaró 3/3 porque
+la convención se recuperó en `t4` y ya no estaba en el bloque de `t7`. El bloque
+ahora enseña la **unión de candidatos de la sesión** (`RAG_USED_CANDIDATE_LIMIT`,
+default 12), no solo el último recall; y el filtro se llama `target` (el `scope`
+del payload es el enum del recall). Smoke con `--trials 1`:
+
+| trial | t7 | tiempo | tools | resultado |
+|---|---|---|---|---|
+| 1 | **4/4** | 13,3 s | 1 | PASS |
+
+El modelo declaró los 4 en una sola llamada, sin el error de schema y sin la
+cita `sello=`. La unión de sesión es lo que faltaba para que el 4B no tenga que
+recordar UUIDs de turnos anteriores. Job final n=3: `74a6156f`.
