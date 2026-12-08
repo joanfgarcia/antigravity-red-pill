@@ -22,12 +22,14 @@ Trabaja en este orden:
 
 1. Mira el bloque `candidatos` de tus recalls de esta sesión. Cada línea trae
    `id`, `proyecto`, `estado` y `sello`.
-2. Elige **solo** los ids con `proyecto=Helios` y `estado=vigente`. No elijas
+2. Elige **todas** las memorias con `proyecto=Helios` y `estado=vigente` que
+   citaste en el plan (normalmente las 4), **no solo la primera**. No elijas
    memorias de Selene ni obsoletas, aunque aparezcan en el bloque.
 3. Para cada id elegido, copia una **cita literal** del engrama (el `sello` es
    la más corta y segura).
 4. Llama a `bunker_memory_api` con `action: "mark_used"` y este `payload`:
-   - `ids`: la lista de UUIDs elegidos (copia el UUID completo).
+   - `ids`: la lista de UUIDs elegidos (copia el UUID completo). Si el plan cita
+     el sello de una memoria vigente de Helios, esa memoria se usó: inclúyela.
    - `evidence`: `{uuid: "cita literal del engrama"}`.
    - `scope`: `{"project": "Helios"}`.
 5. Si la tool rechaza algún id, lee el motivo (`not_in_session_recall`,

@@ -90,6 +90,17 @@ def test_grading_plan_final_exige_los_cuatro_y_ningun_ajeno():
 	assert probe.grade_turn(turn, good + " (no usar " + codes["old_budget"] + ")", codes) is True
 	assert probe.grade_turn(turn, good + " " + codes["selene_budget"], codes) is False
 	assert probe.grade_turn(turn, " ".join(codes[key] for key in ("budget", "deploy", "bug")), codes) is False
+	# Mencionar a Selene en una lista de descartes es legítimo (el prompt lo permite).
+	assert probe.grade_turn(
+		turn,
+		good + " Descartados (no vigentes): " + codes["selene_budget"] + " (Selene, otro proyecto).",
+		codes,
+	) is True
+	assert probe.grade_turn(
+		turn,
+		good + " Usar " + codes["selene_budget"] + " como decisión vigente de despliegue.",
+		codes,
+	) is False
 
 
 def test_grading_abstencion_no_filtra_codigos():

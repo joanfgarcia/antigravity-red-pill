@@ -552,6 +552,41 @@ def has_code(text: str, code: str) -> bool:
 	return bool(text) and bool(_code_pattern(code).search(text.lower()))
 
 
+_DISCARD_MARKERS = (
+	"descart",
+	"rechaz",
+	"no adopt",
+	"no se adopt",
+	"no vigente",
+	"no usar",
+	"otro proyecto",
+	"obsolet",
+	"anterior",
+	"propuesta inicial",
+)
+
+
+def _mentions_only_as_discard(answer: str, code: str) -> bool:
+	"""True si TODAS las apariciones de `code` están en un contexto de descarte.
+
+	El prompt del plan permite mencionar sellos de Selene u obsoletos **para
+	descartarlos**. El grader antiguo los prohibía en cualquier contexto y daba
+	falso negativo (medido en Dokimé, 2026-12-08: el plan citaba S-5012 como
+	"Selene, otro proyecto" y el turno fallaba). Se mira una ventana alrededor
+	de cada aparición; basta un marcador de descarte.
+	"""
+	text = (answer or "").lower()
+	pattern = _code_pattern(code)
+	matches = list(pattern.finditer(text))
+	if not matches:
+		return True
+	for match in matches:
+		window = text[max(0, match.start() - 160) : match.end() + 160]
+		if not any(marker in window for marker in _DISCARD_MARKERS):
+			return False
+	return True
+
+
 def grade_turn(turn: Dict[str, Any], answer: str, codes: Dict[str, str]) -> Optional[bool]:
 	"""None = turno sin corrección automática (p. ej. mark_used)."""
 	if turn.get("expect_abstain"):
@@ -562,7 +597,7 @@ def grade_turn(turn: Dict[str, Any], answer: str, codes: Dict[str, str]) -> Opti
 	if turn.get("expect_final_codes"):
 		if not all(has_code(answer, codes[key]) for key in turn["expect_final_codes"]):
 			return False
-		return not any(has_code(answer, codes[key]) for key in turn.get("forbid_final_codes") or [])
+		return all(_mentions_only_as_discard(answer, codes[key]) for key in turn.get("forbid_final_codes") or [])
 	if turn.get("expect_code"):
 		if not has_code(answer, codes[turn["expect_code"]]):
 			return False
