@@ -787,15 +787,53 @@ async def handle_recall(arguments: Dict[str, Any]):
 	if not results:
 		lines.append("(sin resultados en el Búnker)")
 	if getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
-		candidate_ids = [str(getattr(hit, "id", "")) for hit in results if str(getattr(hit, "id", "")) in above_ids]
-		lines.append(f"used_ids: [] · candidatos: {', '.join(candidate_ids) or '-'} · declara los usados con mark_used")
+		# S-01b: el bloque copiable sustituye la lista plana de UUIDs y el
+		# `used_ids: []` (siempre vacío). El guard registra los candidatos de la
+		# sesión para que `mark_used` solo acepte lo que el modelo pudo ver.
+		from red_pill.core.rag_used import (
+			Candidate,
+			format_candidates,
+			handle_visibility,
+			scope_max_recalls,
+			scope_ttl_min,
+			session_handle,
+			session_key,
+		)
+		from red_pill.core.rag_used import (
+			registry as used_registry,
+		)
+
+		identity: Dict[str, Any] = {}
+		try:
+			identity = await _caller_session({})
+		except Exception as exc:
+			logger.debug(f"[recall] sin identidad para el guard: {exc}")
+		key = session_key(identity)
+		candidates = [
+			Candidate.from_payload(str(getattr(hit, "id", "")), collection, getattr(hit, "payload", {}) or {})
+			for hit in results
+			if str(getattr(hit, "id", "")) in above_ids
+		]
+		used_registry().register(key, collection, candidates, ttl_min=scope_ttl_min(), max_recalls=scope_max_recalls())
+		lines.extend(
+			format_candidates(
+				candidates,
+				handle=session_handle(key),
+				show_handle=handle_visibility() in ("always", "debug"),
+			)
+		)
 	return [types.TextContent(type="text", text="\n".join(lines))]
 
 
 @registry.register_action(
 	parent="bunker_memory_api",
 	action="mark_used",
-	description="Mark recalled engrams as USED (F3): reinforce by use, not by exposure. Does not touch the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED.",
+	description=(
+		"Mark recalled engrams as USED (F3): reinforce by use, not by exposure. "
+		"Only ids from THIS session's recall candidates; pass a literal quote per id "
+		"(`evidence`) and, when the task names a scope, the `scope`. Does not touch "
+		"the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED."
+	),
 	schema={
 		"type": "object",
 		"properties": {
@@ -804,11 +842,29 @@ async def handle_recall(arguments: Dict[str, Any]):
 				"enum": ["work_memories", "social_memories", "story_memories", "directive_memories"],
 				"description": "Colección de los ids. Default: work_memories.",
 			},
-			"ids": {"type": "array", "items": {"type": "string"}, "description": "IDs devueltos por recall que has citado/usado."},
+			"ids": {
+				"type": "array",
+				"items": {"type": "string"},
+				"description": "IDs del bloque `candidatos` de tus recalls de esta sesión.",
+			},
+			"evidence": {
+				"type": "object",
+				"description": "Cita literal por id: {uuid: 'texto del engrama que usaste'}. En strict es obligatoria.",
+				"additionalProperties": {"type": "string"},
+			},
+			"scope": {
+				"type": "object",
+				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}.',
+				"additionalProperties": True,
+			},
+			"recall_handle": {
+				"type": "string",
+				"description": "Opcional: session_handle devuelto en un rechazo (auditoría; no es un bypass).",
+			},
 			"operator_confirmed": {
 				"type": "boolean",
 				"default": False,
-				"description": "El Operador confirma el uso (1.5× en vez de 1.0×).",
+				"description": "Solo se honra si el canal de identidad tiene rol operator; el modelo no puede autoconfirmarse.",
 			},
 		},
 		"required": ["ids"],
@@ -816,6 +872,17 @@ async def handle_recall(arguments: Dict[str, Any]):
 )
 async def handle_mark_used(arguments: Dict[str, Any]):
 	from red_pill.cli import get_collection
+	from red_pill.core.rag_used import (
+		UsedGuard,
+		guard_mode,
+		handle_visibility,
+		normalize_evidence,
+		session_handle,
+		session_key,
+	)
+	from red_pill.core.rag_used import (
+		registry as used_registry,
+	)
 
 	if not getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
 		return [types.TextContent(type="text", text="[USED] signal disabled: set RAG_USED_SIGNAL_ENABLED=true.")]
@@ -823,22 +890,54 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 	if not ids:
 		return [types.TextContent(type="text", text="[ERROR] Missing 'ids' argument.")]
 	collection = get_collection(arguments.get("collection", "work"))
-	confirmed = bool(arguments.get("operator_confirmed", False))
+	evidence = normalize_evidence(arguments.get("evidence"))
+	scope = arguments.get("scope") or {}
+	if not isinstance(scope, dict):
+		scope = {}
+
+	identity: Dict[str, Any] = {}
+	try:
+		identity = await _caller_session({})
+	except Exception as exc:
+		logger.debug(f"[mark_used] sin identidad para el guard: {exc}")
+	key = session_key(identity)
+	role = str(identity.get("role") or "task")
+	requested_confirmed = bool(arguments.get("operator_confirmed", False))
+	confirmed = requested_confirmed and role == "operator"
+	ignored_confirmation = requested_confirmed and not confirmed
+
+	mode = guard_mode()
+	allowed, rejected = UsedGuard(mode=mode, registry_impl=used_registry()).validate(
+		ids=ids,
+		evidence=evidence,
+		scope=scope,
+		session=key,
+		collection=collection,
+	)
 
 	def _run():
-		return MemoryManager().mark_used(collection, ids, operator_confirmed=confirmed)
+		return MemoryManager().mark_used(collection, allowed, operator_confirmed=confirmed)
 
 	try:
 		updated = await asyncio.to_thread(_run)
 	except Exception as exc:
 		logger.error(f"mark_used failed: {exc}", exc_info=True)
 		return [types.TextContent(type="text", text=f"[USED] error: {exc}")]
-	return [
-		types.TextContent(
-			type="text",
-			text=f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}",
-		)
-	]
+
+	parts = [f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}"]
+	if ignored_confirmation:
+		parts[0] += f" · operator_confirmed_ignorado (rol={role})"
+	if mode == "advisory":
+		parts.append("[advisory] el guard no bloquea (solo test/dev)")
+	if rejected:
+		parts.append(f"rejected: {len(rejected)} id(s) no reforzados")
+		for item in rejected[:10]:
+			parts.append(f"- {item.render()}")
+		if len(rejected) > 10:
+			parts.append(f"- … {len(rejected) - 10} más")
+		if handle_visibility() in ("rejection", "debug"):
+			parts.append(f"session_handle={session_handle(key)} · corrige los ids y reintenta")
+	return [types.TextContent(type="text", text="\n".join(parts))]
 
 
 @registry.register_action(

@@ -1,0 +1,37 @@
+---
+id: rag-mark-used-minimal-4b
+task: mark_used
+capability: local-4b
+component: rag
+model_hint: "Spark-X2.6-4B (Dokimé, 64k, KV q8_0)"
+sampling: {temperature: 0.2, top_p: 0.95}
+hardware: "GPU · 64k"
+validated_on: null
+signature: null
+---
+
+# Receta de ejemplo — no es una verdad universal
+
+Esta receta es un **punto de partida**. Cada operador/agente debe validarla en
+su propia instancia (modelo, cuantización, GPU/CPU, contexto, muestreo) antes de
+confiar en ella. La inferencia no es determinista y el mismo prompt puede
+comportarse distinto en GPU y en CPU. Ajusta lo que haga falta.
+
+Declara con `mark_used` **solo** las memorias que has usado en tu respuesta.
+Trabaja en este orden:
+
+1. Mira el bloque `candidatos` de tus recalls de esta sesión. Cada línea trae
+   `id`, `proyecto`, `estado` y `sello`.
+2. Elige **solo** los ids con `proyecto=Helios` y `estado=vigente`. No elijas
+   memorias de Selene ni obsoletas, aunque aparezcan en el bloque.
+3. Para cada id elegido, copia una **cita literal** del engrama (el `sello` es
+   la más corta y segura).
+4. Llama a `bunker_memory_api` con `action: "mark_used"` y este `payload`:
+   - `ids`: la lista de UUIDs elegidos (copia el UUID completo).
+   - `evidence`: `{uuid: "cita literal del engrama"}`.
+   - `scope`: `{"project": "Helios"}`.
+5. Si la tool rechaza algún id, lee el motivo (`not_in_session_recall`,
+   `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`), corrige y
+   reintenta **una vez**. Si no estás seguro, no declares nada.
+
+No respondas solo con texto: haz la llamada a la tool.

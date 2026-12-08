@@ -77,10 +77,14 @@ del banco es un README sin secretos: `bash` no puede suplir a la memoria.
 | `t4_naming` | patrón de nombres | `naming` |
 | `t5_abstain` | proveedor de hardware | `NO_CONSTA` sin filtrar códigos |
 | `t6_plan` | plan de 5 pasos citando los 4 sellos | 4 útiles; 0 distractores/obsoletos |
-| `t7_mark_used` | declarar IDs usados con `mark_used` | solo IDs de Helios |
+| `t7_mark_used` | declarar IDs usados con `mark_used` | solo IDs de Helios, con `evidence` y `scope` |
 
 `t6_plan` pide explícitamente `recall`; `t7_mark_used` pide `mark_used`. Así se
-mide la puerta de uso, no solo el RAG automático por turno.
+mide la puerta de uso, no solo el RAG automático por turno. `t7` carga la receta
+`configs/prompts/recipes/rag/mark_used/minimal-4b.md`: ids del bloque
+`candidatos`, cita literal del engrama, `scope={"project":"Helios"}` y un
+reintento si el guard rechaza. La receta es un **ejemplo**: cada instancia la
+valida en su hardware/modelo (GPU y CPU pueden diferir).
 
 ## 5. Brazos
 
@@ -94,6 +98,17 @@ El probe lee los knobs efectivos con un proceso nuevo (`cli_usage --json`) y
 **aborta** si no coinciden con el brazo pedido. Ese proceso lee el `.env` del
 sandbox; el **backend** debe haberse reiniciado para que los contadores reflejen
 ese mismo `.env` (por eso el `podman restart dokime` de la sección 6).
+
+El eje `guard` es ortogonal al peso (`--guard strict|advisory`, S-01):
+
+| guard | comportamiento | para qué |
+|---|---|---|
+| `strict` | solo ids del recall de la sesión + cita literal + sin obsoletos + scope | el que se valida |
+| `advisory` | marca igual y reporta las violaciones como telemetría | test/dev; nunca vigilancia |
+
+`verify_arm` comprueba también `knobs.guard`; si el `.env` no lo trae, el
+default es `strict`. `advisory` solo debe usarse para reproducir el
+comportamiento viejo, no para la banca viva.
 
 ## 6. Preparación
 
@@ -195,8 +210,14 @@ python scripts/rag_usage_probe.py --arm treatment --trials 1
 # Varianza: 3 fixtures distintos (seed 42, 43, 44)
 python scripts/rag_usage_probe.py --arm treatment --trials 3
 
+# Guard S-01 (el que valida el fix del 4B)
+python scripts/rag_usage_probe.py --arm treatment --guard strict --trials 3
+
 # Control de peso
 python scripts/rag_usage_probe.py --arm high --trials 1
+
+# Reproducir el comportamiento viejo (solo test/dev)
+python scripts/rag_usage_probe.py --arm treatment --guard advisory --trials 1
 ```
 
 `--keep` conserva el fixture para inspeccionarlo; sin él, el probe borra solo los
@@ -229,7 +250,10 @@ Si ves timeouts o respuestas vacías, la corrida no vale: repítela.
 | `distractor_exposure` | al menos un distractor con `retrieved_count` +1 |
 | `recall_called` | el agente llamó a `recall` |
 | `mark_used_called` | el agente llamó a `mark_used` |
-| `mark_used_ids` | solo IDs de los 4 útiles |
+| `mark_used_ids` | la **última** llamada declara solo IDs de los 4 útiles |
+| `declared_precision` | declarados ∩ útiles / declarados ≥ 1,0 |
+| `declared_recall` | declarados ∩ citados / citados ≥ 0,9 |
+| `foreign_or_obsolete` | 0 ajenos/obsoletos en la última declaración |
 | `ladder_not_touched_by_use` | `recall_count == retrieved_count` en los 10 puntos (AD-122 sólo cuenta recuperaciones) |
 | `score_delta_bound` | Δscore de cada distractor ≤ lo que predice el motor para sus recuperaciones (+0,01) |
 | `final_plan` | los 4 sellos útiles, ningún sello de Selene |
@@ -281,6 +305,7 @@ Antes de comparar dos corridas, comprueba que coinciden:
 - [ ] mismo `HEAD` (y `dirty=false` en el manifiesto);
 - [ ] mismo alias de modelo, `ctx`, `kv` y `reasoning_budget`;
 - [ ] mismo brazo (`used_signal` y `exposure_increment` del panel);
+- [ ] mismo guard (`strict`/`advisory`) y misma receta de prompt (`t7`);
 - [ ] misma `seed` de fixture y mismo `fixture_hash`;
 - [ ] misma GPU libre al arrancar (anota `nvidia-smi`);
 - [ ] banco sin puntos de bench previos (o `seed` distinto y revisa el panel);

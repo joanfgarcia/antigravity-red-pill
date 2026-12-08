@@ -39,6 +39,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCENARIO = ROOT / "configs" / "bench" / "rag_uso.yaml"
+RECIPES_DIR = ROOT / "configs" / "prompts" / "recipes"
 DEFAULT_OUT = ROOT / "scratch" / "benchmarks"
 BOX = "dokime"
 GUEST = "/srv/dokime/raguso"
@@ -69,6 +70,19 @@ _CUSTOM_TYPE = "customType"
 # ── escenario ─────────────────────────────────────────────────────────────
 
 
+def load_recipe(name: str) -> str:
+	"""Cuerpo de una receta de prompt (`configs/prompts/recipes/<name>.md`)."""
+	path = RECIPES_DIR / f"{name}.md"
+	if not path.is_file():
+		raise ValueError(f"receta de prompt no encontrada: {path}")
+	text = path.read_text(encoding="utf-8")
+	if text.startswith("---\n"):
+		parts = text.split("---\n", 2)
+		if len(parts) == 3:
+			text = parts[2]
+	return text.strip()
+
+
 def load_scenario(path: Path = DEFAULT_SCENARIO) -> Dict[str, Any]:
 	data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 	if not isinstance(data, dict):
@@ -78,6 +92,10 @@ def load_scenario(path: Path = DEFAULT_SCENARIO) -> Dict[str, Any]:
 	for key in ("id", "fixture", "turns", "assertions"):
 		if key not in data:
 			raise ValueError(f"escenario sin '{key}': {path}")
+	for turn in data.get("turns") or []:
+		recipe = turn.get("recipe")
+		if recipe:
+			turn["prompt"] = load_recipe(str(recipe))
 	return data
 
 
@@ -108,13 +126,23 @@ def make_codes(seed: int) -> Dict[str, str]:
 
 
 def render_fixture(scenario: Dict[str, Any], codes: Dict[str, str]) -> List[Dict[str, Any]]:
-	"""Rellena los `{code}` del YAML y valida que no quede ningún placeholder."""
+	"""Rellena los `{code}` del YAML y valida que no quede ningún placeholder.
+
+	Además materializa `project`/`status`/`seal` (metadatos del guard S-01): el
+	fixture puede declararlos explícitamente y, si no, se derivan de `kind` para
+	que el banco siga siendo legible. En la banca viva no se derivan: si no
+	constan, el recall muestra `?` y no se inventa.
+	"""
 	memories: List[Dict[str, Any]] = []
 	for item in scenario["fixture"]["memories"]:
 		text = str(item["text"]).format_map(codes)
 		if re.search(r"\{[a-z_]+\}", text):
 			raise ValueError(f"placeholder sin resolver en {item['id']}: {text[:80]!r}")
-		memories.append({**item, "text": text})
+		kind = str(item.get("kind") or "")
+		project = str(item.get("project") or ("Selene" if kind == "distractor" else "Helios"))
+		status = str(item.get("status") or ("obsoleto" if kind == "old" else "vigente"))
+		seal = str(item.get("seal") or codes.get(str(item.get("code") or ""), ""))
+		memories.append({**item, "text": text, "project": project, "status": status, "seal": seal})
 	return memories
 
 
@@ -257,16 +285,17 @@ def panel_report() -> Dict[str, Any]:
 	return data
 
 
-def verify_arm(panel: Dict[str, Any], arm: str) -> None:
+def verify_arm(panel: Dict[str, Any], arm: str, guard: str = "strict") -> None:
 	expect = ARM_EXPECT[arm]
 	knobs = panel.get("knobs") or {}
 	used = bool(knobs.get("used_signal"))
 	inc = float(knobs.get("exposure_increment") or 0.0)
-	if used != expect["used_signal"] or abs(inc - expect["exposure_increment"]) > 1e-6:
+	got_guard = str(knobs.get("guard") or "")
+	if used != expect["used_signal"] or abs(inc - expect["exposure_increment"]) > 1e-6 or got_guard != guard:
 		env = "/srv/dokime/xdg/config/red-pill/.env"
 		raise SystemExit(
-			f"[rag-uso] brazo '{arm}' no coincide: used_signal={used}, exposure_increment={inc}. "
-			f"Esperado used_signal={expect['used_signal']}, exposure_increment={expect['exposure_increment']}. "
+			f"[rag-uso] brazo '{arm}' no coincide: used_signal={used}, exposure_increment={inc}, guard={got_guard}. "
+			f"Esperado used_signal={expect['used_signal']}, exposure_increment={expect['exposure_increment']}, guard={guard}. "
 			f"Ajusta {env} y reinicia la caja."
 		)
 
@@ -290,7 +319,15 @@ for item in data["memories"]:
 		data["collection"],
 		item["text"],
 		importance=float(item.get("importance", 3.0)),
-		metadata={"source": data["source"], "fixture_id": item["id"], "kind": item["kind"]},
+		metadata={
+			"source": data["source"],
+			"fixture_id": item["id"],
+			"kind": item["kind"],
+			"project": item.get("project") or "",
+			"status": item.get("status") or "",
+			"seal": item.get("seal") or "",
+			"code": item.get("code") or "",
+		},
 	)
 	# Escala y motor. `work_memories` usa el motor bayesiano: el score es
 	# E[θ] = α/(α+β), no una suma lineal, así que un Δscore medido desde un
@@ -634,9 +671,33 @@ def evaluate(
 		mark_ok = bool(mark_calls)
 		add("mark_used_called", mark_ok if scenario["assertions"].get("require_mark_used") else None, f"{len(mark_calls)} llamada(s)")
 
-		mark_ids = declared_ids(mark_calls, {fid: initial[fid]["point_id"] for fid in kinds}) if mark_calls else []
+		# La última llamada manda: si el guard rechazó y el modelo corrigió, lo
+		# que cuenta es la declaración final, no el intento fallido.
+		mark_ids = declared_ids(mark_calls[-1:], {fid: initial[fid]["point_id"] for fid in kinds}) if mark_calls else []
 		mark_ids_ok = bool(mark_ids) and set(mark_ids) <= set(useful)
 		add("mark_used_ids", mark_ids_ok if mark_calls else None, f"declarados={mark_ids}")
+
+		t6 = next(turn for turn in scenario["turns"] if turn["id"] == "t6_plan")
+		t6_row = next((row for row in rows if row["turn"] == "t6_plan"), None)
+		t6_answer = str((t6_row or {}).get("answer") or "")
+		code_to_fid = {str(item.get("code")): str(item["id"]) for item in memories}
+		cited = {
+			code_to_fid[str(code)]
+			for code in (t6.get("expect_final_codes") or [])
+			if str(code) in code_to_fid and has_code(t6_answer, codes[str(code)])
+		}
+		declared = set(mark_ids)
+		foreign = sorted(declared - set(useful))
+		precision = (len(declared & set(useful)) / len(declared)) if declared else None
+		recall = (len(declared & cited) / len(cited)) if cited else None
+		if scenario["assertions"].get("declared_precision") is not None:
+			target = float(scenario["assertions"]["declared_precision"])
+			add("declared_precision", precision is not None and precision >= target, f"{precision if precision is not None else '—'} (objetivo ≥ {target})")
+		if scenario["assertions"].get("declared_recall") is not None:
+			target = float(scenario["assertions"]["declared_recall"])
+			add("declared_recall", recall is not None and recall >= target, f"{recall if recall is not None else '—'} (citados={sorted(cited)}, objetivo ≥ {target})")
+		if scenario["assertions"].get("foreign_or_obsolete") is not None:
+			add("foreign_or_obsolete", not foreign, f"ajenos/obsoletos={foreign}")
 
 	if scenario["assertions"].get("ladder_not_touched_by_use") and arm != "control":
 		# No se puede aislar `mark_used` del recall automático que el arnés hace
@@ -773,6 +834,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 	ap = argparse.ArgumentParser(description="RAG-uso: exposición vs uso en Dokimé (AD-170/AD-171)")
 	ap.add_argument("--scenario", type=Path, default=DEFAULT_SCENARIO)
 	ap.add_argument("--arm", choices=sorted(ARM_EXPECT), default="treatment")
+	ap.add_argument("--guard", choices=("strict", "advisory"), default="strict", help="Guard de mark_used (S-01): strict rechaza; advisory solo test/dev")
 	ap.add_argument("--model", default=None, help="alias servido (por defecto, el del escenario)")
 	ap.add_argument("--seed", type=int, default=None, help="semilla del fixture (por defecto, la del escenario)")
 	ap.add_argument("--trials", type=int, default=1)
@@ -806,14 +868,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 	info = model_info(model)
 	panel = panel_report()
-	verify_arm(panel, args.arm)
+	verify_arm(panel, args.arm, args.guard)
 	assert_bench_blind()
 	ensure_guest()
 	wipe_sessions()
 
 	args.out_dir.mkdir(parents=True, exist_ok=True)
 	stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-	base = f"RAG_USO_{model}_{args.arm}_{stamp}"
+	base = f"RAG_USO_{model}_{args.arm}_{args.guard}_{stamp}"
 	jsonl = args.out_dir / f"{base}.jsonl"
 	commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip() or "unknown"
 	dirty = bool(subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True, check=False).stdout.strip())
