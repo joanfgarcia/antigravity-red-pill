@@ -129,6 +129,27 @@ def test_guard_advisory_marca_pero_reporta_violaciones():
 	assert rejected[0].reason == "out_of_scope"
 
 
+def test_complete_from_answer_solo_vigentes_y_en_target():
+	reg = SessionRecallRegistry()
+	naming = str(uuid.uuid4())
+	selene = str(uuid.uuid4())
+	old = str(uuid.uuid4())
+	reg.register(
+		"s",
+		"work_memories",
+		[
+			_candidate(naming, content="patrón helios_ingest_381", project="Helios", status="vigente", seal="helios_ingest_381"),
+			_candidate(selene, content="S-5012", project="Selene", status="vigente", seal="S-5012"),
+			_candidate(old, content="H-OLD-204", project="Helios", status="obsoleto", seal="H-OLD-204"),
+		],
+	)
+	guard = UsedGuard(mode="strict", registry_impl=reg)
+	answer = "Plan: helios_ingest_381, y descartamos S-5012 y H-OLD-204."
+	out = guard.complete_from_answer(answer, session="s", collection="work_memories", scope={"project": "Helios"})
+	assert out == {naming: "helios_ingest_381"}, "Selene (ajeno) y el obsoleto no se completan"
+	assert guard.complete_from_answer(answer, session="s", collection="work_memories") == {}, "sin target no se completa"
+
+
 def test_normalize_evidence_acepta_dict_y_lista():
 	pid = str(uuid.uuid4())
 	assert normalize_evidence({pid: "cita"}) == {pid: "cita"}
@@ -179,6 +200,52 @@ def test_handler_mark_used_rechaza_sin_evidencia_y_no_confirma_como_modelo(monke
 	assert "operator_confirmed_ignorado" in text
 	assert calls.get("ids") == []
 	assert calls.get("confirmed") is False
+
+
+def test_handler_mark_used_completa_desde_la_respuesta(monkeypatch):
+	from red_pill import mcp_server
+
+	good = str(uuid.uuid4())
+	extra = str(uuid.uuid4())
+	reset_registry()
+	rag_used.registry().register(
+		"default",
+		"work_memories",
+		[
+			_candidate(good, seal="AB12", content="Proyecto Helios — sello AB12"),
+			_candidate(extra, seal="helios_ingest_381", content="Proyecto Helios — patrón helios_ingest_381"),
+		],
+	)
+
+	async def _identity(_args):
+		return {"continuity_id": None, "originator": None, "role": "task"}
+
+	calls = {}
+
+	class _FakeMemory:
+		def mark_used(self, collection, ids, operator_confirmed=False):
+			calls["ids"] = ids
+			return [SimpleNamespace(id=i) for i in ids]
+
+	monkeypatch.setattr(mcp_server, "_caller_session", _identity)
+	monkeypatch.setattr(mcp_server, "MemoryManager", _FakeMemory)
+	monkeypatch.setattr(mcp_server.cfg, "RAG_USED_SIGNAL_ENABLED", True, raising=False)
+	monkeypatch.setattr(mcp_server.cfg, "RAG_USED_GUARD", "strict", raising=False)
+
+	result = asyncio.run(
+		mcp_server.handle_mark_used(
+			{
+				"ids": [good],
+				"evidence": {good: "AB12"},
+				"answer": "Plan: AB12 y helios_ingest_381",
+				"target": {"project": "Helios"},
+			}
+		)
+	)
+	text = result[0].text
+	assert "2/2" in text
+	assert "completadas=1" in text
+	assert set(calls["ids"]) == {good, extra}
 
 
 def test_handler_mark_used_marca_los_validos_y_devuelve_rechazados(monkeypatch):

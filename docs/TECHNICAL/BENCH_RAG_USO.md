@@ -440,3 +440,10 @@ del payload es el enum del recall). Smoke con `--trials 1`:
 El modelo declaró los 4 en una sola llamada, sin el error de schema y sin la
 cita `sello=`. La unión de sesión es lo que faltaba para que el 4B no tenga que
 recordar UUIDs de turnos anteriores. Job final n=3: `74a6156f`.
+
+El job n=3 mostró la última variante: en el trial 1 el 4B declaró **3 ids** y su
+texto decía “4/4”; el `[USED] 3/3` de la tool no lo corrigió. Para no depender de
+que el 4B cuente bien, `mark_used` acepta `answer` + `target` y **completa** las
+memorias vigentes citadas que no listó (la cita es el `seal` del engrama). El
+modelo puede seguir fallando la lista; el servidor no deja fuera lo que la
+respuesta demuestra. Smoke nuevo pendiente.

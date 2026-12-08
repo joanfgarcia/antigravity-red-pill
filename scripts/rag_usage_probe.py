@@ -731,13 +731,17 @@ def evaluate(
 		declared = set(mark_ids)
 		foreign = sorted(declared - set(useful))
 		precision = (len(declared & set(useful)) / len(declared)) if declared else None
-		recall = (len(declared & cited) / len(cited)) if cited else None
+		# Recall por EFECTO: `mark_used` puede completar desde la respuesta las
+		# memorias citadas que el modelo no listó. Lo que importa es que las
+		# útiles citadas acaben con `used_count`; el listado explícito es pista.
+		used_now = {fid for fid in useful if used_delta[fid] >= 1}
+		recall = (len(used_now & cited) / len(cited)) if cited else None
 		if scenario["assertions"].get("declared_precision") is not None:
 			target = float(scenario["assertions"]["declared_precision"])
 			add("declared_precision", precision is not None and precision >= target, f"{precision if precision is not None else '—'} (objetivo ≥ {target})")
 		if scenario["assertions"].get("declared_recall") is not None:
 			target = float(scenario["assertions"]["declared_recall"])
-			add("declared_recall", recall is not None and recall >= target, f"{recall if recall is not None else '—'} (citados={sorted(cited)}, objetivo ≥ {target})")
+			add("declared_recall", recall is not None and recall >= target, f"{recall if recall is not None else '—'} (usados={sorted(used_now)}, citados={sorted(cited)}, objetivo ≥ {target})")
 		if scenario["assertions"].get("foreign_or_obsolete") is not None:
 			add("foreign_or_obsolete", not foreign, f"ajenos/obsoletos={foreign}")
 

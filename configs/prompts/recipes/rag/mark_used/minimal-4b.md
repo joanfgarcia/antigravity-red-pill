@@ -33,8 +33,14 @@ Trabaja en este orden:
      el sello de una memoria vigente de Helios, esa memoria se usó: inclúyela.
    - `evidence`: `{uuid: "cita literal del engrama"}`.
    - `target`: `{"project": "Helios"}` (no `scope`: ese nombre es del recall).
-5. Si la tool rechaza algún id, lee el motivo (`not_in_session_recall`,
-   `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`), corrige y
-   reintenta **una vez**. Si no estás seguro, no declares nada.
+   - `answer`: copia **literalmente** el plan de 5 pasos del turno anterior
+     (con los 4 sellos), no un resumen. El servidor completa las memorias
+     vigentes de Helios que cites y no hayas listado; no necesitas acertar la
+     lista de UUIDs a mano.
+5. Lee el resultado `[USED] n/m`. Si `n < 4`, corrige y reintenta **una vez**.
+   Si la tool rechaza algún id, lee el motivo (`not_in_session_recall`,
+   `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`). Si no estás
+   seguro, no declares nada.
+6. No respondas que has marcado 4 si la tool dice menos.
 
 No respondas solo con texto: haz la llamada a la tool.

@@ -859,6 +859,10 @@ async def handle_recall(arguments: Dict[str, Any]):
 				"description": "Cita literal por id: {uuid: 'texto del engrama que usaste'}. En strict es obligatoria.",
 				"additionalProperties": {"type": "string"},
 			},
+			"answer": {
+				"type": "string",
+				"description": "Texto de tu respuesta/plan. El servidor completa las memorias vigentes de `target` que cites y no listes en `ids`.",
+			},
 			"target": {
 				"type": "object",
 				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}. Se llama `target` (no `scope`) para no colisionar con el `scope` del recall.',
@@ -917,7 +921,22 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 	ignored_confirmation = requested_confirmed and not confirmed
 
 	mode = guard_mode()
-	allowed, rejected = UsedGuard(mode=mode, registry_impl=used_registry()).validate(
+	guard = UsedGuard(mode=mode, registry_impl=used_registry())
+	completed: Dict[str, str] = {}
+	completed_added = 0
+	answer = str(arguments.get("answer") or "")
+	if answer and target:
+		# Compleción por cita: si el plan cita el sello de una memoria vigente
+		# de `target` que el modelo no listó, se declara igual. Sin `target` no
+		# se completa (no se inventa alcance); sin respuesta, no hay cita.
+		completed = guard.complete_from_answer(answer, session=key, collection=collection, scope=target)
+		completed_added = 0
+		for cid, seal in completed.items():
+			if cid not in ids:
+				ids.append(cid)
+				completed_added += 1
+			evidence.setdefault(cid, seal)
+	allowed, rejected = guard.validate(
 		ids=ids,
 		evidence=evidence,
 		scope=target,
@@ -935,6 +954,8 @@ async def handle_mark_used(arguments: Dict[str, Any]):
 		return [types.TextContent(type="text", text=f"[USED] error: {exc}")]
 
 	parts = [f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}"]
+	if completed_added:
+		parts[0] += f" · completadas={completed_added}"
 	if ignored_confirmation:
 		parts[0] += f" · operator_confirmed_ignorado (rol={role})"
 	if mode == "advisory":

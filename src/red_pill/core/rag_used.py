@@ -327,6 +327,37 @@ class UsedGuard:
 		self.max_recalls = int(max_recalls)
 		self.registry = registry_impl or _REGISTRY
 
+	def complete_from_answer(
+		self,
+		answer: str,
+		*,
+		session: str = "default",
+		collection: str = "work_memories",
+		scope: Optional[Mapping[str, Any]] = None,
+	) -> Dict[str, str]:
+		"""Ids citados en la respuesta que el modelo no listó (solo vigentes y en target).
+
+		La cita es el `seal` del candidato (texto literal del engrama). Sin `target`
+		no se completa: no se inventa alcance. Los obsoletos y los ajenos quedan
+		fuera por estado/scope. Devuelve `{id: cita}` para que el handler los añada
+		con evidencia.
+		"""
+		if not str(answer or "").strip() or not scope:
+			return {}
+		norm_answer = normalize_quote(answer)
+		out: Dict[str, str] = {}
+		for candidate in self.registry.candidates(session, collection, ttl_min=self.ttl_min).values():
+			if normalize_scalar(candidate.status) != "vigente":
+				continue
+			if not _scope_matches(candidate, scope):
+				continue
+			seal = str(candidate.seal or "").strip()
+			if not seal or seal == "?":
+				continue
+			if normalize_quote(seal) in norm_answer:
+				out[candidate.id] = seal
+		return out
+
 	def validate(
 		self,
 		*,

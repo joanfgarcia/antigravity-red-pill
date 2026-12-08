@@ -4,7 +4,7 @@
 > hubs. El número y la fecha se fijan en el merge `next → main`.
 
 - **[FIX] `mark_used` ignora IDs inválidos.** Una lista con un UUID corrupto hacía fallar el `retrieve` completo y devolvía `0/6`: el modelo transcribe los IDs a mano y cambia letras de sitio. Ahora se descartan los inválidos y se refuerzan los buenos (medido en Dokimé, `[USED] 0/6` con 2 ids válidos y 4 corruptos).
-- **[NEW] Guard de procedencia en `mark_used` (S-01).** El recall imprime un bloque copiable `id → proyecto → estado → sello` (fuera el `used_ids: []` falso) y `mark_used` solo acepta ids del recall de esta sesión, con cita literal del engrama, sin obsoletos y con `target` opcional; devuelve `rejected` con motivo (`not_in_session_recall`, `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`). `operator_confirmed` solo se honra con rol `operator`. Knobs en config (`RAG_USED_*`), tests herméticos y receta `configs/prompts/recipes/rag/mark_used/minimal-4b.md`.
+- **[NEW] Guard de procedencia en `mark_used` (S-01).** El recall imprime un bloque copiable `id → proyecto → estado → sello` (fuera el `used_ids: []` falso) y `mark_used` solo acepta ids del recall de esta sesión, con cita literal del engrama, sin obsoletos y con `target` opcional; devuelve `rejected` con motivo (`not_in_session_recall`, `no_evidence`, `evidence_mismatch`, `out_of_scope`, `obsolete`). Si la llamada trae `answer` (el plan) y `target`, el servidor **completa** las memorias vigentes citadas que el modelo no listó. `operator_confirmed` solo se honra con rol `operator`. Knobs en config (`RAG_USED_*`), tests herméticos y receta `configs/prompts/recipes/rag/mark_used/minimal-4b.md`.
 
 ### 🧭 Búnker — navegar antes de grepear
 
