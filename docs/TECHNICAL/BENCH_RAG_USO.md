@@ -411,4 +411,4 @@ Re-evaluación del primer lote con el grader corregido: los `t6_plan` de los tri
 
 ### Reintento 1: el banco no estaba aislado
 
-El primer reintento (`b8468b27`, 2026-12-08) se abortó: en `t1` el 4B dejó la memoria y se fue a `coro_api`/teatro (161 KB de sesión en 3 min). No era el guard ni el modelo “vago”: el banco hereda reglas de perfil (handshake/coro) que no aplican a un test sellado. Corregido en `0c82d2c` (`GUEST_RULES`: ignora handshake/coro/misiones/jobs/`redpill_call`; responde primero). Nuevo job `266f2cba`.
+El primer reintento (`b8468b27`, 2026-12-08) se abortó: en `t1` el 4B dejó la memoria y se fue a `coro_api`/teatro (161 KB de sesión en 3 min). No era el guard ni el modelo “vago”: el banco hereda reglas de perfil (handshake/coro) que no aplican a un test sellado. Corregido en `0c82d2c` (`GUEST_RULES`: ignora handshake/coro/misiones/jobs/`redpill_call`; responde primero). Nuevo job `266f2cba`; con el guest aislado, `t1` volvió a 15,8 s y `t2` a 8,5 s, sin coro.
