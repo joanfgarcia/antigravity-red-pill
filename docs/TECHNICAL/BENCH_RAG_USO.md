@@ -408,3 +408,7 @@ Primer lote (commit `3c62402`, job `b8468b27`, `--guard strict`, n=3, Spark 4B 6
 Lectura: el fallo original (declarar ajenos/obsoletos) está cerrado por el guard; lo que queda es que el modelo declare **todas** las que usa, que es una instrucción de la receta, no una garantía del servidor.
 
 Re-evaluación del primer lote con el grader corregido: los `t6_plan` de los trials 1 y 2 pasan (`True`; antes `False`). El único fallo restante del trial 1 es `declared_recall` (1/4), que la receta corregida intenta resolver en el reintento.
+
+### Reintento 1: el banco no estaba aislado
+
+El primer reintento (`b8468b27`, 2026-12-08) se abortó: en `t1` el 4B dejó la memoria y se fue a `coro_api`/teatro (161 KB de sesión en 3 min). No era el guard ni el modelo “vago”: el banco hereda reglas de perfil (handshake/coro) que no aplican a un test sellado. Corregido en `0c82d2c` (`GUEST_RULES`: ignora handshake/coro/misiones/jobs/`redpill_call`; responde primero). Nuevo job `266f2cba`.
