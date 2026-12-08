@@ -218,7 +218,9 @@ def test_evaluate_falla_si_declara_un_ajeno_aunque_los_contadores_esten_bien():
 	ids.update({f"distractor_{key}": str(uuid.uuid4()) for key in ("budget", "deploy", "bug", "naming")})
 	ids.update({f"old_{key}": str(uuid.uuid4()) for key in ("budget", "deploy")})
 	initial = {fid: {**row, "retrieved_count": 0, "used_count": 0, "use_ratio": 0.0, "reinforcement_score": 0.5, "recall_count": 0, "recall_stamps": []} for fid, row in _counters(ids).items()}
-	final = _counters(ids)
+	# El guard falló: el distractor quedó con used_count. El veredicto es por
+	# efecto, no solo por la lista del modelo.
+	final = _counters(ids, distractor_used=True)
 	rows = _rows(scenario, codes, ids)
 	t7 = next(row for row in rows if row["turn"] == "t7_mark_used")
 	t7["tools"] = [

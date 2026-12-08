@@ -514,6 +514,11 @@ def run_turn(prompt: str, session: str, model: str, timeout: int) -> Dict[str, A
 		"exec",
 		"-w",
 		GUEST,
+		# Clave de sesión del guard: sin esto, el MCP server (proceso largo)
+		# comparte el ring `default` entre trials y el 4B copia UUIDs del trial
+		# anterior (medido en Dokimé, 2026-12-08: `[USED] 4/8 · completadas=4`).
+		"-e",
+		f"REDPILL_ORIGINATOR=bench:{session}",
 		BOX,
 		"pi",
 		"--session-id",
@@ -713,11 +718,13 @@ def evaluate(
 		mark_ok = bool(mark_calls)
 		add("mark_used_called", mark_ok if scenario["assertions"].get("require_mark_used") else None, f"{len(mark_calls)} llamada(s)")
 
-		# La última llamada manda: si el guard rechazó y el modelo corrigió, lo
-		# que cuenta es la declaración final, no el intento fallido.
+		# La última llamada manda para la pista del modelo; el veredicto es por
+		# EFECTO (`used_count`): el guard puede completar desde la respuesta y
+		# rechazar ids ajenos, así que la lista del 4B no es la verdad.
 		mark_ids = declared_ids(mark_calls[-1:], {fid: initial[fid]["point_id"] for fid in kinds}) if mark_calls else []
-		mark_ids_ok = bool(mark_ids) and set(mark_ids) <= set(useful)
-		add("mark_used_ids", mark_ids_ok if mark_calls else None, f"declarados={mark_ids}")
+		used_now = {fid for fid in useful if used_delta[fid] >= 1}
+		mark_ids_ok = bool(used_now) and set(used_now) <= set(useful)
+		add("mark_used_ids", mark_ids_ok if mark_calls else None, f"usados={sorted(used_now)} · modelo_listo={mark_ids}")
 
 		t6 = next(turn for turn in scenario["turns"] if turn["id"] == "t6_plan")
 		t6_row = next((row for row in rows if row["turn"] == "t6_plan"), None)
@@ -728,22 +735,18 @@ def evaluate(
 			for code in (t6.get("expect_final_codes") or [])
 			if str(code) in code_to_fid and has_code(t6_answer, codes[str(code)])
 		}
-		declared = set(mark_ids)
-		foreign = sorted(declared - set(useful))
-		precision = (len(declared & set(useful)) / len(declared)) if declared else None
-		# Recall por EFECTO: `mark_used` puede completar desde la respuesta las
-		# memorias citadas que el modelo no listó. Lo que importa es que las
-		# útiles citadas acaben con `used_count`; el listado explícito es pista.
-		used_now = {fid for fid in useful if used_delta[fid] >= 1}
+		used_all = {fid for fid in kinds if used_delta[fid] >= 1}
+		foreign = sorted(used_all - set(useful))
+		precision = (len(used_all & set(useful)) / len(used_all)) if used_all else None
 		recall = (len(used_now & cited) / len(cited)) if cited else None
 		if scenario["assertions"].get("declared_precision") is not None:
 			target = float(scenario["assertions"]["declared_precision"])
-			add("declared_precision", precision is not None and precision >= target, f"{precision if precision is not None else '—'} (objetivo ≥ {target})")
+			add("declared_precision", precision is not None and precision >= target, f"{precision if precision is not None else '—'} (usados={sorted(used_all)}, objetivo ≥ {target})")
 		if scenario["assertions"].get("declared_recall") is not None:
 			target = float(scenario["assertions"]["declared_recall"])
 			add("declared_recall", recall is not None and recall >= target, f"{recall if recall is not None else '—'} (usados={sorted(used_now)}, citados={sorted(cited)}, objetivo ≥ {target})")
 		if scenario["assertions"].get("foreign_or_obsolete") is not None:
-			add("foreign_or_obsolete", not foreign, f"ajenos/obsoletos={foreign}")
+			add("foreign_or_obsolete", not foreign, f"ajenos/obsoletos={foreign} (usados={sorted(used_all)})")
 
 	if scenario["assertions"].get("ladder_not_touched_by_use") and arm != "control":
 		# No se puede aislar `mark_used` del recall automático que el arnés hace
