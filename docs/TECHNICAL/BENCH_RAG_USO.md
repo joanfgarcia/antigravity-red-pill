@@ -446,4 +446,6 @@ texto decía “4/4”; el `[USED] 3/3` de la tool no lo corrigió. Para no depe
 que el 4B cuente bien, `mark_used` acepta `answer` + `target` y **completa** las
 memorias vigentes citadas que no listó (la cita es el `seal` del engrama). El
 modelo puede seguir fallando la lista; el servidor no deja fuera lo que la
-respuesta demuestra. Smoke nuevo pendiente.
+respuesta demuestra. **Smoke con `answer` (`142000`):** t7 **4/4** en 24,6 s y
+1 tool; el servidor completó las citadas que el 4B no listó. Job final n=3:
+`17326f79`.
