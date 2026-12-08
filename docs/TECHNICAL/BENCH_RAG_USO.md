@@ -406,3 +406,5 @@ Primer lote (commit `3c62402`, job `b8468b27`, `--guard strict`, n=3, Spark 4B 6
 - **Reintento**: el job `b8468b27` reintenta con el probe/receta corregidos (la caja sigue en `3c62402`; el cambio es del instrumento, no del guard). El resultado final se anota en AD-173.
 
 Lectura: el fallo original (declarar ajenos/obsoletos) está cerrado por el guard; lo que queda es que el modelo declare **todas** las que usa, que es una instrucción de la receta, no una garantía del servidor.
+
+Re-evaluación del primer lote con el grader corregido: los `t6_plan` de los trials 1 y 2 pasan (`True`; antes `False`). El único fallo restante del trial 1 es `declared_recall` (1/4), que la receta corregida intenta resolver en el reintento.
