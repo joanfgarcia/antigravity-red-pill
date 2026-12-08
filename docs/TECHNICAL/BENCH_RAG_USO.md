@@ -389,3 +389,20 @@ exposición por delante (+0,0153).
 
 F3 se cierra con `RAG_EXPOSURE_WEIGHT=0.1` (AD-172). D-03b (escalera leyendo
 `used`) sigue fuera hasta E3.
+
+## 15. S-01 — guard de procedencia (2026-12-08)
+
+Primer lote (commit `3c62402`, job `b8468b27`, `--guard strict`, n=3, Spark 4B 64k):
+
+| trial | t7 declarado | precisión | recall | ajenos/obsoletos | resultado |
+|---|---|---|---|---|---|
+| 1 | 1/4 | 1.0 | 0.25 | 0 | FAIL (recall + falso negativo del plan) |
+| 2 | 4/4 | 1.0 | 1.0 | 0 | FAIL solo por el falso negativo del plan |
+| 3 | 4/4 | 1.0 | 1.0 | 0 | PASS |
+
+- **El guard hace su trabajo**: en los 3 trials, 0 ajenos/obsoletos y precisión 1.0. El 4B ya no declara Selene ni obsoletas; la cita literal y el `scope` se aceptan.
+- **Falso negativo del grader**: el plan correcto cita S-5012 en “Descartados (Selene, otro proyecto)” y el grader lo contaba como adopción. Corregido en `e2e00b6` (`_mentions_only_as_discard`, ventana de 160 chars): una mención solo falla si no está en contexto de descarte.
+- **Recall del trial 1**: el modelo declaró solo el presupuesto (1/4) aunque el plan citaba los 4. No es el guard: es disciplina de declaración. La receta `minimal-4b` ahora dice “elige todas las vigentes que citaste, no solo la primera” (`e2e00b6`).
+- **Reintento**: el job `b8468b27` reintenta con el probe/receta corregidos (la caja sigue en `3c62402`; el cambio es del instrumento, no del guard). El resultado final se anota en AD-173.
+
+Lectura: el fallo original (declarar ajenos/obsoletos) está cerrado por el guard; lo que queda es que el modelo declare **todas** las que usa, que es una instrucción de la receta, no una garantía del servidor.
