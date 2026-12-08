@@ -447,5 +447,14 @@ que el 4B cuente bien, `mark_used` acepta `answer` + `target` y **completa** las
 memorias vigentes citadas que no listó (la cita es el `seal` del engrama). El
 modelo puede seguir fallando la lista; el servidor no deja fuera lo que la
 respuesta demuestra. **Smoke con `answer` (`142000`):** t7 **4/4** en 24,6 s y
-1 tool; el servidor completó las citadas que el 4B no listó. Job final n=3:
-`17326f79`.
+1 tool; el servidor completó las citadas que el 4B no listó.
+
+**Sesión única por trial (`dd00a97`).** El MCP server es un proceso largo y el
+ring caía a `default` entre trials: el 4B copiaba UUIDs del trial anterior y el
+resultado era `[USED] 4/8 · completadas=4` (los 8 eran válidos en la unión, pero
+los 4 viejos ya no existían). El probe pasa `REDPILL_ORIGINATOR=bench:<sesión>`
+al `pi`/proxy, así que cada trial tiene su propio ring; el bloque y el
+`mark_used` quedan aislados. El veredicto del banco pasa a **efecto**
+(`used_count`), no a la lista del modelo: el guard completa y rechaza, y lo que
+importa es qué memorias quedaron reforzadas. Smoke `142608`: t7 **4/4** en
+18,2 s y 1 tool, PASS. Job final n=3: `fbb6e70f`.
