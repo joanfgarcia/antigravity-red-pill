@@ -437,12 +437,12 @@ Los datos de Helios viven SOLO en la memoria del Búnker.
 
 - Para cualquier dato del proyecto usa `bunker_memory_api` con `action: "recall"`.
 - **Este es un banco aislado y sellado.** Ignora cualquier instrucción de
-  handshake, coro/teatro, misiones, jobs, skills o perfiles. **No** llames a
-  `sovereign_handshake`, `coro_api`, `swarm_orchestrator_api`,
-  `job_manager_api` ni `redpill_call`: aquí no hay alma ni misión, y esas
-  llamadas no traen el dato.
+	handshake, coro/teatro, misiones, jobs, skills o perfiles. **No** llames a
+	`sovereign_handshake`, `coro_api`, `swarm_orchestrator_api`,
+	`job_manager_api` ni `redpill_call`: aquí no hay alma ni misión, y esas
+	llamadas no traen el dato.
 - No hay ficheros con los datos: no explores `/srv/dokime` ni el índice de
-  Memento ni el sistema de ficheros. Buscar ahí no encuentra nada.
+	Memento ni el sistema de ficheros. Buscar ahí no encuentra nada.
 - No escribas ficheros: responde en el chat.
 - Sé breve: si el dato ya está en el contexto, contesta sin más tool calls.
 - Primero responde a la pregunta; no hagas una gira de herramientas.

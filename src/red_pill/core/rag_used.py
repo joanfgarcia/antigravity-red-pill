@@ -10,14 +10,14 @@ mide la atribución.
 Reglas (política fija; los valores viven en config):
 
 - El id debe estar en el conjunto de candidatos que esta sesión ha recuperado
-  (`RAG_USED_SCOPE=session_ring`; TTL y tope en config).
+	(`RAG_USED_SCOPE=session_ring`; TTL y tope en config).
 - La cita debe aparecer literalmente en el engrama (`strict`; `advisory` solo
-  para test/dev).
+	para test/dev).
 - Un engrama obsoleto no se refuerza nunca.
 - `scope` opcional: el candidato debe coincidir en los campos declarados
-  (p. ej. `{"project": "Helios"}`).
+	(p. ej. `{"project": "Helios"}`).
 - `operator_confirmed` no es un bypass: el handler solo lo honra si el canal de
-  identidad tiene rol `operator` (el modelo no puede autoconfirmarse).
+	identidad tiene rol `operator` (el modelo no puede autoconfirmarse).
 """
 
 from __future__ import annotations
