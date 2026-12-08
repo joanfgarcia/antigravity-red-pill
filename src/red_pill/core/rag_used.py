@@ -277,7 +277,7 @@ def normalize_evidence(raw: Any) -> Dict[str, str]:
 	return {}
 
 
-def format_candidates(candidates: Sequence[Candidate], *, limit: int = 8, handle: str = "", show_handle: bool = False) -> List[str]:
+def format_candidates(candidates: Sequence[Candidate], *, limit: int = 12, handle: str = "", show_handle: bool = False) -> List[str]:
 	"""Bloque copiable para que un modelo pequeño no tenga que recordar el mapa."""
 	if not candidates:
 		return ["candidatos: (ninguno)"]
@@ -400,3 +400,13 @@ def handle_visibility() -> str:
 	import red_pill.config as cfg
 
 	return str(getattr(cfg, "RAG_USED_HANDLE_VISIBILITY", "rejection") or "rejection").strip().lower()
+
+
+def candidate_limit() -> int:
+	"""Tope del bloque de candidatos (no del conjunto de la sesión)."""
+	import red_pill.config as cfg
+
+	try:
+		return max(1, int(getattr(cfg, "RAG_USED_CANDIDATE_LIMIT", 12) or 12))
+	except (TypeError, ValueError):
+		return 12

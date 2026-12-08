@@ -269,6 +269,7 @@ def _knobs(min_exposure: int, high_exposure: Optional[int]) -> Dict[str, Any]:
 		"scope": str(getattr(cfg, "RAG_USED_SCOPE", "session_ring") or "session_ring"),
 		"scope_ttl_min": int(getattr(cfg, "RAG_USED_SCOPE_TTL_MIN", 30) or 30),
 		"scope_max_recalls": int(getattr(cfg, "RAG_USED_SCOPE_MAX_RECALLS", 20) or 20),
+		"candidate_limit": int(getattr(cfg, "RAG_USED_CANDIDATE_LIMIT", 12) or 12),
 		"handle_visibility": str(getattr(cfg, "RAG_USED_HANDLE_VISIBILITY", "rejection") or "rejection"),
 		"reinforcement_increment": float(getattr(cfg, "REINFORCEMENT_INCREMENT", 0.1)),
 		"score_floor": SCORE_FLOOR,

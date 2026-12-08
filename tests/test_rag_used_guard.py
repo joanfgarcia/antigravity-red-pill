@@ -143,6 +143,7 @@ def test_format_candidates_es_copiable_y_no_inventa():
 	assert "session_handle=sh_x" in blob
 	assert f"- {pid} · proyecto=Helios · estado=vigente · sello=AB12" in blob
 	assert "candidatos: (ninguno)" in "\n".join(format_candidates([], handle="sh_x"))
+	assert len(format_candidates([_candidate(str(uuid.uuid4())) for _ in range(3)], limit=2)) == 3  # cabecera + 2
 	assert normalize_quote("  A\n B  ") == "a b"
 
 

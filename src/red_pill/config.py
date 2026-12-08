@@ -340,6 +340,7 @@ class RedPillConfig(BaseSettings):
 	RAG_USED_SCOPE: str = "session_ring"
 	RAG_USED_SCOPE_TTL_MIN: int = 30
 	RAG_USED_SCOPE_MAX_RECALLS: int = 20
+	RAG_USED_CANDIDATE_LIMIT: int = 12
 	RAG_USED_HANDLE_VISIBILITY: Literal["rejection", "always", "debug"] = "rejection"
 	RAG_USED_EVIDENCE_WINDOW: Literal["last_turn", "last_message"] = "last_turn"
 	PROPAGATION_FACTOR: float = 0.5

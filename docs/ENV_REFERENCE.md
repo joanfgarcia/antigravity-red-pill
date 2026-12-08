@@ -70,6 +70,7 @@ This document provides a comprehensive list of all parameters available in the `
 | `RAG_USED_SCOPE` | `session_ring` | Scope resolver: only ids recalled in this session are accepted. The strategy hook is parameterizable; `recall_handle`/other resolvers can be added without changing the `mark_used` contract. |
 | `RAG_USED_SCOPE_TTL_MIN` | `30` | Minutes a recall candidate stays valid for `mark_used`. |
 | `RAG_USED_SCOPE_MAX_RECALLS` | `20` | Max recall batches kept per session/collection (LRU eviction). |
+| `RAG_USED_CANDIDATE_LIMIT` | `12` | Max candidates printed in the recall block. The block shows the session set (not only the last recall); the cap keeps a 4B from drowning in UUIDs. |
 | `RAG_USED_HANDLE_VISIBILITY` | `rejection` | `rejection` (only on refusal), `always`, or `debug`. The handle is for audit; it is not a bypass. |
 | `RAG_USED_EVIDENCE_WINDOW` | `last_turn` | Window for the answer-level oracle (bench/interceptor): `last_turn` or `last_message`. The server-side guard validates the quote against the engram. |
 

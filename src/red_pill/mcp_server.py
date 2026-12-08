@@ -792,6 +792,7 @@ async def handle_recall(arguments: Dict[str, Any]):
 		# sesión para que `mark_used` solo acepte lo que el modelo pudo ver.
 		from red_pill.core.rag_used import (
 			Candidate,
+			candidate_limit,
 			format_candidates,
 			handle_visibility,
 			scope_max_recalls,
@@ -814,10 +815,16 @@ async def handle_recall(arguments: Dict[str, Any]):
 			for hit in results
 			if str(getattr(hit, "id", "")) in above_ids
 		]
-		used_registry().register(key, collection, candidates, ttl_min=scope_ttl_min(), max_recalls=scope_max_recalls())
+		reg = used_registry()
+		reg.register(key, collection, candidates, ttl_min=scope_ttl_min(), max_recalls=scope_max_recalls())
+		# S-01b: el bloque enseña el conjunto de la SESIÓN, no solo el último
+		# recall. Un 4B que recuperó la convención en t4 debe poder declararla en
+		# t7 sin volver a adivinar el UUID (medido en Dokimé, trial 3: 3/3).
+		session_candidates = list(reg.candidates(key, collection, ttl_min=scope_ttl_min()).values())
 		lines.extend(
 			format_candidates(
-				candidates,
+				session_candidates,
+				limit=candidate_limit(),
 				handle=session_handle(key),
 				show_handle=handle_visibility() in ("always", "debug"),
 			)
@@ -831,7 +838,7 @@ async def handle_recall(arguments: Dict[str, Any]):
 	description=(
 		"Mark recalled engrams as USED (F3): reinforce by use, not by exposure. "
 		"Only ids from THIS session's recall candidates; pass a literal quote per id "
-		"(`evidence`) and, when the task names a scope, the `scope`. Does not touch "
+		"(`evidence`) and, when the task names a scope, the `target`. Does not touch "
 		"the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED."
 	),
 	schema={
