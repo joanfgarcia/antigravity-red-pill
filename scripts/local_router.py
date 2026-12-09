@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Router local de modelos (S-06, PoC).
+
+Un endpoint OpenAI-compatible estable (127.0.0.1:8780 por defecto) delante de
+las unidades systemd de PolyStrata. El cliente elige modelo por `model`; el
+router garantiza que esté cargado antes de generar.
+
+Contrato: `Aleth_Core/planner/design/strata_polystrata/S-06_CONTRATO_ROUTER.md`.
+
+Decisiones del PoC (no del diseño final):
+- Solo `/v1/chat/completions` (stream y no stream) y `/v1/models`.
+- Un modelo a la vez en la GPU; nunca se expropia una generación en curso.
+- El router llama a `systemctl --user`; cuando exista el runtime en
+  `redpill-llm`, delegará en él (S-06 §12).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import httpx
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+LOG = logging.getLogger("redpill.local_router")
+DEFAULT_CONFIG = Path.home() / ".config" / "red-pill" / "local_router.json"
+
+
+# ── errores con sobre OpenAI ────────────────────────────────────────────────
+
+
+class RouterError(Exception):
+	status = 500
+	code = "internal_error"
+	type = "server_error"
+	headers: dict[str, str] | None = None
+
+	def __init__(self, message: str, *, headers: dict[str, str] | None = None):
+		super().__init__(message)
+		self.message = message
+		if headers:
+			self.headers = headers
+
+
+class InvalidRequest(RouterError):
+	status = 400
+	code = "invalid_request"
+	type = "invalid_request_error"
+
+
+class UnknownModel(RouterError):
+	status = 400
+	code = "unknown_model"
+	type = "invalid_request_error"
+
+
+class ModelBusy(RouterError):
+	status = 409
+	code = "model_busy"
+	type = "server_error"
+
+	def __init__(self, message: str):
+		super().__init__(message, headers={"Retry-After": "5"})
+
+
+class BackendUnavailable(RouterError):
+	status = 502
+	code = "backend_unavailable"
+	type = "server_error"
+
+
+class LoadTimeout(RouterError):
+	status = 504
+	code = "load_timeout"
+	type = "server_error"
+
+
+def error_response(exc: RouterError) -> JSONResponse:
+	return JSONResponse(
+		{"error": {"message": exc.message, "type": exc.type, "code": exc.code}},
+		status_code=exc.status,
+		headers=exc.headers,
+	)
+
+
+# ── configuración ───────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+	id: str
+	unit: str
+	port: int
+	context: int
+	display_name: str = ""
+
+	@property
+	def v1(self) -> str:
+		return f"http://127.0.0.1:{self.port}/v1"
+
+
+@dataclass(frozen=True)
+class RouterConfig:
+	host: str
+	port: int
+	default_model: str
+	idle_timeout_s: float
+	load_timeout_s: float
+	models: dict[str, ModelSpec]
+
+
+def load_config(path: Path) -> RouterConfig:
+	raw = json.loads(path.read_text(encoding="utf-8"))
+	if not isinstance(raw, dict):
+		raise SystemExit(f"{path}: la raíz debe ser un objeto JSON")
+
+	listen = raw.get("listen") or {}
+	host = str(listen.get("host") or "127.0.0.1")
+	port = int(listen.get("port") or 8780)
+
+	models_raw = raw.get("models") or {}
+	if not isinstance(models_raw, dict) or not models_raw:
+		raise SystemExit(f"{path}: faltan modelos en `models`")
+
+	models: dict[str, ModelSpec] = {}
+	ports: set[int] = set()
+	for mid, item in models_raw.items():
+		if not isinstance(item, dict):
+			raise SystemExit(f"{path}: modelo {mid} inválido")
+		unit = str(item.get("unit") or "")
+		mport = int(item.get("port") or 0)
+		context = int(item.get("context") or item.get("context_length") or 0)
+		if not unit or not mport or not context:
+			raise SystemExit(f"{path}: modelo {mid} necesita unit, port y context")
+		if mport in ports:
+			raise SystemExit(f"{path}: puerto {mport} repetido")
+		ports.add(mport)
+		models[mid] = ModelSpec(
+			id=mid,
+			unit=unit,
+			port=mport,
+			context=context,
+			display_name=str(item.get("display_name") or mid),
+		)
+
+	default = str(raw.get("default_model") or next(iter(models)))
+	if default not in models:
+		raise SystemExit(f"{path}: default_model {default!r} no está en models")
+
+	return RouterConfig(
+		host=host,
+		port=port,
+		default_model=default,
+		idle_timeout_s=float(raw.get("idle_timeout_s") or 30),
+		load_timeout_s=float(raw.get("load_timeout_s") or 240),
+		models=models,
+	)
+
+
+# ── systemctl ───────────────────────────────────────────────────────────────
+
+
+def systemctl_user(*args: str) -> bool:
+	"""(Re)arranca unidades del usuario. Devuelve False si systemd dice que no."""
+	env = dict(os.environ)
+	env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+	env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
+	try:
+		proc = subprocess.run(
+			["systemctl", "--user", *args],
+			capture_output=True,
+			text=True,
+			timeout=90,
+			env=env,
+		)
+	except (OSError, subprocess.SubprocessError) as exc:
+		LOG.warning("systemctl --user %s: %s", " ".join(args), exc)
+		return False
+	if proc.returncode != 0:
+		detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+		LOG.warning(
+			"systemctl --user %s: rc=%d %s",
+			" ".join(args),
+			proc.returncode,
+			detail[-1] if detail else "",
+		)
+		return False
+	return True
+
+
+# ── router ──────────────────────────────────────────────────────────────────
+
+HealthFn = Callable[[ModelSpec], Awaitable[bool]]
+SystemctlFn = Callable[..., bool]
+
+
+class LocalRouter:
+	def __init__(
+		self,
+		cfg: RouterConfig,
+		*,
+		systemctl: SystemctlFn | None = None,
+		health: HealthFn | None = None,
+		client: httpx.AsyncClient | None = None,
+	):
+		self.cfg = cfg
+		self._systemctl = systemctl or systemctl_user
+		self._health_override = health
+		self._client = client
+		self.active_model: str | None = None
+		self.loading: str | None = None
+		self.active_requests: dict[str, int] = {mid: 0 for mid in cfg.models}
+		self._switch_lock = asyncio.Lock()
+		self._last_switch_ms: int | None = None
+		self._started = time.time()
+
+	# ── salud ───────────────────────────────────────────────────────────
+
+	async def _healthy(self, spec: ModelSpec) -> bool:
+		if self._health_override is not None:
+			return bool(await self._health_override(spec))
+		if self._client is None:
+			return False
+		try:
+			resp = await self._client.get(f"{spec.v1}/models", timeout=1.5)
+			if resp.status_code != 200:
+				return False
+			data = (resp.json() or {}).get("data") or []
+			return any(str(item.get("id")) == spec.id for item in data)
+		except Exception:  # noqa: BLE001 — un puerto cerrado no es un error del router
+			return False
+
+	async def adopt_existing(self) -> None:
+		"""Si ya hay un modelo escuchando (arrancado a mano o al boot), lo adopta."""
+		for spec in self.cfg.models.values():
+			if await self._healthy(spec):
+				if self.active_model is None:
+					self.active_model = spec.id
+					LOG.info("adoptado %s en 127.0.0.1:%d", spec.id, spec.port)
+				else:
+					LOG.warning(
+						"también responde %s en :%d; se queda %s",
+						spec.id,
+						spec.port,
+						self.active_model,
+					)
+
+	# ── catálogo / estado ───────────────────────────────────────────────
+
+	async def catalog(self) -> dict[str, Any]:
+		data: list[dict[str, Any]] = []
+		for spec in self.cfg.models.values():
+			loaded = self.active_model == spec.id and await self._healthy(spec)
+			data.append(
+				{
+					"id": spec.id,
+					"object": "model",
+					"created": int(self._started),
+					"owned_by": "local",
+					"context_length": spec.context,
+					"max_model_len": spec.context,
+					"status": "loaded" if loaded else "available",
+					"active": loaded,
+				}
+			)
+		return {"object": "list", "data": data}
+
+	def status(self) -> dict[str, Any]:
+		return {
+			"active_model": self.active_model,
+			"loading": self.loading,
+			"active_requests": dict(self.active_requests),
+			"last_switch_ms": self._last_switch_ms,
+			"models": list(self.cfg.models),
+			"uptime_s": int(time.time() - self._started),
+		}
+
+	# ── ciclo de vida de los modelos ────────────────────────────────────
+
+	async def _wait_idle(self, model_id: str) -> None:
+		timeout = max(0.0, self.cfg.idle_timeout_s)
+		deadline = time.monotonic() + timeout
+		while self.active_requests.get(model_id, 0) > 0:
+			if time.monotonic() >= deadline:
+				n = self.active_requests.get(model_id, 0)
+				raise ModelBusy(f"{model_id} tiene {n} petición(es) en vuelo; no se cambia")
+			await asyncio.sleep(0.2)
+
+	async def _stop(self, spec: ModelSpec) -> None:
+		self._systemctl("stop", spec.unit)
+		deadline = time.monotonic() + 30.0
+		while time.monotonic() < deadline:
+			if not await self._healthy(spec):
+				return
+			await asyncio.sleep(0.5)
+		raise BackendUnavailable(f"{spec.id} sigue respondiendo tras parar {spec.unit}")
+
+	async def _wait_ready(self, spec: ModelSpec) -> None:
+		deadline = time.monotonic() + max(1.0, self.cfg.load_timeout_s)
+		while time.monotonic() < deadline:
+			if await self._healthy(spec):
+				return
+			await asyncio.sleep(1.0)
+		raise LoadTimeout(
+			f"{spec.id} no quedó listo en {int(self.cfg.load_timeout_s)}s ({spec.unit})"
+		)
+
+	async def ensure_model(self, model_id: str) -> ModelSpec:
+		spec = self.cfg.models.get(model_id)
+		if spec is None:
+			raise UnknownModel(f"modelo desconocido: {model_id}")
+
+		if self.active_model == model_id and await self._healthy(spec):
+			return spec
+
+		async with self._switch_lock:
+			# Otra petición pudo cargarlo mientras esperábamos el lock.
+			if self.active_model == model_id and await self._healthy(spec):
+				return spec
+
+			current = self.active_model
+			if current:
+				await self._wait_idle(current)
+
+			if current and current != model_id:
+				await self._stop(self.cfg.models[current])
+				self.active_model = None
+
+			if not await self._healthy(spec):
+				self.loading = model_id
+				started = time.monotonic()
+				try:
+					if not self._systemctl("start", spec.unit):
+						raise BackendUnavailable(f"no se pudo arrancar {spec.unit}")
+					await self._wait_ready(spec)
+				except Exception:
+					self.loading = None
+					self.active_model = None
+					raise
+				self._last_switch_ms = int((time.monotonic() - started) * 1000)
+				LOG.info("cargado %s en %d ms", model_id, self._last_switch_ms)
+
+			self.loading = None
+			self.active_model = model_id
+			return spec
+
+	# ── proxy ───────────────────────────────────────────────────────────
+
+	async def proxy_chat(self, body: dict[str, Any]) -> Response:
+		model_id = str(body.get("model") or self.cfg.default_model)
+		spec = await self.ensure_model(model_id)
+
+		self.active_requests[model_id] += 1
+		released = False
+
+		def release() -> None:
+			nonlocal released
+			if not released:
+				released = True
+				self.active_requests[model_id] -= 1
+
+		url = f"{spec.v1}/chat/completions"
+		stream = bool(body.get("stream"))
+		try:
+			assert self._client is not None  # lo crea `build_app` si falta
+			if stream:
+				request = self._client.build_request("POST", url, json=body)
+				upstream = await self._client.send(request, stream=True)
+				if upstream.status_code >= 400:
+					payload = await upstream.aread()
+					await upstream.aclose()
+					return Response(
+						payload,
+						status_code=upstream.status_code,
+						media_type=upstream.headers.get("content-type", "application/json"),
+					)
+
+				async def relay():
+					try:
+						async for chunk in upstream.aiter_raw():
+							yield chunk
+					finally:
+						with contextlib.suppress(Exception):
+							await upstream.aclose()
+						release()
+
+				return StreamingResponse(
+					relay(),
+					status_code=upstream.status_code,
+					media_type=upstream.headers.get("content-type", "text/event-stream"),
+					headers={"x-local-router-model": model_id},
+				)
+
+			resp = await self._client.post(url, json=body)
+			return Response(
+				resp.content,
+				status_code=resp.status_code,
+				media_type=resp.headers.get("content-type", "application/json"),
+				headers={"x-local-router-model": model_id},
+			)
+		finally:
+			release()
+
+
+# ── app ─────────────────────────────────────────────────────────────────────
+
+
+def build_app(
+	cfg: RouterConfig,
+	*,
+	systemctl: SystemctlFn | None = None,
+	health: HealthFn | None = None,
+	client: httpx.AsyncClient | None = None,
+) -> Starlette:
+	router = LocalRouter(cfg, systemctl=systemctl, health=health, client=client)
+	owns_client = client is None
+
+	async def healthz(_request: Request) -> JSONResponse:
+		return JSONResponse({"ok": True})
+
+	async def models(_request: Request) -> JSONResponse:
+		return JSONResponse(await router.catalog())
+
+	async def status(_request: Request) -> JSONResponse:
+		return JSONResponse(router.status())
+
+	async def chat(request: Request) -> Response:
+		try:
+			body = await request.json()
+		except Exception:  # noqa: BLE001
+			return error_response(InvalidRequest("el body no es JSON"))
+		if not isinstance(body, dict):
+			return error_response(InvalidRequest("el body debe ser un objeto JSON"))
+		try:
+			return await router.proxy_chat(body)
+		except RouterError as exc:
+			LOG.info("chat %s -> %d %s", body.get("model"), exc.status, exc.code)
+			return error_response(exc)
+		except Exception as exc:  # noqa: BLE001
+			LOG.exception("fallo inesperado en /v1/chat/completions")
+			return error_response(RouterError(f"fallo interno: {exc}"))
+
+	@contextlib.asynccontextmanager
+	async def lifespan(_app: Starlette):
+		if router._client is None:
+			router._client = httpx.AsyncClient(
+				timeout=httpx.Timeout(connect=10.0, read=None, write=60.0, pool=60.0),
+				limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+			)
+		await router.adopt_existing()
+		try:
+			yield
+		finally:
+			if owns_client and router._client is not None:
+				await router._client.aclose()
+
+	return Starlette(
+		routes=[
+			Route("/healthz", healthz, methods=["GET"]),
+			Route("/v1/models", models, methods=["GET"]),
+			Route("/status", status, methods=["GET"]),
+			Route("/v1/chat/completions", chat, methods=["POST"]),
+		],
+		lifespan=lifespan,
+	)
+
+
+# ── CLI ─────────────────────────────────────────────────────────────────────
+
+
+def main(argv: list[str] | None = None) -> int:
+	parser = argparse.ArgumentParser(description="Router local de modelos (S-06 PoC)")
+	parser.add_argument("--config", default=str(DEFAULT_CONFIG))
+	parser.add_argument("--check", action="store_true", help="valida la config y sale")
+	args = parser.parse_args(argv)
+
+	logging.basicConfig(
+		level=logging.INFO,
+		format="%(asctime)s %(levelname)s %(name)s %(message)s",
+	)
+
+	try:
+		cfg = load_config(Path(args.config))
+	except (OSError, ValueError, SystemExit) as exc:
+		LOG.error("config inválida: %s", exc)
+		return 2
+
+	if args.check:
+		print(
+			json.dumps(
+				{
+					"listen": f"{cfg.host}:{cfg.port}",
+					"default_model": cfg.default_model,
+					"models": {
+						mid: {"unit": spec.unit, "port": spec.port, "context": spec.context}
+						for mid, spec in cfg.models.items()
+					},
+				},
+				ensure_ascii=False,
+				indent=2,
+			)
+		)
+		return 0
+
+	LOG.info(
+		"router en http://%s:%d · modelos: %s",
+		cfg.host,
+		cfg.port,
+		", ".join(cfg.models),
+	)
+	uvicorn.run(build_app(cfg), host=cfg.host, port=cfg.port, log_level="info")
+	return 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

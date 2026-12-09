@@ -1,0 +1,26 @@
+{
+  "listen": {"host": "127.0.0.1", "port": 8780},
+  "default_model": "qwen4-35b-a3b-ud-iq2_xs",
+  "idle_timeout_s": 30,
+  "load_timeout_s": 240,
+  "models": {
+    "qwen4-35b-a3b-ud-iq2_xs": {
+      "unit": "polystrata-qwen4.service",
+      "port": 8080,
+      "context": 262144,
+      "display_name": "Qwen4 35B-A3B · IQ2_XS"
+    },
+    "inkling-2-mini-ud-q3_k_xl": {
+      "unit": "polystrata-inkling.service",
+      "port": 8081,
+      "context": 65536,
+      "display_name": "Inkling 2 Mini · UD-Q3_K_XL"
+    },
+    "gemma-4-26b-a4b-qat-ud-q4_k_xl": {
+      "unit": "polystrata-gemma.service",
+      "port": 8082,
+      "context": 32768,
+      "display_name": "Gemma 4 26B-A4B · QAT-UD-Q4_K_XL"
+    }
+  }
+}
