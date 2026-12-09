@@ -26,7 +26,9 @@ RUN apt-get update \
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
  && /root/.local/bin/uv python install 3.12 \
- && /root/.local/bin/uv venv /opt/py --python 3.12
+ && /root/.local/bin/uv venv /opt/py --python 3.12 \
+ && ln -sf /root/.local/bin/uv /usr/local/bin/uv \
+ && ln -sf /root/.local/bin/uvx /usr/local/bin/uvx
 
 # Dependencias del sandbox: es un banco de pruebas, no la instalación completa.
 # Aquí sólo lo que el kernel necesita para arrancar y hablar con Qdrant/MCP.

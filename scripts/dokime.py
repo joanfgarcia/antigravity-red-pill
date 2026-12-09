@@ -930,6 +930,18 @@ def up(args: argparse.Namespace) -> int:
 	if not qdrant_created and not _is_running(QDRANT):
 		run([RUNTIME, "start", QDRANT])
 
+	# uv vive en /root/.local/bin (imagen) y la caja corre como `dokime`: se copia
+	# a /usr/local/bin (PATH) en cada up; el Containerfile lo hará permanente.
+	run(
+		[
+			RUNTIME, "exec", "--user", "0", NAME, "sh", "-lc",
+			"cp -f /root/.local/bin/uv /usr/local/bin/uv 2>/dev/null; "
+			"cp -f /root/.local/bin/uvx /usr/local/bin/uvx 2>/dev/null; "
+			"chmod 755 /usr/local/bin/uv /usr/local/bin/uvx 2>/dev/null || true",
+		],
+		stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+	)
+
 	# Permisos del worktree rw (si toca) y red de salida según la config.
 	_grant_kernel_acl()
 	if KERNEL_RW:
