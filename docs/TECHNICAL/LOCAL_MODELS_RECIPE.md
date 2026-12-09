@@ -143,6 +143,27 @@ El effort es **por petición**: se puede exponer como variante del modelo, no
 necesita una entrada de flavor. Falta medir latencia, tokens de razonamiento y
 calidad por nivel.
 
+### Tope del pensamiento (`reasoning_budget_tokens`)
+
+Con Gemma `on` y sin tope, el servidor calcula el presupuesto de pensamiento
+como `contexto − prompt` (en una sesión de ~33k eso son 97.907 tokens) y el
+modelo puede divagar minutos sin que el cliente vea nada: el `reasoning_content`
+no se pinta y la UI parece colgada. La salida es un tope por petición:
+
+```
+"reasoning_budget_tokens": 512     # el servidor cierra el think y responde
+```
+
+Probado con Gemma 128K (`max_tokens` 2048): 512 de pensamiento → respuesta en
+~4-5 s; sin tope, el servidor deja ~6.144 y la espera crece a decenas de
+segundos. Niveles medidos en el selector: **512** (charla rápida), **1.536**
+(equilibrio), **4.096** (análisis) y **sin tope** (deja al servidor; la respuesta
+con razonamiento largo es buena y coherente, pero no hay garantía de latencia).
+El nombre del campo es de PolyStrata; las variantes `thinking_budget` /
+`thinking_token_budget` también se aceptan.
+
+Sigue pendiente la matriz de effort por modelo (latencia y calidad por nivel).
+
 ## Cómo reproducirlo
 
 Instalación con PolyStrata (sin arrancar el servidor):

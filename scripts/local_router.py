@@ -113,6 +113,10 @@ class ModelSpec:
 	# Ficha para el plugin del IDE (capacidades, effort, licencia, roles...).
 	# El router no la interpreta: la publica tal cual en /v1/models.
 	card: dict[str, Any] = field(default_factory=dict)
+	# Campos que el router añade al body si el cliente no los trae. Sirve para
+	# variantes por petición (p. ej. `reasoning_budget_tokens`) sin duplicar
+	# unidad, puerto ni KV: varios ids pueden compartir `unit` y `port`.
+	inject: dict[str, Any] = field(default_factory=dict)
 
 	@property
 	def v1(self) -> str:
@@ -143,7 +147,7 @@ def load_config(path: Path) -> RouterConfig:
 		raise SystemExit(f"{path}: faltan modelos en `models`")
 
 	models: dict[str, ModelSpec] = {}
-	ports: set[int] = set()
+	ports: dict[int, str] = {}
 	for mid, item in models_raw.items():
 		if not isinstance(item, dict):
 			raise SystemExit(f"{path}: modelo {mid} inválido")
@@ -152,12 +156,18 @@ def load_config(path: Path) -> RouterConfig:
 		context = int(item.get("context") or item.get("context_length") or 0)
 		if not unit or not mport or not context:
 			raise SystemExit(f"{path}: modelo {mid} necesita unit, port y context")
-		if mport in ports:
-			raise SystemExit(f"{path}: puerto {mport} repetido")
-		ports.add(mport)
+		if mport in ports and ports[mport] != unit:
+			raise SystemExit(
+				f"{path}: puerto {mport} repetido por unidades distintas "
+				f"({ports[mport]} y {unit})"
+			)
+		ports[mport] = unit
 		card = item.get("card") or {}
 		if not isinstance(card, dict):
 			raise SystemExit(f"{path}: modelo {mid}: `card` debe ser un objeto")
+		inject = item.get("inject") or {}
+		if not isinstance(inject, dict):
+			raise SystemExit(f"{path}: modelo {mid}: `inject` debe ser un objeto")
 		models[mid] = ModelSpec(
 			id=mid,
 			unit=unit,
@@ -166,6 +176,7 @@ def load_config(path: Path) -> RouterConfig:
 			display_name=str(item.get("display_name") or mid),
 			model_name=str(item.get("model_name") or mid),
 			card=card,
+			inject=inject,
 		)
 
 	default = str(raw.get("default_model") or next(iter(models)))
@@ -305,11 +316,14 @@ class LocalRouter:
 	# ── ciclo de vida de los modelos ────────────────────────────────────
 
 	async def _wait_idle(self, model_id: str) -> None:
+		# Las peticiones se cuentan por id del cliente, pero lo que no puede
+		# cortarse es el proceso: se suma todo lo que comparte unidad.
+		unit = self.cfg.models[model_id].unit
+		ids = [mid for mid, spec in self.cfg.models.items() if spec.unit == unit]
 		timeout = max(0.0, self.cfg.idle_timeout_s)
 		deadline = time.monotonic() + timeout
-		while self.active_requests.get(model_id, 0) > 0:
+		while (n := sum(self.active_requests.get(mid, 0) for mid in ids)) > 0:
 			if time.monotonic() >= deadline:
-				n = self.active_requests.get(model_id, 0)
 				raise ModelBusy(f"{model_id} tiene {n} petición(es) en vuelo; no se cambia")
 			await asyncio.sleep(0.2)
 
@@ -327,10 +341,12 @@ class LocalRouter:
 
 		No basta con mirar el puerto: una unidad puede estar `active` en systemd
 		todavía cargando y luego robar VRAM al destino. Se para por systemd y se
-		espera a que el puerto se cierre.
+		espera a que el puerto se cierre. Las entradas que comparten unidad con
+		`keep` (variantes por `inject`) no se tocan.
 		"""
+		keep_unit = self.cfg.models[keep].unit
 		for mid, spec in self.cfg.models.items():
-			if mid == keep:
+			if mid == keep or spec.unit == keep_unit:
 				continue
 			self._systemctl("stop", spec.unit)
 			deadline = time.monotonic() + 30.0
@@ -351,6 +367,13 @@ class LocalRouter:
 			f"{spec.id} no quedó listo en {int(self.cfg.load_timeout_s)}s ({spec.unit})"
 		)
 
+	async def _same_unit_running(self, spec: ModelSpec) -> bool:
+		"""True si la unidad que sirve `spec` ya está arriba (otra variante del mismo proceso)."""
+		current = self.cfg.models.get(self.active_model or "")
+		if current is None or current.unit != spec.unit:
+			return False
+		return await self._healthy(spec)
+
 	async def ensure_model(self, model_id: str) -> ModelSpec:
 		spec = self.cfg.models.get(model_id)
 		if spec is None:
@@ -358,11 +381,19 @@ class LocalRouter:
 
 		if self.active_model == model_id and await self._healthy(spec):
 			return spec
+		# Varios ids pueden compartir unidad (variantes por `inject`): cambiar
+		# entre ellos no es un switch, es solo otro body sobre el mismo proceso.
+		if await self._same_unit_running(spec):
+			self.active_model = model_id
+			return spec
 
 		async with self._switch_lock:
 			switch_started = time.monotonic()
 			# Otra petición pudo cargarlo mientras esperábamos el lock.
 			if self.active_model == model_id and await self._healthy(spec):
+				return spec
+			if await self._same_unit_running(spec):
+				self.active_model = model_id
 				return spec
 
 			current = self.active_model
@@ -403,6 +434,15 @@ class LocalRouter:
 		model_id = str(body.get("model") or self.cfg.default_model)
 		spec = await self.ensure_model(model_id)
 
+		# Variantes por petición (`inject`): el router rellena lo que el cliente
+		# no trae; lo que el cliente manda siempre gana.
+		if spec.inject:
+			body = {**spec.inject, **body}
+		# Varias entradas pueden compartir proceso: el backend conoce su
+		# `model_name`, no el id de la variante.
+		if spec.model_name and body.get("model") != spec.model_name:
+			body["model"] = spec.model_name
+
 		self.active_requests[model_id] += 1
 		released = False
 
@@ -414,6 +454,7 @@ class LocalRouter:
 
 		url = f"{spec.v1}/chat/completions"
 		stream = bool(body.get("stream"))
+		handed_off = False  # el stream se libera al cerrarse, no al devolverlo
 		try:
 			assert self._client is not None  # lo crea `build_app` si falta
 			if stream:
@@ -437,6 +478,7 @@ class LocalRouter:
 							await upstream.aclose()
 						release()
 
+				handed_off = True
 				return StreamingResponse(
 					relay(),
 					status_code=upstream.status_code,
@@ -452,7 +494,8 @@ class LocalRouter:
 				headers={"x-local-router-model": model_id},
 			)
 		finally:
-			release()
+			if not handed_off:
+				release()
 
 
 # ── app ─────────────────────────────────────────────────────────────────────

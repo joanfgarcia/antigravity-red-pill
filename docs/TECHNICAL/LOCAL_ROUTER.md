@@ -35,7 +35,7 @@ OpenCode / Pi
 | Pieza | Ruta |
 |---|---|
 | Router | `scripts/local_router.py` |
-| Tests | `tests/test_local_router.py` (10) |
+| Tests | `tests/test_local_router.py` (15) |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
 
@@ -57,16 +57,19 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
       "context": 131072,
       "model_name": "<nombre-que-publica-el-servidor>",
       "display_name": "<nombre legible>",
-      "card": {"capabilities": {"tools": true}, "flavor": {"kv": "dense"}}
+      "card": {"capabilities": {"tools": true}, "flavor": {"kv": "dense"}},
+      "inject": {"reasoning_budget_tokens": 1536}
     }
   }
 }
 ```
 
 - `model_name` es el id que devuelve el backend en `/v1/models`. Los **flavors**
-  de un mismo modelo comparten `model_name`; el `id` del flavor es lo que elige
-  el cliente.
+  y las variantes de un mismo modelo comparten `model_name`; el `id` del flavor
+  o de la variante es lo que elige el cliente.
 - `card` es la ficha que se publica en `/v1/models`; el router no la interpreta.
+- `inject` (opcional) son campos que el router añade al body **si el cliente no
+  los trae**; lo que manda el cliente siempre gana. Ver *Variantes por petición*.
 
 ## Endpoints
 
@@ -93,8 +96,9 @@ curl -s http://127.0.0.1:8780/status | python3 -m json.tool
 3. Si sigue ocupado, `409 model_busy` con `Retry-After`. **Nunca se corta una
    generación en curso.**
 4. Si está idle: se paran **todas** las demás unidades del catálogo (no solo la
-   activa), se arranca la destino y se sondea `/v1/models` hasta
-   `load_timeout_s` (240 s).
+   activa, salvo las que comparten unidad con la destino), se arranca el modelo
+   y se sondea `/v1/models` hasta `load_timeout_s` (240 s). Cambiar entre
+   variantes de la misma unidad no para nada: solo cambia el body.
 5. `502 backend_unavailable` si no arranca; `504 load_timeout` si no queda
    listo; `400 unknown_model` si el id no está en el catálogo.
 
@@ -122,6 +126,35 @@ El contexto y el KV no se cambian por request. Cada combinación **medida** es u
 entrada de flavor; no se publican combinaciones teóricas. La convención y las
 fichas medidas están en [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
 
+## Variantes por petición (`inject`)
+
+Un parámetro de petición (p. ej. `reasoning_budget_tokens`) se puede exponer como
+**varias entradas del catálogo que comparten unidad y puerto**. No son flavors:
+no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
+
+```json
+"models": {
+  "gemma": {
+    "unit": "polystrata-gemma.service", "port": 8082, "context": 131072,
+    "model_name": "gemma-4-26b-a4b-qat-ud-q4_k_xl",
+    "inject": {"reasoning_budget_tokens": 1536}
+  },
+  "gemma-low": {
+    "unit": "polystrata-gemma.service", "port": 8082, "context": 131072,
+    "model_name": "gemma-4-26b-a4b-qat-ud-q4_k_xl",
+    "inject": {"reasoning_budget_tokens": 512}
+  }
+}
+```
+
+- El puerto repetido solo se rechaza si cambia la unidad.
+- El id de la variante se traduce a `model_name` antes de proxear.
+- `active_requests` se cuenta por **unidad**: una generación viva en cualquier
+  variante bloquea el cambio de modelo.
+- Se usa cuando el cliente no puede inyectar el campo (OpenCode ignora
+  `variants.settings` con claves que no conoce). Si el cliente puede mandarlo,
+  no hace falta la entrada extra.
+
 ## Añadir un modelo
 
 1. Crea la unidad systemd y su config de motor (puerto propio).
@@ -138,7 +171,9 @@ fichas medidas están en [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
 ```
 
 Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
-config, ficha y el caso de flavors que comparten `model_name`.
+config, ficha, flavors que comparten `model_name`, `inject` (con el cliente
+ganando), variantes que comparten unidad sin switch, stream contado hasta
+cerrarse y puerto compartido por la misma unidad.
 
 ## Futuro
 

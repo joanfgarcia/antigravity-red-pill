@@ -215,3 +215,142 @@ def test_healthy_flavor_matches_server_model_name():
 			return await router._healthy(spec)
 
 	assert asyncio.run(run()) is True
+
+
+def make_variant_cfg(idle_timeout_s: float = 0.05) -> RouterConfig:
+	"""Tres entradas que comparten unidad y puerto (variantes por `inject`)."""
+	base = dict(unit="gemma.service", port=9003, context=8192, model_name="gemma")
+	models = {
+		"g": ModelSpec("g", inject={"reasoning_budget_tokens": 1536}, **base),
+		"g-low": ModelSpec("g-low", inject={"reasoning_budget_tokens": 512}, **base),
+		"g-xhigh": ModelSpec("g-xhigh", **base),
+	}
+	return RouterConfig(
+		host="127.0.0.1",
+		port=8780,
+		default_model="g",
+		idle_timeout_s=idle_timeout_s,
+		load_timeout_s=1.0,
+		models=models,
+	)
+
+
+def test_inject_fills_missing_and_client_wins():
+	"""`inject` rellena el body; lo que manda el cliente no se toca."""
+	bodies: list[dict] = []
+
+	def handler(request: httpx.Request):
+		if request.method == "GET":
+			return httpx.Response(200, json={"data": [{"id": "gemma"}]})
+		bodies.append(json.loads(request.content))
+		return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+	async def run():
+		async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+			router = LocalRouter(make_variant_cfg(), systemctl=lambda *a: True, client=client)
+			router.active_model = "g"
+			await router.proxy_chat({"model": "g", "messages": []})
+			await router.proxy_chat(
+				{"model": "g", "messages": [], "reasoning_budget_tokens": 700}
+			)
+			await router.proxy_chat({"model": "g-xhigh", "messages": []})
+
+	asyncio.run(run())
+
+	assert bodies[0]["reasoning_budget_tokens"] == 1536
+	assert bodies[1]["reasoning_budget_tokens"] == 700
+	assert "reasoning_budget_tokens" not in bodies[2]
+	assert bodies[0]["model"] == "gemma"
+
+
+def test_variants_share_unit_without_switch():
+	"""Cambiar de variante no para ni arranca la unidad compartida."""
+	cfg = make_variant_cfg()
+	calls: list[tuple[str, ...]] = []
+
+	async def health(_spec):
+		return True
+
+	router = LocalRouter(
+		cfg, systemctl=lambda *a: calls.append(a) or True, health=health
+	)
+	router.active_model = "g"
+
+	spec = asyncio.run(router.ensure_model("g-low"))
+
+	assert spec.id == "g-low"
+	assert router.active_model == "g-low"
+	assert calls == []
+
+
+def test_stream_stays_counted_until_closed():
+	"""Con `stream=true` la petición cuenta hasta cerrar el stream."""
+
+	def handler(request: httpx.Request):
+		if request.method == "GET":
+			return httpx.Response(200, json={"data": [{"id": "m1"}]})
+
+		async def chunks():
+			yield b"data: hi\n\n"
+			yield b"data: [DONE]\n\n"
+
+		return httpx.Response(200, content=chunks())
+
+	async def run():
+		async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+			router = LocalRouter(make_cfg(), systemctl=lambda *a: True, client=client)
+			router.active_model = "m1"
+			resp = await router.proxy_chat({"model": "m1", "stream": True})
+			in_flight = router.active_requests["m1"]
+			chunks = [chunk async for chunk in resp.body_iterator]
+			return router, in_flight, b"".join(chunks)
+
+	router, in_flight, payload = asyncio.run(run())
+	assert in_flight == 1
+	assert payload.startswith(b"data: hi")
+	assert router.active_requests["m1"] == 0
+
+
+def test_load_config_allows_shared_port_between_variants(tmp_path):
+	path = tmp_path / "router.json"
+	path.write_text(
+		json.dumps(
+			{
+				"default_model": "g",
+				"models": {
+					"g": {"unit": "gemma.service", "port": 9003, "context": 8192},
+					"g-low": {
+						"unit": "gemma.service",
+						"port": 9003,
+						"context": 8192,
+						"inject": {"reasoning_budget_tokens": 512},
+					},
+				},
+			}
+		),
+		encoding="utf-8",
+	)
+
+	cfg = load_config(path)
+
+	assert cfg.models["g-low"].inject == {"reasoning_budget_tokens": 512}
+	assert cfg.models["g"].inject == {}
+
+
+def test_load_config_rejects_same_port_different_unit(tmp_path):
+	path = tmp_path / "router.json"
+	path.write_text(
+		json.dumps(
+			{
+				"default_model": "a",
+				"models": {
+					"a": {"unit": "a.service", "port": 9003, "context": 1024},
+					"b": {"unit": "b.service", "port": 9003, "context": 1024},
+				},
+			}
+		),
+		encoding="utf-8",
+	)
+
+	with pytest.raises(SystemExit):
+		load_config(path)
