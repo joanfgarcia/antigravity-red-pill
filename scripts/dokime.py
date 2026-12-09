@@ -14,11 +14,11 @@ Subcomandos:
 		dokime.py desk …     intercambio con el alma: `path`, `ls`, `put`, `get`
 
 `update` es el que mantiene el banco al día: sincroniza el **worktree dedicado**
-que se monta `:ro` en `/src/red-pill`, recrea el contenedor si sus montajes se
-quedaron viejos, y re-siembra la identidad (`red-pill seed` + anclas de pi) para
-que el alma no arranque con textos de la versión anterior. `up` re-siembra
-también, salvo `--no-seed`: es idempotente y es lo que garantiza que un arranque
-nunca mida semillas viejas.
+que se monta en `/src/red-pill` (`:ro` por defecto; rw con `DOKIME_KERNEL_RW=1`),
+recrea el contenedor si sus montajes se quedaron viejos, y re-siembra la identidad
+(`red-pill seed` + anclas de pi) para que el alma no arranque con textos de la
+versión anterior. `up` re-siembra también, salvo `--no-seed`: es idempotente y es
+lo que garantiza que un arranque nunca mida semillas viejas.
 
 El **desk** (`AGENT_CORE_DIR`) es ahora un directorio del HOST montado en
 `/srv/dokime/desk`: lo que el alma escriba se lee desde aquí, y lo que dejes en
@@ -28,13 +28,14 @@ Decisiones que este script materializa (ver DOKIME.md):
 
 - **Worktree dedicado, no el checkout del Operador.** El kernel que se mide es
 	un worktree propio (`~/.local/share/dokime/kernel/<caja>`) que `update`
-	sincroniza. Se monta SIEMPRE `:ro`, que es lo que impide reescribir refs del
-	repo del Operador: `preflight` verifica que `.git` no sea escribible dentro.
-	Sin worktree creado, se sigue montando este checkout (comportamiento legado).
-- **Sin compose.** El toggle de red en caliente (`network connect/disconnect`) no
-	es expresable en compose, y la red es parte del contrato de aislamiento.
-- **El modelo NO vive aquí.** `llama-server` corre en el host con GPU; el
-	contenedor lo alcanza por una red interna (sin internet) en la IP del puente.
+	sincroniza. Se monta `:ro` por defecto; `DOKIME_KERNEL_RW=1` (Titanium) lo
+	monta rw y deja el `.git` común del Operador `:ro`, con `objects` y el
+	metadato del worktree rw para que `git add`/`commit` funcionen. `preflight`
+	comprueba el modo. Sin worktree creado, se sigue montando este checkout.
+- **Red por caja.** `DOKIME_EGRESS=on` conecta la red de salida al arrancar
+	(búsquedas); `none` deja el sandbox aislado. `net on|off` la cambia en caliente.
+- **El modelo NO vive aquí.** `llama-server` corre como contenedor hermano con
+	GPU; el alma lo alcanza por la red interna, separada de la de salida.
 - **Sin secretos en la imagen.** Las claves se montan sólo con la red encendida.
 """
 
@@ -137,6 +138,14 @@ LLAMA_PARALLEL = int(os.getenv("DOKIME_PARALLEL", "1"))
 # modelo corría a 0.8, y el 4B se iba de exploración en el bucle de tools.
 LLAMA_EXTRA = os.getenv("DOKIME_LLAMA_EXTRA", "").split()
 
+# ── forma de la caja (por alma) ─────────────────────────────────────────────
+# `kernel_rw`: el worktree `/src/red-pill` se monta escribible (Titanium) para
+# que el alma pueda editar; Dokimé lo monta `:ro`. `egress`: `on` conecta la red
+# de salida al nacer (búsquedas); `none` la deja aislada. Ambas viven en la
+# config de cada caja, no en el código: otra alma es otra entrada en boxes/.
+KERNEL_RW = os.getenv("DOKIME_KERNEL_RW", "0").strip().lower() in ("1", "true", "yes", "on")
+EGRESS = os.getenv("DOKIME_EGRESS", "none").strip().lower()
+
 # Compactación de pi: los defaults (reserveTokens 16384, keepRecentTokens 20000) son
 # para ventanas enormes. Con 16k, el umbral queda en 0: no compacta, el prompt se pasa
 # y cada reintento arrastra otro mensaje de usuario hasta el bucle.
@@ -187,7 +196,7 @@ def _exists(kind: str, name: str) -> bool:
 	return subprocess.run([RUNTIME, kind, "exists", name], capture_output=True, check=False).returncode == 0
 
 
-# ── kernel del banco (worktree dedicado, montado :ro) ───────────────────────
+# ── kernel del banco (worktree dedicado, montado :ro o rw según la caja) ────
 
 
 def _git(*args: str, cwd: object = None) -> subprocess.CompletedProcess:
@@ -246,12 +255,29 @@ def _mounts_of(name: str) -> dict:
 		return {}
 
 
+def _extra_mounts() -> list[tuple[str, str, bool]]:
+	"""`DOKIME_EXTRA_MOUNTS` como (origen, destino, rw). El formato es el de `-v`."""
+	out: list[tuple[str, str, bool]] = []
+	for spec in (os.getenv("DOKIME_EXTRA_MOUNTS") or "").split(","):
+		spec = spec.strip()
+		if not spec:
+			continue
+		parts = spec.split(":")
+		if len(parts) < 2:
+			continue
+		src, dst = parts[0], parts[1]
+		mode = parts[2].strip().lower() if len(parts) > 2 else "rw"
+		out.append((src, dst, mode != "ro"))
+	return out
+
+
 def _mounts_need_refresh() -> list[str]:
 	"""Motivos por los que la caja vigente NO apunta ya a lo que toca (lista vacía = bien).
 
-	Los montajes se congelan al crear el contenedor: actualizar el worktree o mover
-	el desk sin recrear la caja deja al alma leyendo el árbol viejo, y el bench
-	mediría una versión que ya no es. Se compara SIEMPRE por ruta real.
+	Los montajes se congelan al crear el contenedor: actualizar el worktree, mover
+	el desk o cambiar `ro`↔`rw` sin recrear la caja deja al alma leyendo el árbol
+	viejo, y el bench mediría una versión que ya no es. Se compara SIEMPRE por
+	ruta real y por modo de escritura.
 	"""
 	if not _exists("container", NAME):
 		return []
@@ -262,11 +288,21 @@ def _mounts_need_refresh() -> list[str]:
 		reasons.append("/src/red-pill no está montado")
 	elif os.path.realpath(kernel.get("Source") or "") != os.path.realpath(_kernel_source()):
 		reasons.append(f"/src/red-pill apunta a {kernel.get('Source')} y debería a {_kernel_source()}")
+	elif bool(kernel.get("RW")) != KERNEL_RW:
+		reasons.append(f"/src/red-pill está {'rw' if kernel.get('RW') else 'ro'} y debería estar {'rw' if KERNEL_RW else 'ro'}")
 	desk = mounts.get(DESK_MOUNT)
 	if desk is None:
 		reasons.append(f"{DESK_MOUNT} no está montado (el desk vive dentro del volumen, no en el host)")
 	elif os.path.realpath(desk.get("Source") or "") != os.path.realpath(DESK_HOST):
 		reasons.append(f"{DESK_MOUNT} apunta a {desk.get('Source')} y debería a {DESK_HOST}")
+	for src, dst, rw in _extra_mounts():
+		m = mounts.get(dst)
+		if m is None:
+			reasons.append(f"{dst} no está montado (debería a {src})")
+		elif os.path.realpath(m.get("Source") or "") != os.path.realpath(src):
+			reasons.append(f"{dst} apunta a {m.get('Source')} y debería a {src}")
+		elif bool(m.get("RW")) != rw:
+			reasons.append(f"{dst} está {'rw' if m.get('RW') else 'ro'} y debería estar {'rw' if rw else 'ro'}")
 	return reasons
 
 
@@ -333,6 +369,117 @@ def _grant_desk_acl() -> None:
 			return
 
 
+def _grant_kernel_acl() -> None:
+	"""Si la caja monta su worktree rw, da al uid del alma permiso de escritura.
+
+	El árbol es del Operador (uid 1000); el alma es uid 1001 en la imagen y cae en
+	un subuid del host. Sin esta ACL, el mount rw no sirve de nada: el proceso no
+	puede escribir los ficheros. Se aplica al worktree y a los metadatos/objetos
+	del git que hacen falta para `git add`/`commit`; el `.git` común sigue :ro.
+	"""
+	if not KERNEL_RW or not KERNEL_WORKTREE.is_dir():
+		return
+	uid = _agent_uid_on_host()
+	if uid is None or uid == os.getuid():
+		return
+
+	def resolved(raw: str) -> Path | None:
+		if not raw:
+			return None
+		path = Path(raw)
+		return path if path.is_absolute() else (KERNEL_WORKTREE / path)
+
+	gitdir = resolved(_git("rev-parse", "--git-dir", cwd=KERNEL_WORKTREE).stdout.strip())
+	common = resolved(_git("rev-parse", "--git-common-dir", cwd=KERNEL_WORKTREE).stdout.strip())
+	paths = [KERNEL_WORKTREE, gitdir, (common / "objects") if common else None]
+	seen: set[str] = set()
+	for path in paths:
+		if path is None or not path.exists():
+			continue
+		key = str(path.resolve())
+		if key in seen:
+			continue
+		seen.add(key)
+		result = subprocess.run(
+			["setfacl", "-R", "-m", f"u:{uid}:rwx", str(path)],
+			capture_output=True, text=True, check=False,
+		)
+		if result.returncode != 0:
+			print(
+				f"[dokime] aviso: {path} sin ACL de escritura ({result.stderr.strip() or 'setfacl no disponible'}); "
+				"el worktree rw no será editable por el alma",
+				file=sys.stderr,
+			)
+	# Default ACL en directorios: los ficheros que cree el alma ya nacen con el
+	# permiso del Operador, y al revés. En ficheros no aplica; se ignora.
+	for path in list(seen):
+		if Path(path).is_dir():
+			subprocess.run(
+				["setfacl", "-R", "-d", "-m", f"u:{uid}:rwx", path],
+				capture_output=True, text=True, check=False,
+			)
+
+
+def _kernel_git_mounts() -> list[str]:
+	"""Montajes extra para que `git` funcione dentro de un worktree rw.
+
+	El `.git` del worktree es un fichero que apunta al `.git` común del Operador.
+	Se monta el común :ro (refs, hooks, config) y, encima, el metadato del
+	worktree y `objects` rw: el alma puede `git add`/`commit`, pero no reescribir
+	las refs del repo del Operador.
+	"""
+	if not KERNEL_RW or not _is_kernel_worktree():
+		return []
+
+	def resolved(raw: str) -> Path | None:
+		if not raw:
+			return None
+		path = Path(raw)
+		return path if path.is_absolute() else (KERNEL_WORKTREE / path)
+
+	gitdir = resolved(_git("rev-parse", "--git-dir", cwd=KERNEL_WORKTREE).stdout.strip())
+	common = resolved(_git("rev-parse", "--git-common-dir", cwd=KERNEL_WORKTREE).stdout.strip())
+	out: list[str] = []
+	if common and common.is_dir():
+		out += ["-v", f"{common}:{common}:ro"]
+	if gitdir and gitdir.is_dir():
+		out += ["-v", f"{gitdir}:{gitdir}:rw"]
+	if common and (common / "objects").is_dir():
+		out += ["-v", f"{common / 'objects'}:{common / 'objects'}:rw"]
+	return out
+
+
+def _network_connected() -> bool:
+	"""¿Está la caja conectada a la red de salida? False si no existe o no se sabe."""
+	if not _exists("container", NAME):
+		return False
+	out = subprocess.run(
+		[RUNTIME, "inspect", NAME, "--format", "{{json .NetworkSettings.Networks}}"],
+		capture_output=True, text=True, check=False,
+	)
+	if out.returncode != 0:
+		return False
+	try:
+		return NET_EGRESS in json.loads(out.stdout or "{}")
+	except Exception:  # noqa: BLE001 — un inspect raro no debe tumbar el estado
+		return False
+
+
+def _apply_egress() -> None:
+	"""Alinea la red de salida con `EGRESS` (on/none) sin preguntar."""
+	want = EGRESS in ("on", "1", "true", "yes")
+	connected = _network_connected()
+	if want and not connected:
+		run([RUNTIME, "network", "connect", NET_EGRESS, NAME])
+		print(f"+ egress: {NET_EGRESS} conectada")
+	elif not want and connected:
+		run(
+			[RUNTIME, "network", "disconnect", NET_EGRESS, NAME],
+			stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+		)
+		print(f"+ egress: {NET_EGRESS} desconectada")
+
+
 def _ensure_desk() -> None:
 	"""Crea el despacho del host con sus dos buzones. Idempotente.
 
@@ -370,7 +517,8 @@ def _box_config() -> dict:
 		# instalación estándar sin rol; Dokimé nace con `worker` y su identidad mínima.
 		"role": os.getenv("DOKIME_ROLE", "none"),
 		"capability": os.getenv("DOKIME_CAPABILITY", "local-4b-64k"),
-		"egress": os.getenv("DOKIME_EGRESS", "none"),
+		"egress": EGRESS,
+		"kernel_rw": KERNEL_RW,
 		"agent_name": os.getenv("DOKIME_AGENT_NAME", "Dokimé" if BOX == "dokime" else BOX.capitalize()),
 		"embedding_model": os.getenv("DOKIME_EMBEDDING_MODEL") or "",
 		"extra_mounts": os.getenv("DOKIME_EXTRA_MOUNTS") or "",
@@ -404,6 +552,7 @@ def _adopt_box_config() -> None:
 		return
 	global LLAMA_MODEL, LLAMA_CTX, LLAMA_ALIAS, LLAMA_KV_TYPE, LLAMA_GPU
 	global LLAMA_THREADS, LLAMA_REASONING, LLAMA_REASONING_BUDGET, LLAMA_PARALLEL
+	global KERNEL_RW, EGRESS
 	if "DOKIME_MODEL" not in os.environ and saved.get("model"):
 		LLAMA_MODEL = saved["model"]
 	if "DOKIME_CTX" not in os.environ and saved.get("ctx"):
@@ -422,11 +571,18 @@ def _adopt_box_config() -> None:
 		LLAMA_REASONING_BUDGET = int(saved["reasoning_budget"])
 	if "DOKIME_PARALLEL" not in os.environ and saved.get("parallel"):
 		LLAMA_PARALLEL = int(saved["parallel"])
+	if "DOKIME_KERNEL_RW" not in os.environ and "kernel_rw" in saved:
+		KERNEL_RW = bool(saved["kernel_rw"])
+	if "DOKIME_EGRESS" not in os.environ and saved.get("egress"):
+		EGRESS = str(saved["egress"]).strip().lower()
+	os.environ.setdefault("DOKIME_KERNEL_RW", "1" if KERNEL_RW else "0")
+	os.environ.setdefault("DOKIME_EGRESS", EGRESS)
 	# Variables que se leen con `os.getenv` al montar/crear: se rellenan en el
 	# entorno del proceso para que el resto del código no sepa de dónde vienen.
 	for key, value in (
 		("DOKIME_IDENTITY_MODE", saved.get("identity_mode")),
 		("DOKIME_ROLE", saved.get("role")),
+		("DOKIME_CAPABILITY", saved.get("capability")),
 		("DOKIME_AGENT_NAME", saved.get("agent_name")),
 		("DOKIME_EMBEDDING_MODEL", saved.get("embedding_model") or None),
 		("DOKIME_EXTRA_MOUNTS", saved.get("extra_mounts") or None),
@@ -475,6 +631,7 @@ def _import_box_config() -> bool:
 		"role": env.get("REDPILL_ROLE", "none"),
 		"capability": env.get("REDPILL_CAPABILITY", "local-4b-64k"),
 		"egress": env.get("REDPILL_EGRESS", "none"),
+		"kernel_rw": bool(next((m.get("RW") for m in alma.get("Mounts") or [] if m.get("Destination") == "/src/red-pill"), False)),
 		"agent_name": env.get("AGENT_NAME", "Dokimé" if BOX == "dokime" else BOX.capitalize()),
 		"embedding_model": env.get("EMBEDDING_MODEL", ""),
 		"extra_mounts": ",".join(extra),
@@ -655,6 +812,12 @@ def up(args: argparse.Namespace) -> int:
 			# sigue siendo Dokimé con cualquier rol.
 			f"REDPILL_ROLE={os.getenv('DOKIME_ROLE', 'none')}",
 			"-e",
+			f"REDPILL_CAPABILITY={os.getenv('DOKIME_CAPABILITY', 'local-4b-64k')}",
+			"-e",
+			f"REDPILL_EGRESS={EGRESS}",
+			"-e",
+			f"DOKIME_KERNEL_RW={'1' if KERNEL_RW else '0'}",
+			"-e",
 			# El distiller del memento (y cualquier consumidor de llm_endpoint) apunta
 			# al modelo del sandbox, no al de 127.0.0.1:8760 del Operador.
 			"MLX_LM_URL=http://llama:8080",
@@ -707,7 +870,8 @@ def up(args: argparse.Namespace) -> int:
 				"-v",
 				f"{VOLUME}:/srv/dokime",
 				"-v",
-				f"{_kernel_source()}:/src/red-pill:ro",
+				f"{_kernel_source()}:/src/red-pill" + ("" if KERNEL_RW else ":ro"),
+				*_kernel_git_mounts(),
 				*mounts,
 				*env,
 				IMAGE,
@@ -765,6 +929,10 @@ def up(args: argparse.Namespace) -> int:
 		run([RUNTIME, "start", NAME])
 	if not qdrant_created and not _is_running(QDRANT):
 		run([RUNTIME, "start", QDRANT])
+
+	# Permisos del worktree rw (si toca) y red de salida según la config.
+	_grant_kernel_acl()
+	_apply_egress()
 
 	# Modelo: contenedor hermano en la red interna, pesos del host `:ro`.
 	_start_llama()
@@ -1083,6 +1251,10 @@ def update(args: argparse.Namespace) -> int:
 		cambio = "sin cambios" if before == after else "actualizado"
 		print(f"+ kernel: {after[:12]} ({cambio})")
 
+	if _is_running(NAME):
+		_grant_kernel_acl()
+		_apply_egress()
+
 	reasons = _mounts_need_refresh()
 	if args.dry_run:
 		if reasons:
@@ -1117,6 +1289,7 @@ def update(args: argparse.Namespace) -> int:
 
 def status(_: argparse.Namespace) -> int:
 	"""Radiografía de la caja: qué corre, qué árbol se mide y dónde está el desk."""
+	_adopt_box_config()
 	print(f"caja         {BOX} · runtime {RUNTIME} · imagen {IMAGE}")
 	for label, name in (("alma", NAME), ("qdrant", QDRANT), ("modelo", LLAMA_NAME)):
 		state = "no existe" if not _exists("container", name) else ("arriba" if _is_running(name) else "parada")
@@ -1135,6 +1308,10 @@ def status(_: argparse.Namespace) -> int:
 		mode = "ro" if kernel.get("RW") is False else "rw"
 		print(f"{'montado':13s}/src/red-pill ← {kernel.get('Source', '—')} ({mode})")
 		print(f"{'':13s}{DESK_MOUNT} ← {desk_m.get('Source', '—')}")
+	print(
+		f"{'modo':13s}worktree {'rw' if KERNEL_RW else 'ro'} · egress {EGRESS} "
+		f"({'conectada' if _network_connected() else 'desconectada'})"
+	)
 	reasons = _mounts_need_refresh()
 	print(f"{'montajes':13s}{'ok' if not reasons else 'OBSOLETOS · ' + '; '.join(reasons)}")
 	inbox = len(list((DESK_HOST / DESK_INBOX).glob("*"))) if (DESK_HOST / DESK_INBOX).is_dir() else 0

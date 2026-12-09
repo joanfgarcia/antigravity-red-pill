@@ -70,6 +70,32 @@ Variables que importan:
 | `DOKIME_KERNEL_REF` | rama/tag al que `update` sincroniza (defecto: `next`) |
 | `DOKIME_DESK` | despacho del alma en el host (defecto: `~/.local/share/dokime/desk/<caja>`) |
 | `DOKIME_ANCHOR_MODE` | variante del ancla al re-inyectar (`auto`, `prompt`, `hook`) |
+| `DOKIME_KERNEL_RW` | `1`: el worktree `/src/red-pill` se monta escribible (Titanium); por defecto `:ro` (Dokimé) |
+| `DOKIME_EGRESS` | `on`: conecta la red de salida al arrancar (búsquedas); `none`: sandbox aislado |
+
+### Forma de cada caja
+
+La config de cada alma vive en `~/.local/share/dokime/boxes/<caja>.json` y la
+declara quien la crea: modelo, contexto, alias, rol, identidad, `kernel_rw`,
+`egress` y montajes extra. `dokime.py up/update` la adopta; lo que el Operador
+exporte ahora manda sobre lo guardado.
+
+- **Titanium**: `kernel_rw: true`, `egress: on`, Qwen4 `262144`. Puede editar su
+  worktree (`~/.local/share/dokime/kernel/titanium`); el `.git` común del
+  Operador sigue `:ro` y sólo se abren `objects` y el metadato del worktree.
+  Los cambios se revisan desde fuera con `git -C <worktree> diff`.
+- **Dokimé**: `kernel_rw: false`, `egress: on`, su modelo/contexto (Spark 65536).
+  Ve el worktree `:ro`; no puede modificarlo.
+- **Desk**: el volumen persistente es el directorio del host
+  `~/.local/share/dokime/desk/<caja>`, montado en `/srv/dokime/desk` (`inbox`,
+  `outbox` y `notes` para intercambiar ficheros). No es un volumen podman
+  anónimo: el host lo ve y lo usa para revisar/entregar ficheros.
+- **Vista del equipo**: `extra_mounts` incluye `/home/joan/Documents/IA` en
+  `/srv/host/IA:ro` para que el alma lea el mismo árbol de proyectos que el
+  Operador, sin poder escribirlo.
+- **Más almas**: `DOKIME_BOX=<nombre>` + su JSON en `boxes/`; no hay código
+  específico por caja. El runner del bench (`bench_suite.py`) todavía asume
+  `dokime`; se le añadirá `BENCH_BOX` en una rama aparte.
 
 Antes de despertar: `python scripts/dokime.py preflight` (debe salir `0`).
 

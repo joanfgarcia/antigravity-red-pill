@@ -9,8 +9,8 @@ Comprueba las tres direcciones del aislamiento:
 
 1. **Escritura**: cada getter de `core/paths.py` cae dentro de `/srv/dokime`.
 2. **Guard de producción**: `_assert_not_production_dir` aborta con una ruta real.
-3. **Repo del Operador**: montado `:ro` (no se puede escribir `.git` → sin escape
-   por refs/hooks); `git-common-dir` no aplica porque no hay worktree.
+3. **Repo del Operador**: por defecto `:ro`; con `DOKIME_KERNEL_RW=1` el worktree
+   es escribible y el `.git` común sigue `:ro` (sin escape por refs/hooks).
 
 Además: `HOME` dentro del volumen (hay lectores que usan `Path.home()` ignorando
 XDG) y `QDRANT_HOST` apuntando al Qdrant del sandbox.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,10 +76,39 @@ def main() -> int:
 		failures.append(f"HOME -> {home}")
 
 	repo = Path("/src/red-pill")
-	ok_ro = repo.is_dir() and not os.access(repo / ".git", os.W_OK)
-	print(f"{'ok  ' if ok_ro else 'MAL '} {'repo :ro (no escribible)':26s} {repo}")
-	if not ok_ro:
-		failures.append("el repo montado permite escritura en .git")
+	kernel_rw = os.getenv("DOKIME_KERNEL_RW", "0").strip().lower() in ("1", "true", "yes", "on")
+	if kernel_rw:
+		try:
+			probe = repo / ".preflight_write"
+			probe.write_text("ok", encoding="utf-8")
+			probe.unlink()
+			ok_rw = True
+		except OSError:
+			ok_rw = False
+		print(f"{'ok  ' if ok_rw else 'MAL '} {'repo :rw (editable)':26s} {repo}")
+		if not ok_rw:
+			failures.append("el repo no es escribible y la caja se declaró rw")
+		common_path = None
+		try:
+			common = subprocess.run(
+				["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+				capture_output=True, text=True, check=False,
+			).stdout.strip()
+			if common:
+				common_path = Path(common)
+				if not common_path.is_absolute():
+					common_path = (repo / common_path).resolve()
+		except Exception:  # noqa: BLE001
+			common_path = None
+		ok_common = bool(common_path) and common_path.is_dir() and not os.access(common_path, os.W_OK)
+		print(f"{'ok  ' if ok_common else 'MAL '} {'.git común :ro':26s} {common_path or '?'}")
+		if not ok_common:
+			failures.append("el .git común del Operador es escribible desde la caja rw")
+	else:
+		ok_ro = repo.is_dir() and not os.access(repo / ".git", os.W_OK)
+		print(f"{'ok  ' if ok_ro else 'MAL '} {'repo :ro (no escribible)':26s} {repo}")
+		if not ok_ro:
+			failures.append("el repo montado permite escritura en .git")
 
 	# Lectura: las rutas del Operador NO deben existir dentro del sandbox.
 	host_probes = [
@@ -93,7 +123,7 @@ def main() -> int:
 			failures.append(f"ruta del Operador visible dentro: {probe}")
 
 	# Escritura: fuera del volumen no se puede escribir en ningún sitio del host.
-	for dest in ("/home/joan/.probe_dokime", "/etc/probe_dokime", "/srv/probe_dokime"):
+	for dest in ("/home/joan/.probe_dokime", "/etc/probe_dokime", "/srv/probe_dokime", "/srv/host/IA/probe_dokime"):
 		try:
 			Path(dest).write_text("x", encoding="utf-8")
 			print(f"MAL  escritura fuera del volumen: {dest}")

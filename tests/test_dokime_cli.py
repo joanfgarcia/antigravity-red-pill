@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import sys
+from pathlib import Path
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 DOKIME_PATH = os.path.join(REPO_ROOT, "scripts", "dokime.py")
@@ -191,3 +193,48 @@ def test_adopt_box_config_no_pisa_lo_que_el_operador_declara_ahora(tmp_path, mon
 	monkeypatch.setenv("DOKIME_CTX", "16384")
 	dok._adopt_box_config()
 	assert dok.LLAMA_CTX == 16384  # manda lo declarado ahora, no lo guardado
+
+
+def test_box_config_saves_kernel_rw_and_egress(tmp_path, monkeypatch):
+	dok = _load_dokime()
+	monkeypatch.setattr(dok, "BOX_STATE", tmp_path / "titanium.json")
+	monkeypatch.setattr(dok, "KERNEL_RW", True)
+	monkeypatch.setattr(dok, "EGRESS", "on")
+	dok._save_box_config()
+	data = json.loads((tmp_path / "titanium.json").read_text(encoding="utf-8"))
+	assert data["kernel_rw"] is True
+	assert data["egress"] == "on"
+
+
+def test_adopt_box_config_lee_kernel_rw_y_egress(tmp_path, monkeypatch):
+	dok = _load_dokime()
+	state = tmp_path / "titanium.json"
+	state.write_text(json.dumps({"kernel_rw": True, "egress": "on"}), encoding="utf-8")
+	monkeypatch.setattr(dok, "BOX_STATE", state)
+	monkeypatch.delenv("DOKIME_KERNEL_RW", raising=False)
+	monkeypatch.delenv("DOKIME_EGRESS", raising=False)
+	monkeypatch.setattr(dok, "KERNEL_RW", False)
+	monkeypatch.setattr(dok, "EGRESS", "none")
+	dok._adopt_box_config()
+	assert dok.KERNEL_RW is True
+	assert dok.EGRESS == "on"
+	# `_adopt` rellena el entorno para el resto del proceso; no lo dejamos sucio.
+	os.environ.pop("DOKIME_KERNEL_RW", None)
+	os.environ.pop("DOKIME_EGRESS", None)
+
+
+def test_mounts_need_refresh_detecta_modo_y_montaje_extra(monkeypatch):
+	dok = _load_dokime()
+	monkeypatch.setattr(dok, "_exists", lambda *_: True)
+	monkeypatch.setattr(dok, "KERNEL_RW", True)
+	monkeypatch.setattr(dok, "_kernel_source", lambda: "/tmp/wt")
+	monkeypatch.setattr(dok, "DESK_HOST", Path("/tmp/desk"))
+	monkeypatch.setenv("DOKIME_EXTRA_MOUNTS", "/tmp/host:/srv/host:ro")
+	mounts = {
+		"/src/red-pill": {"Source": "/tmp/wt", "RW": False},
+		dok.DESK_MOUNT: {"Source": "/tmp/desk", "RW": True},
+	}
+	monkeypatch.setattr(dok, "_mounts_of", lambda _name: mounts)
+	reasons = dok._mounts_need_refresh()
+	assert any("/src/red-pill" in r and "rw" in r and "ro" in r for r in reasons)
+	assert any("/srv/host" in r for r in reasons)
