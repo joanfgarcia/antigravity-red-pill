@@ -27,7 +27,9 @@ from scripts.local_router import (
 
 def make_cfg(idle_timeout_s: float = 0.05) -> RouterConfig:
 	models = {
-		"m1": ModelSpec("m1", "unit1.service", 9001, 1024),
+		"m1": ModelSpec(
+			"m1", "unit1.service", 9001, 1024, card={"effort": ["off", "low", "high"]}
+		),
 		"m2": ModelSpec("m2", "unit2.service", 9002, 2048),
 	}
 	return RouterConfig(
@@ -55,6 +57,8 @@ def test_catalog_lists_all_and_marks_loaded():
 	assert out["data"][0]["active"] is True
 	assert out["data"][1]["status"] == "available"
 	assert out["data"][0]["context_length"] == 1024
+	assert out["data"][0]["card"]["effort"] == ["off", "low", "high"]
+	assert "card" not in out["data"][1]
 
 
 def test_unknown_model_is_400():

@@ -113,6 +113,46 @@ Techo de Gemma medido el 2026-12-09 (prompt con aguja, RTX 5070 Laptop 8 GB):
 | 128K | 96.054 tok | 1.546 t/s · 62,1 s | 51,5 t/s | 19,8 GiB | 7,47 GB |
 | 256K | 180.054 tok | 1.065 t/s · 169,1 s | 30,7 t/s | 20,7 GiB | 7,49 GB |
 
+## Ficha de modelo
+
+`GET /v1/models` añade un objeto `card` por modelo. El router no lo interpreta:
+lo publica para que el plugin del IDE pueda listar y hacer seleccionable cada
+modelo con su ficha real.
+
+```json
+"card": {
+  "quantization": "UD-IQ2_XS",
+  "max_output": 16384,
+  "capabilities": {"tools": true, "vision": false, "reasoning": true},
+  "effort": {"values": ["off", "low", "high", "xhigh"], "default": "high"},
+  "hardware": {"ram_gib": 16, "vram_gib": 8},
+  "role": "principal"
+}
+```
+
+### Effort (niveles de razonamiento)
+
+Lo que acepta el servidor de PolyStrata hoy (código, no medido aún):
+
+| Modelo | Valores | Default | Nota |
+|---|---|---|---|
+| Qwen4 | `off`, `low`, `high`, `xhigh` | `high` | `medium` se mapea a `high` |
+| Inkling | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` o `0…0.99` | `0.4` | Q2 usa `low` |
+| Gemma 4 | `off` / `on` | `on` | binario: piensa o no; sin niveles |
+
+OpenCode ya expone variantes (`model#low`, `#high`, `#off`…) para Qwen4 e
+Inkling; Gemma tiene `#off` y `#on`. **Falta medir** latencia, tokens de
+razonamiento y calidad por nivel antes de fijar defaults y de publicar la ficha
+completa en el catálogo del IDE.
+
+### Contextos como líneas separadas
+
+El contexto es un argumento de arranque del servidor: no se puede cambiar por
+petición. Para ofrecer 64K, 128K y 256K como líneas seleccionables hace falta
+**una unidad + config + puerto por contexto** (solo una corre a la vez; el router
+conmuta). Hoy hay una línea por modelo; la ficha ya lleva `context_measured` para
+que el catálogo pueda añadirlas cuando existan esas unidades.
+
 ## Añadir un modelo
 
 1. Crea la unidad systemd y su config de PolyStrata (puerto propio).

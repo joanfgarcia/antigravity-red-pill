@@ -1,5 +1,8 @@
 {
-  "listen": {"host": "127.0.0.1", "port": 8780},
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8780
+  },
   "default_model": "qwen4-35b-a3b-ud-iq2_xs",
   "idle_timeout_s": 30,
   "load_timeout_s": 240,
@@ -8,19 +11,106 @@
       "unit": "polystrata-qwen4.service",
       "port": 8080,
       "context": 262144,
-      "display_name": "Qwen4 35B-A3B · IQ2_XS"
+      "display_name": "Qwen4 35B-A3B · IQ2_XS",
+      "card": {
+        "quantization": "UD-IQ2_XS",
+        "max_output": 16384,
+        "capabilities": {
+          "tools": true,
+          "vision": false,
+          "reasoning": true
+        },
+        "effort": {
+          "values": [
+            "off",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "default": "high",
+          "note": "medium se mapea a high"
+        },
+        "hardware": {
+          "ram_gib": 16,
+          "vram_gib": 8
+        },
+        "role": "principal"
+      }
     },
     "inkling-2-mini-ud-q3_k_xl": {
       "unit": "polystrata-inkling.service",
       "port": 8081,
       "context": 65536,
-      "display_name": "Inkling 2 Mini · UD-Q3_K_XL"
+      "display_name": "Inkling 2 Mini · UD-Q3_K_XL",
+      "card": {
+        "quantization": "UD-Q3_K_XL",
+        "max_output": 8192,
+        "capabilities": {
+          "tools": true,
+          "vision": false,
+          "reasoning": true
+        },
+        "effort": {
+          "values": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": 0.4,
+          "numeric": [
+            0,
+            0.99
+          ]
+        },
+        "notes": "experimental; castellano menos pulido que Qwen/Gemma"
+      }
     },
     "gemma-4-26b-a4b-qat-ud-q4_k_xl": {
       "unit": "polystrata-gemma.service",
       "port": 8082,
       "context": 32768,
-      "display_name": "Gemma 4 26B-A4B · QAT-UD-Q4_K_XL"
+      "display_name": "Gemma 4 26B-A4B · QAT-UD-Q4_K_XL",
+      "card": {
+        "quantization": "QAT-UD-Q4_K_XL",
+        "max_output": 8192,
+        "capabilities": {
+          "tools": true,
+          "vision": false,
+          "reasoning": true
+        },
+        "effort": {
+          "values": [
+            "off",
+            "on"
+          ],
+          "default": "on",
+          "note": "binario: piensa o no; sin niveles hasta medir"
+        },
+        "context_measured": {
+          "64k": {
+            "prompt_tokens": 48054,
+            "prefill_tps": 2053,
+            "decode_tps": 71.6,
+            "ram_gib": 19.1
+          },
+          "128k": {
+            "prompt_tokens": 96054,
+            "prefill_tps": 1546,
+            "decode_tps": 51.5,
+            "ram_gib": 19.8
+          },
+          "256k": {
+            "prompt_tokens": 180054,
+            "prefill_tps": 1065,
+            "decode_tps": 30.7,
+            "ram_gib": 20.7
+          }
+        }
+      }
     }
   }
 }

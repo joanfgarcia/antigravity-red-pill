@@ -24,7 +24,7 @@ import logging
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -106,6 +106,9 @@ class ModelSpec:
 	port: int
 	context: int
 	display_name: str = ""
+	# Ficha para el plugin del IDE (capacidades, effort, licencia, roles...).
+	# El router no la interpreta: la publica tal cual en /v1/models.
+	card: dict[str, Any] = field(default_factory=dict)
 
 	@property
 	def v1(self) -> str:
@@ -148,12 +151,16 @@ def load_config(path: Path) -> RouterConfig:
 		if mport in ports:
 			raise SystemExit(f"{path}: puerto {mport} repetido")
 		ports.add(mport)
+		card = item.get("card") or {}
+		if not isinstance(card, dict):
+			raise SystemExit(f"{path}: modelo {mid}: `card` debe ser un objeto")
 		models[mid] = ModelSpec(
 			id=mid,
 			unit=unit,
 			port=mport,
 			context=context,
 			display_name=str(item.get("display_name") or mid),
+			card=card,
 		)
 
 	default = str(raw.get("default_model") or next(iter(models)))
@@ -274,6 +281,7 @@ class LocalRouter:
 					"max_model_len": spec.context,
 					"status": "loaded" if loaded else "available",
 					"active": loaded,
+					**({"card": spec.card} if spec.card else {}),
 				}
 			)
 		return {"object": "list", "data": data}
