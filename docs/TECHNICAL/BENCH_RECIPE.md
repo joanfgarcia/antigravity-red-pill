@@ -402,3 +402,19 @@ que a 0.7. Mismo Spark, mismo protocolo, semilla nueva:
 - El banco mide **comportamiento**, no calidad literaria del modelo.
 - El sandbox no tiene egress por defecto: sin él, sólo corre en local.
 - Los JSON de resultados son **artefactos**, no receta: no se versionan.
+
+## Ver también — modelos locales y router
+
+El bench quedó **apagado** el 2026-12-09 (contenedores parados, volúmenes
+conservados). Qwen4 sigue en `polystrata-qwen4.service` y el router local en
+`redpill-local-router.service` (127.0.0.1:8780). Para volver a levantar el banco:
+
+```bash
+DOKIME_BOX=titanium python3 scripts/dokime.py up
+DOKIME_BOX=dokime python3 scripts/dokime.py up
+systemctl --user start polystrata-bench-proxy.service
+```
+
+Modelos locales, contextos medidos, router y conmutación:
+[LOCAL_ROUTER.md](./LOCAL_ROUTER.md). Aviso: el router solo ve su propio
+tráfico; no cambies de modelo con el bench en uso.
