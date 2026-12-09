@@ -40,7 +40,7 @@
     "inkling-2-mini-ud-q3_k_xl": {
       "unit": "polystrata-inkling.service",
       "port": 8081,
-      "context": 65536,
+      "context": 131072,
       "display_name": "Inkling 2 Mini · UD-Q3_K_XL",
       "card": {
         "quantization": "UD-Q3_K_XL",
@@ -66,7 +66,27 @@
             0.99
           ]
         },
-        "notes": "experimental; castellano menos pulido que Qwen/Gemma"
+        "notes": "experimental; castellano menos pulido que Qwen/Gemma",
+        "context_measured": {
+          "64k": {
+            "prompt_tokens": 48050,
+            "prefill_tps": 1528.7,
+            "decode_tps": 45.2,
+            "ram_gib": 18.2,
+            "needle": true
+          },
+          "128k": {
+            "prompt_tokens": 96050,
+            "prefill_tps": 1267.5,
+            "decode_tps": 34.8,
+            "ram_gib": 18.2,
+            "needle": true
+          },
+          "256k": {
+            "ok": false,
+            "error": "not enough VRAM to grow the attention cache"
+          }
+        }
       }
     },
     "gemma-4-26b-a4b-qat-ud-q4_k_xl": {

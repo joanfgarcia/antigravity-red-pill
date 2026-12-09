@@ -102,7 +102,7 @@ Regla del PoC: **no conmutar con el bench en uso**. Futuro: lease por consumidor
 | Modelo | Unidad | Puerto | Contexto | Nota |
 |---|---|---:|---:|---|
 | `qwen4-35b-a3b-ud-iq2_xs` | `polystrata-qwen4.service` | 8080 | 262.144 | Principal; 256K medido |
-| `inkling-2-mini-ud-q3_k_xl` | `polystrata-inkling.service` | 8081 | 65.536 | Experimental; sin medir techo |
+| `inkling-2-mini-ud-q3_k_xl` | `polystrata-inkling.service` | 8081 | 131.072 | Experimental; 128K medido; 256K falla por VRAM |
 | `gemma-4-26b-a4b-qat-ud-q4_k_xl` | `polystrata-gemma.service` | 8082 | 131.072 | 256K cabe; 128K elegido |
 
 Techo de Gemma medido el 2026-12-09 (prompt con aguja, RTX 5070 Laptop 8 GB):
@@ -112,6 +112,14 @@ Techo de Gemma medido el 2026-12-09 (prompt con aguja, RTX 5070 Laptop 8 GB):
 | 64K | 48.054 tok | 2.053 t/s · 23,4 s | 71,6 t/s | 19,1 GiB | 7,47 GB |
 | 128K | 96.054 tok | 1.546 t/s · 62,1 s | 51,5 t/s | 19,8 GiB | 7,47 GB |
 | 256K | 180.054 tok | 1.065 t/s · 169,1 s | 30,7 t/s | 20,7 GiB | 7,49 GB |
+
+Techo de Inkling medido el 2026-12-09 (misma aguja):
+
+| Contexto | Prompt | Prefill | Decode | RAM | VRAM | Aguja |
+|---:|---:|---|---:|---:|---:|---|
+| 64K | 48.050 tok | 1.528,7 t/s · 31,4 s | 45,2 t/s | 18,2 GiB | 7,44 GB | sí |
+| **128K** | 96.050 tok | 1.267,5 t/s · 75,8 s | 34,8 t/s | 18,2 GiB | 7,44 GB | sí |
+| 256K | 180.054 tok | — | — | — | — | no: `not enough VRAM to grow the attention cache` |
 
 ## Ficha de modelo
 
@@ -151,7 +159,12 @@ El contexto es un argumento de arranque del servidor: no se puede cambiar por
 petición. Para ofrecer 64K, 128K y 256K como líneas seleccionables hace falta
 **una unidad + config + puerto por contexto** (solo una corre a la vez; el router
 conmuta). Hoy hay una línea por modelo; la ficha ya lleva `context_measured` para
-que el catálogo pueda añadirlas cuando existan esas unidades.
+que el catálogo pueda añadirlas cuando existan esas unidades. Contextos medidos:
+Gemma 64K/128K/256K; Inkling 64K/128K (256K falla por VRAM); Qwen4 32K/128K/256K.
+
+> En Gemma la aguja no se validó (el `reasoning_content` consumió el presupuesto
+> de 128 tokens); en Inkling sí se encontró a 64K y 128K. La capacidad de Gemma
+> está medida; la recuperación a distancia, pendiente.
 
 ## Añadir un modelo
 
