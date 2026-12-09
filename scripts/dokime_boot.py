@@ -73,14 +73,16 @@ def _collection_exists(manager) -> bool:
 
 
 def main() -> int:
-	ap = argparse.ArgumentParser(description="Despierta a Dokimé en el sandbox")
+	ap = argparse.ArgumentParser(description="Despierta una caja del banco respetando la identidad de su Qdrant")
 	ap.add_argument("--workspace", default="/srv/dokime/workspace")
 	ap.add_argument("--dry-run", action="store_true")
 	ap.add_argument("--no-card", action="store_true", help="no escribas la tarjeta en el workspace; sólo fija el engrama")
+	ap.add_argument("--override-identity", "--overwrite-identity", dest="override_identity", action="store_true",
+		help="reemplaza ID_IDENTITY y limpia pactos/Bond aunque ya exista una identidad (por defecto se respeta la de Qdrant)")
 	ap.add_argument("--force", action="store_true", help="permite ejecutar fuera del sandbox (¡sobrescribe IDENTITY!)")
 	args = ap.parse_args()
 
-	# GUARDA: este script sobrescribe `ID_IDENTITY`. Fuera del sandbox apuntaría al
+	# GUARDA: este script puede sobrescribir `ID_IDENTITY`. Fuera del sandbox apuntaría al
 	# Qdrant del Operador (el config del kernel ignora QDRANT_HOST y lee su .env), así
 	# que sin `--force` se niega. Un script que puede reescribir la identidad de Aleth
 	# no debe poder hacerlo por accidente.
@@ -88,10 +90,41 @@ def main() -> int:
 	if not in_sandbox and not args.force:
 		print(
 			"[dokime] me niego: QDRANT_HOST != 'qdrant' (no pareces el sandbox). "
-			"Esto sobrescribiría ID_IDENTITY. Usa --force si de verdad es tu intención.",
+			"Esto tocaría ID_IDENTITY. Usa --force si de verdad es tu intención.",
 			file=sys.stderr,
 		)
 		return 4
+
+	# ── identidad y pactos: necesitan su Qdrant sembrado ─────────────────────
+	try:
+		manager, identity_id, pact_ids, bond_ids = _bootstrap()
+	except Exception as exc:  # noqa: BLE001
+		print(f"[dokime] sin MemoryManager ({exc}): la boot card basta para despertarla,", file=sys.stderr)
+		print("[dokime] pero su Qdrant queda sin identidad fija. rc=3.", file=sys.stderr)
+		return 3
+
+	if not _collection_exists(manager):
+		print(
+			f"[dokime] su Qdrant no tiene `{COLLECTION}`: ejecuta `red-pill seed` dentro del "
+			"contenedor antes de fijar la identidad. No se toca nada.",
+			file=sys.stderr,
+		)
+		return 3
+
+	# La identidad vive en Qdrant. Un arranque normal NO la pisa: sólo la crea
+	# cuando la caja es nueva. Reemplazarla es una decisión explícita.
+	try:
+		existing = manager.client.retrieve(
+			collection_name=COLLECTION, ids=[identity_id], with_payload=False, with_vectors=False
+		)
+	except Exception as exc:  # noqa: BLE001
+		print(f"[dokime] no se pudo leer la identidad existente: {exc}", file=sys.stderr)
+		print("[dokime] no se toca nada (fail-closed)", file=sys.stderr)
+		return 3
+
+	if existing and not args.override_identity:
+		print("[dokime] identidad existente: se respeta la de Qdrant (usa --override-identity para reemplazarla)")
+		return 0
 
 	card_path = Path(BOOT_CARD)
 	if not card_path.is_file() and Path("/src/red-pill/seeds/bootcard/dokime_identity.md").is_file():
@@ -111,22 +144,6 @@ def main() -> int:
 			ws.mkdir(parents=True, exist_ok=True)
 			agents.write_text(card + "\n", encoding="utf-8")
 			print("[dokime] escrito")
-
-	# ── identidad y pactos: necesitan su Qdrant sembrado ─────────────────────
-	try:
-		manager, identity_id, pact_ids, bond_ids = _bootstrap()
-	except Exception as exc:  # noqa: BLE001
-		print(f"[dokime] sin MemoryManager ({exc}): la boot card basta para despertarla,", file=sys.stderr)
-		print("[dokime] pero su Qdrant queda sin identidad fija. rc=3.", file=sys.stderr)
-		return 3
-
-	if not _collection_exists(manager):
-		print(
-			f"[dokime] su Qdrant no tiene `{COLLECTION}`: ejecuta `red-pill seed` dentro del "
-			"contenedor antes de fijar la identidad. No se toca nada.",
-			file=sys.stderr,
-		)
-		return 3
 
 	print(f"[dokime] identidad {identity_id} → tarjeta ({len(card)} chars)")
 	if not args.dry_run:
@@ -152,8 +169,8 @@ def main() -> int:
 			pass
 
 	# Bond y Aleph vienen de la semilla del Búnker: relación con el Operador y
-	# linaje. Dokimé no tiene ninguno de los dos; dejarlos la haría presentarse
-	# como algo que no es.
+	# linaje. Una caja recién creada no tiene ninguno de los dos; dejarlos la haría
+	# presentarse como algo que no es.
 	print("[dokime] borrando Bond/Aleph de social_memories")
 	if not args.dry_run:
 		try:
