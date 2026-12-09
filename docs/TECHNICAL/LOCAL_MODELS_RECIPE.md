@@ -119,14 +119,15 @@ Contexto nativo de 1M, KV barato (~32 KB/token en FP16), BasinKV soportado.
 | 64K dense | 48.050 | 1.528,7 t/s · 31,4 s | 45,2 t/s | 18,2 GiB | 7,44 GB | sí |
 | 128K dense | 96.050 | 1.267,5 t/s · 75,8 s | 34,8 t/s | 18,2 GiB | 7,44 GB | sí |
 | 256K dense | 180.054 | — | — | — | — | falla: `not enough VRAM to grow the attention cache` |
-| 256K BasinKV sphere/wht_int4 | — | pendiente de medición | — | — | — | — |
+| **256K BasinKV sphere/wht_int4** | 180.050 | 991,2 t/s · 181,6 s | 51,6 t/s | 19,1 GiB | 7,49 GB | sí |
 
-**Lectura:** 128K dense es el máximo probado que entra y pasa la aguja; 256K
-denso no cabe por la attention cache. La vía para 256K es BasinKV
-(`--basinkv --basinkv-resident 3072 --basinkv-index sphere --basinkv-kv-quant
-wht_int4`), que mueve el histórico a RAM pinned. 512K es teóricamente posible
-por contexto nativo, pero no se recomienda como default: duplica el prefill,
-baja el decode y el KV pinned crece; solo como experimento medido.
+**Lectura:** 256K con BasinKV es el mejor flavor medido de Inkling: más
+contexto y **más decode** que 128K dense (51,6 vs 34,8 t/s), 19,1 GiB de RAM y
+la aguja pasa. 256K dense no cabe por la attention cache; BasinKV lo resuelve
+moviendo el histórico a RAM pinned (`--basinkv-resident 3072`, `sphere/wht_int4`).
+128K dense queda como alternativa. 512K es teóricamente posible por contexto
+nativo (1M), pero no se recomienda como default: duplica el prefill, el KV pinned
+crece y la calidad a 512K no está medida; solo como experimento.
 
 ## Effort (niveles de razonamiento)
 
@@ -155,7 +156,7 @@ python terminal/setup.py --family gemma4 --model QAT-UD-Q4_K_XL \
   --context 131072 --yes --no-start
 
 python terminal/setup.py --family inkling --model UD-Q3_K_XL \
-  --context 131072 --basinkv --basinkv-resident 3072 \
+  --context 262144 --basinkv --basinkv-resident 3072 \
   --basinkv-index sphere --basinkv-kv-quant wht_int4 --yes --no-start
 ```
 
@@ -193,7 +194,7 @@ una config y un proceso distintos.
 
 ## Pendiente
 
-- Inkling 256K con BasinKV (`sphere/wht_int4`, resident 3072): medición en curso.
 - Matriz de effort por modelo (latencia, tokens de razonamiento, calidad).
 - Gemma 256K como entrada de flavor (ya medido; falta la unidad/config).
 - Líneas de flavor de Qwen4 32K/128K (ya medidas; unidades creadas en local).
+- Inkling 512K: experimento opcional, no recomendado como default.
