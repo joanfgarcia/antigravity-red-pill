@@ -153,14 +153,41 @@ Inkling; Gemma tiene `#off` y `#on`. **Falta medir** latencia, tokens de
 razonamiento y calidad por nivel antes de fijar defaults y de publicar la ficha
 completa en el catálogo del IDE.
 
-### Contextos como líneas separadas
+### Variantes vs flavors
 
-El contexto es un argumento de arranque del servidor: no se puede cambiar por
-petición. Para ofrecer 64K, 128K y 256K como líneas seleccionables hace falta
-**una unidad + config + puerto por contexto** (solo una corre a la vez; el router
-conmuta). Hoy hay una línea por modelo; la ficha ya lleva `context_measured` para
-que el catálogo pueda añadirlas cuando existan esas unidades. Contextos medidos:
-Gemma 64K/128K/256K; Inkling 64K/128K (256K falla por VRAM); Qwen4 32K/128K/256K.
+No todos los parámetros se eligen igual:
+
+| Cuándo se fija | Parámetros | Cómo se selecciona |
+|---|---|---|
+| Por petición | `effort`, temperatura, `max_tokens`, tools | **Variante** del modelo (`model#low`, `#off`…) |
+| Al arrancar | contexto, KV denso/BasinKV, cuantización del KV, índice, resident, `vram-pool` | **Flavor**: una entrada de modelo con su unidad + config + puerto |
+
+El contexto o el KV no se pueden cambiar por request: el servidor se lanza con
+ellos. Por eso cada combinación **medida y probada** merece una entrada propia.
+No se publican combinaciones teóricas.
+
+Convención de id: `<familia>-<pesos>-<ctx>-<kv>[-<index>-<kvquant>]`:
+
+- `qwen4-35b-a3b-ud-iq2_xs` — el default actual: 256K, BasinKV `sphere/wht_int4`.
+- `qwen4-35b-a3b-ud-iq2_xs-32k-dense`
+- `qwen4-35b-a3b-ud-iq2_xs-128k-basinkv-quest-int8`
+- `gemma-4-26b-a4b-qat-ud-q4_k_xl-128k-dense`
+- `inkling-2-mini-ud-q3_k_xl-256k-basinkv-sphere-wht_int4` (si se mide)
+
+### Flavors medidos
+
+| Modelo | Contexto | KV | Medido |
+|---|---:|---|---|
+| Qwen4 IQ2_XS | 32K | denso | 1.546,8 t/s prefill · 127,6 t/s decode · NIAH PASS |
+| Qwen4 IQ2_XS | 128K | BasinKV `quest/int8` | 120K: 697,9 t/s · 106,8 t/s · NIAH PASS |
+| Qwen4 IQ2_XS | 256K | BasinKV `sphere/wht_int4` | 240K: 578,3 t/s · 93,6 t/s · NIAH PASS |
+| Gemma 4 QAT-Q4 | 64K/128K/256K | denso | 71,6 / 51,5 / 30,7 t/s decode |
+| Inkling UD-Q3_K_XL | 64K/128K | denso | 45,2 / 34,8 t/s · aguja OK |
+| Inkling UD-Q3_K_XL | 256K | BasinKV `sphere/wht_int4` | pendiente de probar |
+
+El default de cada familia es la entrada sin sufijo (Qwen4 256K BasinKV, Gemma
+128K denso, Inkling 128K denso). Las alternativas se añaden con sufijo y su
+propia unidad; el router conmuta y **solo una vive en la GPU**.
 
 > En Gemma la aguja no se validó (el `reasoning_content` consumió el presupuesto
 > de 128 tokens); en Inkling sí se encontró a 64K y 128K. La capacidad de Gemma

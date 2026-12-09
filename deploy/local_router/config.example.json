@@ -34,7 +34,23 @@
           "ram_gib": 16,
           "vram_gib": 8
         },
-        "role": "principal"
+        "role": "principal",
+        "flavor": {
+          "context": 262144,
+          "kv": "basinkv",
+          "index": "sphere",
+          "kv_quant": "wht_int4",
+          "vram_pool": true,
+          "vram_reserve_mib": 512,
+          "measured": {
+            "prompt_tokens": 240026,
+            "prefill_tps": 578.3,
+            "decode_tps": 93.6,
+            "vram_gib": 7.2,
+            "ram_pinned_mib": 1452,
+            "niah": true
+          }
+        }
       }
     },
     "inkling-2-mini-ud-q3_k_xl": {
@@ -86,6 +102,10 @@
             "ok": false,
             "error": "not enough VRAM to grow the attention cache"
           }
+        },
+        "flavor": {
+          "context": 131072,
+          "kv": "dense"
         }
       }
     },
@@ -129,6 +149,10 @@
             "decode_tps": 30.7,
             "ram_gib": 20.7
           }
+        },
+        "flavor": {
+          "context": 131072,
+          "kv": "dense"
         }
       }
     }
