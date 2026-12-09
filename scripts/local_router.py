@@ -106,6 +106,10 @@ class ModelSpec:
 	port: int
 	context: int
 	display_name: str = ""
+	# Nombre que el servidor publica en /v1/models. Los flavors de un mismo
+	# modelo comparten `model_name` (el id base); el `id` del flavor es el que
+	# elige el cliente.
+	model_name: str = ""
 	# Ficha para el plugin del IDE (capacidades, effort, licencia, roles...).
 	# El router no la interpreta: la publica tal cual en /v1/models.
 	card: dict[str, Any] = field(default_factory=dict)
@@ -160,6 +164,7 @@ def load_config(path: Path) -> RouterConfig:
 			port=mport,
 			context=context,
 			display_name=str(item.get("display_name") or mid),
+			model_name=str(item.get("model_name") or mid),
 			card=card,
 		)
 
@@ -246,7 +251,8 @@ class LocalRouter:
 			if resp.status_code != 200:
 				return False
 			data = (resp.json() or {}).get("data") or []
-			return any(str(item.get("id")) == spec.id for item in data)
+			ids = {spec.id, spec.model_name or spec.id}
+			return any(str(item.get("id")) in ids for item in data)
 		except Exception:  # noqa: BLE001 — un puerto cerrado no es un error del router
 			return False
 
@@ -316,6 +322,25 @@ class LocalRouter:
 			await asyncio.sleep(0.5)
 		raise BackendUnavailable(f"{spec.id} sigue respondiendo tras parar {spec.unit}")
 
+	async def _stop_running(self, keep: str) -> None:
+		"""Para cualquier otra unidad del catálogo, esté sana o a medio arrancar.
+
+		No basta con mirar el puerto: una unidad puede estar `active` en systemd
+		todavía cargando y luego robar VRAM al destino. Se para por systemd y se
+		espera a que el puerto se cierre.
+		"""
+		for mid, spec in self.cfg.models.items():
+			if mid == keep:
+				continue
+			self._systemctl("stop", spec.unit)
+			deadline = time.monotonic() + 30.0
+			while time.monotonic() < deadline:
+				if not await self._healthy(spec):
+					break
+				await asyncio.sleep(0.5)
+			if self.active_model == mid:
+				self.active_model = None
+
 	async def _wait_ready(self, spec: ModelSpec) -> None:
 		deadline = time.monotonic() + max(1.0, self.cfg.load_timeout_s)
 		while time.monotonic() < deadline:
@@ -335,6 +360,7 @@ class LocalRouter:
 			return spec
 
 		async with self._switch_lock:
+			switch_started = time.monotonic()
 			# Otra petición pudo cargarlo mientras esperábamos el lock.
 			if self.active_model == model_id and await self._healthy(spec):
 				return spec
@@ -347,6 +373,10 @@ class LocalRouter:
 				await self._stop(self.cfg.models[current])
 				self.active_model = None
 
+			# Cualquier otra unidad encendida (p. ej. un flavor que quedó
+			# arriba tras un timeout) se para antes de arrancar el destino.
+			await self._stop_running(keep=model_id)
+
 			if not await self._healthy(spec):
 				self.loading = model_id
 				started = time.monotonic()
@@ -357,12 +387,14 @@ class LocalRouter:
 				except Exception:
 					self.loading = None
 					self.active_model = None
+					with contextlib.suppress(Exception):
+						await self._stop(spec)
 					raise
-				self._last_switch_ms = int((time.monotonic() - started) * 1000)
-				LOG.info("cargado %s en %d ms", model_id, self._last_switch_ms)
+				LOG.info("cargado %s en %.0f ms", model_id, (time.monotonic() - started) * 1000)
 
 			self.loading = None
 			self.active_model = model_id
+			self._last_switch_ms = int((time.monotonic() - switch_started) * 1000)
 			return spec
 
 	# ── proxy ───────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from scripts.local_router import (
@@ -179,6 +180,7 @@ def test_load_config(tmp_path):
 	assert cfg.port == 8780
 	assert cfg.default_model == "a"
 	assert cfg.models["a"].context == 1024
+	assert cfg.models["a"].model_name == "a"
 	assert cfg.models["b"].port == 9002
 
 
@@ -198,3 +200,18 @@ def test_load_config_rejects_unknown_default(tmp_path):
 
 	with pytest.raises(SystemExit):
 		load_config(path)
+
+
+def test_healthy_flavor_matches_server_model_name():
+	"""Un flavor se llama distinto que el modelo que sirve el backend."""
+	spec = ModelSpec("flavor-32k", "unit.service", 9001, 32768, model_name="base")
+
+	def handler(_request):
+		return httpx.Response(200, json={"data": [{"id": "base"}]})
+
+	async def run():
+		async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+			router = LocalRouter(make_cfg(), client=client)
+			return await router._healthy(spec)
+
+	assert asyncio.run(run()) is True
