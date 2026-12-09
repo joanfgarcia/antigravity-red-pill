@@ -932,6 +932,15 @@ def up(args: argparse.Namespace) -> int:
 
 	# Permisos del worktree rw (si toca) y red de salida según la config.
 	_grant_kernel_acl()
+	if KERNEL_RW:
+		# El worktree es del Operador (uid 1000) y el alma es uid 1001: git lo
+		# marca como "dubious ownership" aunque la ACL permita escribir. Se
+		# declara el worktree (y el .git común, :ro) como seguro para el alma.
+		for safe in ("/src/red-pill", "/home/joan/Documents/IA/sharing/.git"):
+			run(
+				[RUNTIME, "exec", NAME, "git", "config", "--global", "--add", "safe.directory", safe],
+				stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+			)
 	_apply_egress()
 
 	# Modelo: contenedor hermano en la red interna, pesos del host `:ro`.
