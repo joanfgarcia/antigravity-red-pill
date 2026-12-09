@@ -20,17 +20,18 @@ This document catalogs the utility scripts found in the `scripts/` directory. Th
 ## 🧭 Inferencia local y routing
 
 ### `local_router.py`
-**Purpose:** Router OpenAI-compatible (PoC S-06) en `127.0.0.1:8780` delante de
-las unidades systemd de PolyStrata. El cliente elige modelo por `model`; si no
+**Purpose:** Router OpenAI-compatible **opt-in** (puente local) en `127.0.0.1:8780` delante de
+unidades systemd. El cliente elige modelo por `model`; si no
 está cargado, el router para el actual (solo en idle), arranca el pedido y
 espera a que responda. `GET /v1/models` publica el catálogo completo y
 `GET /status` el modelo activo, las peticiones en vuelo y `last_switch_ms`.
 Pasa SSE sin bufferizar; `409 model_busy` si hay una generación en curso y
 `502/504` si el arranque falla o tarda. **No** hiberna: cambiar de modelo mata
-la KV del anterior (S-04). Config en `~/.config/red-pill/local_router.json`,
-unidad `redpill-local-router.service`, tests `tests/test_local_router.py` (9).
+la KV del anterior. Config en `~/.config/red-pill/local_router.json` (no se
+versiona), unidad `redpill-local-router.service`, tests `tests/test_local_router.py`.
 No ve el tráfico externo al puerto del modelo (bench): no conmutar con el bench
-en uso. Detalle operativo: [LOCAL_ROUTER.md](./LOCAL_ROUTER.md).
+en uso. Detalle operativo: [LOCAL_ROUTER.md](./LOCAL_ROUTER.md); fichas de los
+modelos: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
 
 ## 🛠️ System Management & Installation
 

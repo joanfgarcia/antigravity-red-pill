@@ -415,6 +415,6 @@ DOKIME_BOX=dokime python3 scripts/dokime.py up
 systemctl --user start polystrata-bench-proxy.service
 ```
 
-Modelos locales, contextos medidos, router y conmutación:
-[LOCAL_ROUTER.md](./LOCAL_ROUTER.md). Aviso: el router solo ve su propio
-tráfico; no cambies de modelo con el bench en uso.
+Modelos locales, fichas y medidas: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
+Router local como puente **opt-in**: [LOCAL_ROUTER.md](./LOCAL_ROUTER.md). Aviso:
+el router solo ve su propio tráfico; no cambies de modelo con el bench en uso.
