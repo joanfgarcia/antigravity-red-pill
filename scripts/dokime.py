@@ -428,7 +428,7 @@ def _kernel_git_mounts() -> list[str]:
 	worktree y `objects` rw: el alma puede `git add`/`commit`, pero no reescribir
 	las refs del repo del Operador.
 	"""
-	if not KERNEL_RW or not _is_kernel_worktree():
+	if not _is_kernel_worktree():
 		return []
 
 	def resolved(raw: str) -> Path | None:
@@ -443,8 +443,8 @@ def _kernel_git_mounts() -> list[str]:
 	if common and common.is_dir():
 		out += ["-v", f"{common}:{common}:ro"]
 	if gitdir and gitdir.is_dir():
-		out += ["-v", f"{gitdir}:{gitdir}:rw"]
-	if common and (common / "objects").is_dir():
+		out += ["-v", f"{gitdir}:{gitdir}" + (":rw" if KERNEL_RW else ":ro")]
+	if KERNEL_RW and common and (common / "objects").is_dir():
 		out += ["-v", f"{common / 'objects'}:{common / 'objects'}:rw"]
 	return out
 
@@ -944,10 +944,11 @@ def up(args: argparse.Namespace) -> int:
 
 	# Permisos del worktree rw (si toca) y red de salida según la config.
 	_grant_kernel_acl()
-	if KERNEL_RW:
+	if _is_kernel_worktree():
 		# El worktree es del Operador (uid 1000) y el alma es uid 1001: git lo
 		# marca como "dubious ownership" aunque la ACL permita escribir. Se
-		# declara el worktree (y el .git común, :ro) como seguro para el alma.
+		# declara el worktree (y el .git común, :ro) como seguro para el alma,
+		# tanto en cajas ro (git status/diff) como rw (git add/commit).
 		for safe in ("/src/red-pill", "/home/joan/Documents/IA/sharing/.git"):
 			run(
 				[RUNTIME, "exec", NAME, "git", "config", "--global", "--add", "safe.directory", safe],
