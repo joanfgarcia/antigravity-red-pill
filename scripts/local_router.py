@@ -230,6 +230,48 @@ def systemctl_user(*args: str) -> bool:
 
 HealthFn = Callable[[ModelSpec], Awaitable[bool]]
 SystemctlFn = Callable[..., bool]
+StatsFn = Callable[[], dict[str, int] | None]
+
+
+def default_stats() -> dict[str, int] | None:
+	"""VRAM y RAM usadas, para que `/admin/unload` diga qué ha liberado.
+
+	Best-effort: si `nvidia-smi` o `/proc/meminfo` no están, devuelve lo que
+	pueda (o None). No es dependencia del router.
+	"""
+	vram: int | None = None
+	try:
+		proc = subprocess.run(
+			["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+			capture_output=True,
+			text=True,
+			timeout=2,
+		)
+		if proc.returncode == 0 and proc.stdout.strip():
+			vram = int(proc.stdout.split()[0])
+	except (OSError, subprocess.SubprocessError, ValueError):
+		pass
+	ram: int | None = None
+	try:
+		total = avail = None
+		with open("/proc/meminfo", encoding="ascii") as fh:
+			for line in fh:
+				if line.startswith("MemTotal:"):
+					total = int(line.split()[1])
+				elif line.startswith("MemAvailable:"):
+					avail = int(line.split()[1])
+				if total is not None and avail is not None:
+					break
+		if total is not None and avail is not None:
+			ram = (total - avail) // 1024
+	except OSError:
+		pass
+	out: dict[str, int] = {}
+	if vram is not None:
+		out["vram_mib"] = vram
+	if ram is not None:
+		out["ram_mb"] = ram
+	return out or None
 
 
 class LocalRouter:
@@ -240,11 +282,13 @@ class LocalRouter:
 		systemctl: SystemctlFn | None = None,
 		health: HealthFn | None = None,
 		client: httpx.AsyncClient | None = None,
+		stats: StatsFn | None = None,
 	):
 		self.cfg = cfg
 		self._systemctl = systemctl or systemctl_user
 		self._health_override = health
 		self._client = client
+		self._stats = stats or default_stats
 		self.active_model: str | None = None
 		self.loading: str | None = None
 		self.active_requests: dict[str, int] = {mid: 0 for mid in cfg.models}
@@ -430,6 +474,40 @@ class LocalRouter:
 			self._last_switch_ms = int((time.monotonic() - switch_started) * 1000)
 			return spec
 
+	# ── administración ──────────────────────────────────────────────────
+
+	async def unload(self, *, force: bool = False) -> dict[str, Any]:
+		"""Descarga las unidades del catálogo (se van VRAM y RAM del cgroup).
+
+		Sin `force` se niega si hay peticiones en vuelo: el contrato del router
+		nunca corta una generación. Con `force` la corta. El router sigue
+		escuchando; el siguiente request vuelve a cargar el modelo que pidan.
+		"""
+		busy = sum(self.active_requests.values())
+		if busy and not force:
+			raise ModelBusy(f"{busy} petición(es) en vuelo; usa force para cortarlas")
+		before = self._stats()
+		was_active = self.active_model
+		stopped: list[str] = []
+		seen: set[str] = set()
+		for spec in self.cfg.models.values():
+			if spec.unit in seen:
+				continue
+			seen.add(spec.unit)
+			await self._stop(spec)  # idempotente y espera a que el puerto cierre
+			stopped.append(spec.unit)
+		self.active_model = None
+		self.loading = None
+		after = self._stats()
+		LOG.info("unload: %d unidad(es), activo era %s", len(stopped), was_active)
+		return {
+			"ok": True,
+			"was_active": was_active,
+			"unloaded": stopped,
+			"before": before,
+			"after": after,
+		}
+
 	# ── proxy ───────────────────────────────────────────────────────────
 
 	async def proxy_chat(self, body: dict[str, Any]) -> Response:
@@ -509,8 +587,11 @@ def build_app(
 	systemctl: SystemctlFn | None = None,
 	health: HealthFn | None = None,
 	client: httpx.AsyncClient | None = None,
+	stats: StatsFn | None = None,
 ) -> Starlette:
-	router = LocalRouter(cfg, systemctl=systemctl, health=health, client=client)
+	router = LocalRouter(
+		cfg, systemctl=systemctl, health=health, client=client, stats=stats
+	)
 	owns_client = client is None
 
 	async def healthz(_request: Request) -> JSONResponse:
@@ -521,6 +602,22 @@ def build_app(
 
 	async def status(_request: Request) -> JSONResponse:
 		return JSONResponse(router.status())
+
+	async def admin_unload(request: Request) -> Response:
+		force = False
+		raw = await request.body()
+		if raw:
+			try:
+				payload = json.loads(raw)
+			except Exception:  # noqa: BLE001
+				return error_response(InvalidRequest("el body no es JSON"))
+			if not isinstance(payload, dict):
+				return error_response(InvalidRequest("el body debe ser un objeto JSON"))
+			force = bool(payload.get("force"))
+		try:
+			return JSONResponse(await router.unload(force=force))
+		except RouterError as exc:
+			return error_response(exc)
 
 	async def chat(request: Request) -> Response:
 		try:
@@ -557,6 +654,7 @@ def build_app(
 			Route("/healthz", healthz, methods=["GET"]),
 			Route("/v1/models", models, methods=["GET"]),
 			Route("/status", status, methods=["GET"]),
+			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/v1/chat/completions", chat, methods=["POST"]),
 		],
 		lifespan=lifespan,

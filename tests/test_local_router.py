@@ -354,3 +354,87 @@ def test_load_config_rejects_same_port_different_unit(tmp_path):
 
 	with pytest.raises(SystemExit):
 		load_config(path)
+
+
+def test_unload_stops_every_unit_and_reports_stats():
+	cfg = make_cfg()
+	state = {"unit1.service": True, "unit2.service": True}
+	calls: list[tuple[str, ...]] = []
+
+	def systemctl(*args):
+		calls.append(args)
+		if args[0] == "stop":
+			state[args[1]] = False
+		return True
+
+	async def health(spec):
+		return state[spec.unit]
+
+	router = LocalRouter(
+		cfg,
+		systemctl=systemctl,
+		health=health,
+		stats=lambda: {"vram_mib": 7000, "ram_mb": 20000},
+	)
+	router.active_model = "m1"
+
+	out = asyncio.run(router.unload())
+
+	assert out["unloaded"] == ["unit1.service", "unit2.service"]
+	assert ("stop", "unit1.service") in calls
+	assert ("stop", "unit2.service") in calls
+	assert router.active_model is None
+	assert out["was_active"] == "m1"
+	assert out["before"] == {"vram_mib": 7000, "ram_mb": 20000}
+
+
+def test_unload_refuses_when_busy_unless_force():
+	cfg = make_cfg()
+	state = {"unit1.service": True, "unit2.service": True}
+	calls: list[tuple[str, ...]] = []
+
+	def systemctl(*args):
+		calls.append(args)
+		if args[0] == "stop":
+			state[args[1]] = False
+		return True
+
+	async def health(spec):
+		return state[spec.unit]
+
+	router = LocalRouter(cfg, systemctl=systemctl, health=health, stats=lambda: None)
+	router.active_requests["m1"] = 1
+
+	with pytest.raises(ModelBusy):
+		asyncio.run(router.unload())
+	assert calls == []
+
+	out = asyncio.run(router.unload(force=True))
+	assert out["ok"] is True
+	assert ("stop", "unit1.service") in calls
+
+
+def test_admin_unload_endpoint():
+	from starlette.testclient import TestClient
+
+	from scripts.local_router import build_app
+
+	cfg = make_cfg()
+	state = {"unit1.service": True, "unit2.service": True}
+
+	def systemctl(*args):
+		if args[0] == "stop":
+			state[args[1]] = False
+		return True
+
+	async def health(spec):
+		return state[spec.unit]
+
+	app = build_app(cfg, systemctl=systemctl, health=health, stats=lambda: None)
+	with TestClient(app) as client:
+		response = client.post("/admin/unload", json={})
+
+	assert response.status_code == 200
+	body = response.json()
+	assert body["unloaded"] == ["unit1.service", "unit2.service"]
+	assert state == {"unit1.service": False, "unit2.service": False}

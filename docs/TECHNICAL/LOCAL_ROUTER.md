@@ -35,7 +35,7 @@ OpenCode / Pi
 | Pieza | Ruta |
 |---|---|
 | Router | `scripts/local_router.py` |
-| Tests | `tests/test_local_router.py` (15) |
+| Tests | `tests/test_local_router.py` (18) |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
 
@@ -77,6 +77,10 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
 - `GET /v1/models` — catálogo con `context_length`, `status`, `active` y `card`.
 - `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`.
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
+- `POST /admin/unload` — descarga las unidades del catálogo (se van VRAM y RAM
+  del cgroup) y devuelve `unloaded`, `before`/`after` (VRAM MiB y RAM MB).
+  Body opcional `{"force": true}`: sin `force`, `409 model_busy` si hay una
+  generación en vuelo. El router sigue escuchando; el siguiente request recarga.
 
 ## Cómo se usa
 
@@ -173,7 +177,8 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
 config, ficha, flavors que comparten `model_name`, `inject` (con el cliente
 ganando), variantes que comparten unidad sin switch, stream contado hasta
-cerrarse y puerto compartido por la misma unidad.
+cerrarse, puerto compartido por la misma unidad y `unload` (todas las unidades,
+`409` si hay tráfico, `force` y el endpoint).
 
 ## Futuro
 
