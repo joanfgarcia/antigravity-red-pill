@@ -619,6 +619,30 @@ def build_app(
 		except RouterError as exc:
 			return error_response(exc)
 
+	async def admin_load(request: Request) -> Response:
+		raw = await request.body()
+		try:
+			payload = json.loads(raw) if raw else {}
+		except Exception:  # noqa: BLE001
+			return error_response(InvalidRequest("el body no es JSON"))
+		model_id = payload.get("model") if isinstance(payload, dict) else None
+		if not model_id:
+			return error_response(InvalidRequest('el body debe ser {"model": "<id>"}'))
+		try:
+			spec = await router.ensure_model(str(model_id))
+		except RouterError as exc:
+			return error_response(exc)
+		return JSONResponse(
+			{
+				"ok": True,
+				"model": spec.id,
+				"model_name": spec.model_name,
+				"port": spec.port,
+				"context": spec.context,
+				"switch_ms": router.status()["last_switch_ms"],
+			}
+		)
+
 	async def chat(request: Request) -> Response:
 		try:
 			body = await request.json()
@@ -655,6 +679,7 @@ def build_app(
 			Route("/v1/models", models, methods=["GET"]),
 			Route("/status", status, methods=["GET"]),
 			Route("/admin/unload", admin_unload, methods=["POST"]),
+			Route("/admin/load", admin_load, methods=["POST"]),
 			Route("/v1/chat/completions", chat, methods=["POST"]),
 		],
 		lifespan=lifespan,

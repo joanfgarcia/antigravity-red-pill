@@ -438,3 +438,53 @@ def test_admin_unload_endpoint():
 	body = response.json()
 	assert body["unloaded"] == ["unit1.service", "unit2.service"]
 	assert state == {"unit1.service": False, "unit2.service": False}
+
+
+def test_admin_load_endpoint_starts_model():
+	from starlette.testclient import TestClient
+
+	from scripts.local_router import build_app
+
+	cfg = make_cfg()
+	state = {"unit1.service": False, "unit2.service": False}
+	calls: list[tuple[str, ...]] = []
+
+	def systemctl(*args):
+		calls.append(args)
+		if args[0] == "start":
+			state[args[1]] = True
+		elif args[0] == "stop":
+			state[args[1]] = False
+		return True
+
+	async def health(spec):
+		return state[spec.unit]
+
+	app = build_app(cfg, systemctl=systemctl, health=health, stats=lambda: None)
+	with TestClient(app) as client:
+		response = client.post("/admin/load", json={"model": "m2"})
+
+	assert response.status_code == 200
+	body = response.json()
+	assert body["model"] == "m2"
+	assert body["port"] == 9002
+	assert state["unit2.service"] is True
+	assert ("start", "unit2.service") in calls
+
+
+def test_admin_load_unknown_model_is_400():
+	from starlette.testclient import TestClient
+
+	from scripts.local_router import build_app
+
+	cfg = make_cfg()
+
+	async def health(_spec):
+		return False
+
+	app = build_app(cfg, systemctl=lambda *a: True, health=health, stats=lambda: None)
+	with TestClient(app) as client:
+		response = client.post("/admin/load", json={"model": "nope"})
+
+	assert response.status_code == 400
+	assert response.json()["error"]["code"] == "unknown_model"
