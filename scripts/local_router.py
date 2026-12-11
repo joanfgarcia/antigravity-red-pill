@@ -11,7 +11,7 @@ Decisiones del PoC (no del diseño final):
 - Solo `/v1/chat/completions` (stream y no stream) y `/v1/models`.
 - Un modelo a la vez en la GPU; nunca se expropia una generación en curso.
 - El router llama a `systemctl --user`; cuando exista el runtime en
-  `redpill-llm`, delegará en él (S-06 §12).
+	`redpill-llm`, delegará en él (S-06 §12).
 """
 
 from __future__ import annotations
@@ -35,8 +35,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from red_pill.core.paths import get_config_dir
+
 LOG = logging.getLogger("redpill.local_router")
-DEFAULT_CONFIG = Path.home() / ".config" / "red-pill" / "local_router.json"
+DEFAULT_CONFIG = get_config_dir() / "local_router.json"
 
 
 # ── errores con sobre OpenAI ────────────────────────────────────────────────

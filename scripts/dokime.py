@@ -949,7 +949,8 @@ def up(args: argparse.Namespace) -> int:
 		# marca como "dubious ownership" aunque la ACL permita escribir. Se
 		# declara el worktree (y el .git común, :ro) como seguro para el alma,
 		# tanto en cajas ro (git status/diff) como rw (git add/commit).
-		for safe in ("/src/red-pill", "/home/joan/Documents/IA/sharing/.git"):
+		host_git_common = str(Path("~/Documents/IA/sharing/.git").expanduser())
+		for safe in ("/src/red-pill", host_git_common):
 			run(
 				[RUNTIME, "exec", NAME, "git", "config", "--global", "--add", "safe.directory", safe],
 				stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
