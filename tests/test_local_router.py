@@ -488,3 +488,23 @@ def test_admin_load_unknown_model_is_400():
 
 	assert response.status_code == 400
 	assert response.json()["error"]["code"] == "unknown_model"
+
+
+def test_status_incluye_unidades_y_metricas():
+	cfg = make_cfg()
+
+	async def health(_spec):
+		return False
+
+	router = LocalRouter(
+		cfg,
+		health=health,
+		stats=lambda: {"vram_mib": 16, "ram_mb": 9000},
+		unit_state=lambda unit: "active" if unit == "unit1.service" else "inactive",
+	)
+
+	out = router.status()
+
+	assert out["units"] == {"unit1.service": "active", "unit2.service": "inactive"}
+	assert out["stats"] == {"vram_mib": 16, "ram_mb": 9000}
+	assert out["active_model"] is None

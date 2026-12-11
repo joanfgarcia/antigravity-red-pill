@@ -231,6 +231,25 @@ def systemctl_user(*args: str) -> bool:
 HealthFn = Callable[[ModelSpec], Awaitable[bool]]
 SystemctlFn = Callable[..., bool]
 StatsFn = Callable[[], dict[str, int] | None]
+UnitStateFn = Callable[[str], str]
+
+
+def systemctl_user_state(unit: str) -> str:
+	"""`systemctl --user is-active <unit>` como texto ("active", "inactive"...)."""
+	env = dict(os.environ)
+	env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+	env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
+	try:
+		proc = subprocess.run(
+			["systemctl", "--user", "is-active", unit],
+			capture_output=True,
+			text=True,
+			timeout=5,
+			env=env,
+		)
+	except (OSError, subprocess.SubprocessError):
+		return "unknown"
+	return (proc.stdout or proc.stderr or "unknown").strip().splitlines()[0] or "unknown"
 
 
 def default_stats() -> dict[str, int] | None:
@@ -283,12 +302,14 @@ class LocalRouter:
 		health: HealthFn | None = None,
 		client: httpx.AsyncClient | None = None,
 		stats: StatsFn | None = None,
+		unit_state: UnitStateFn | None = None,
 	):
 		self.cfg = cfg
 		self._systemctl = systemctl or systemctl_user
 		self._health_override = health
 		self._client = client
 		self._stats = stats or default_stats
+		self._unit_state = unit_state or systemctl_user_state
 		self.active_model: str | None = None
 		self.loading: str | None = None
 		self.active_requests: dict[str, int] = {mid: 0 for mid in cfg.models}
@@ -349,13 +370,20 @@ class LocalRouter:
 			)
 		return {"object": "list", "data": data}
 
+	@property
+	def last_switch_ms(self) -> int | None:
+		return self._last_switch_ms
+
 	def status(self) -> dict[str, Any]:
+		units = list(dict.fromkeys(spec.unit for spec in self.cfg.models.values()))
 		return {
 			"active_model": self.active_model,
 			"loading": self.loading,
 			"active_requests": dict(self.active_requests),
 			"last_switch_ms": self._last_switch_ms,
 			"models": list(self.cfg.models),
+			"units": {unit: self._unit_state(unit) for unit in units},
+			"stats": self._stats(),
 			"uptime_s": int(time.time() - self._started),
 		}
 
@@ -588,9 +616,15 @@ def build_app(
 	health: HealthFn | None = None,
 	client: httpx.AsyncClient | None = None,
 	stats: StatsFn | None = None,
+	unit_state: UnitStateFn | None = None,
 ) -> Starlette:
 	router = LocalRouter(
-		cfg, systemctl=systemctl, health=health, client=client, stats=stats
+		cfg,
+		systemctl=systemctl,
+		health=health,
+		client=client,
+		stats=stats,
+		unit_state=unit_state,
 	)
 	owns_client = client is None
 
@@ -639,7 +673,7 @@ def build_app(
 				"model_name": spec.model_name,
 				"port": spec.port,
 				"context": spec.context,
-				"switch_ms": router.status()["last_switch_ms"],
+				"switch_ms": router.last_switch_ms,
 			}
 		)
 

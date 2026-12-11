@@ -360,6 +360,26 @@ red-pill identity <subcommand>
 
 ---
 
+### `local-model` — Modelo local (router S-06)
+```bash
+red-pill local-model [list]
+red-pill local-model status
+red-pill local-model load <model-id>
+red-pill local-model unload [--force]
+```
+Cliente del router local (`127.0.0.1:8780`, o `--url` / `REDPILL_ROUTER_URL`).
+El catálogo manda: `list` publica los ids con su contexto y estado, y cualquier
+id se arranca por nombre sin tocar systemd.
+
+| Subcommand | Description |
+|------------|-------------|
+| `list` (default) | Modelos del catálogo con contexto y `loaded`/`available` |
+| `status` | Modelo activo, peticiones en vuelo, unidades y VRAM/RAM |
+| `load <id>` | Arranca (o adopta) ese modelo; para el resto y espera hasta 240 s |
+| `unload [--force]` | Descarga y libera GPU/RAM; `--force` corta una generación en curso. Con el router caído cae a `systemctl --user stop` de `polystrata-*` |
+
+---
+
 ### `init` — Bootstrap Spec-Compliant Project
 ```bash
 red-pill init [--flow {fire,simple,aidlc}]

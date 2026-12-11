@@ -93,8 +93,14 @@ los ids del catálogo:
 
 ```bash
 opencode run -m <provider>/<model-id> "…"
-curl -s http://127.0.0.1:8780/status | python3 -m json.tool
+red-pill local-model list          # ids, contexto y estado
+red-pill local-model status        # activo, unidades, VRAM/RAM
+red-pill local-model unload        # liberar la GPU
 ```
+
+`red-pill local-model` (en el paquete) es el cliente del router; no hay un
+segundo script que hable con systemd salvo el *fallback* de `unload` cuando el
+router está caído.
 
 ## Política de cambio
 

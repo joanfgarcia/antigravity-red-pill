@@ -373,6 +373,11 @@ def main() -> None:
 		elif args.command == "runtime":
 			handle_runtime(args)
 			return
+		elif args.command == "local-model":
+			from red_pill.cli_local_model import handle_local_model
+
+			handle_local_model(args)
+			return
 		elif args.command == "media":
 			from red_pill.media_cli import handle_media
 

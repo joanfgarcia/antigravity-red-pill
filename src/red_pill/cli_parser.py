@@ -343,6 +343,21 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 	runtime_stop.add_argument("profile", nargs="?", help="Perfil cuyo servidor dedicado abatir")
 	runtime_stop.add_argument("--all", action="store_true", help="Abatir todos los servidores dedicados vivos")
 
+	# Modelo local (router S-06): catálogo, arranque y descarga
+	local_parser = subparsers.add_parser(
+		"local-model", help="Modelo local: catálogo, arranque y descarga (router local)"
+	)
+	local_parser.add_argument(
+		"--url", default=None, help="URL del router (defecto: REDPILL_ROUTER_URL o 127.0.0.1:8780)"
+	)
+	local_sub = local_parser.add_subparsers(dest="local_cmd")
+	local_sub.add_parser("list", help="Modelos del catálogo con contexto y estado")
+	local_sub.add_parser("status", help="Modelo activo, unidades, VRAM y RAM")
+	local_unload = local_sub.add_parser("unload", help="Descarga el modelo y libera GPU/RAM")
+	local_unload.add_argument("--force", action="store_true", help="Cortar una generación en curso")
+	local_load = local_sub.add_parser("load", help="Arranca un modelo del catálogo sin generar")
+	local_load.add_argument("model", help="Id del catálogo (ver `local-model list`)")
+
 	# docs/CORE/MEDIA_MODELS.md: media generativa — router por tarea, staging y promoción
 	media_parser = subparsers.add_parser("media", help="Media generativa: router por tarea, staging y promoción (docs/CORE/MEDIA_MODELS.md)")
 	media_sub = media_parser.add_subparsers(dest="media_cmd")

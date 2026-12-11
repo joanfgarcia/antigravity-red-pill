@@ -4818,3 +4818,17 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 **Alternatives**: (a) subcomando en el paquete `red-pill local-model` — funciona con el router caído, pero habla con systemd desde dos sitios; (b) dejar el bash local sin endpoint — cada cliente (IDE, CLI) necesitaría permisos y lógica propia; (c) parar las unidades desde el plugin del IDE — no debe tener acceso a systemd.
 **Rationale / Evidence**: `unload` probado contra un router de prueba en `:8799`: devuelve `unloaded`, `before`/`after`, y el camino sin router para las unidades directamente (medido en la máquina real: −5.514 MiB VRAM y −11.044 MB RAM). `list` y `load` probados en vivo: los 3 ids del catálogo con su contexto, arranque del flavor 32K en **8,1 s** y error limpio para un id desconocido; vuelta al 256K en 21,8 s. El router sigue arriba tras el unload y recarga en el siguiente request (28 s en frío, medido el 11-dic).
 **Consequences**: un solo lugar decide qué unidades existen (el catálogo) y quién las para (el router). El plugin del IDE podrá descargar el modelo con un `POST` sin `systemctl`. `redpill-local-model` deja de ser código muerto: es un alias del endpoint. Pendiente: `redpill local unload` en el paquete si se quiere una vía sin bash.
+
+## [AD-177] `red-pill local-model`: el helper bash se retira
+
+**Date**: 2026-12-12
+**Status**: IMPLEMENTADO en `next`; `tests/test_cli_local_model.py` **7/7**; `red-pill local-model` verificado en vivo.
+**Context**: AD-176 dejó el contrato en el router, pero la vía de uso seguía siendo un bash local (`~/.local/bin/redpill-local-model`) con el catálogo codificado a mano y un `status` que mezclaba units, GPU y RAM. El Operador pidió una sola vía desde el paquete: `red-pill local-model`.
+**Decision**:
+1. **`red-pill local-model [list|status|load <id>|unload]`**, cliente fino de `/v1/models`, `/status`, `/admin/load` y `/admin/unload`. Sin verbo, `list`.
+2. **`/status` del router se enriquece** con `units` (estado de cada unidad del catálogo) y `stats` (VRAM/RAM, best-effort). Así el CLI no habla con systemd ni con `nvidia-smi`.
+3. **`unload` conserva el plan B**: si el router no responde, para las unidades `polystrata-*` activas por `systemctl` y reporta el delta. Es el único camino directo a systemd, y solo en el caso de recuperación.
+4. **Se retira `redpill-local-model`** de `~/.local/bin`; la config del equipo sigue sin versionarse, lo versionado es el cliente y el contrato.
+**Alternatives**: (a) mantener el bash como alias — dos clientes y un catálogo hardcodeado que se desincroniza; (b) que el CLI leyera `local_router.json` — duplica la resolución de XDG y no funciona con el router en otro puerto; (c) sin plan B — el router caído deja la GPU ocupada sin salida desde el CLI.
+**Rationale / Evidence**: `list`/`status`/`load` verificados contra el router vivo (3 ids, unidades `inactive/active`, VRAM 7190 MiB y RAM 18937 MB, `load` idempotente con `switch None`). Tests del CLI 7/7 y del router 21/21; ruff limpio.
+**Consequences**: un solo punto de entrada (`red-pill local-model`), el catálogo sigue siendo la fuente de verdad y añadir un modelo no exige tocar código. Límite: el CLI necesita el paquete instalado (`uv run` o `.venv/bin/red-pill`); el `unload` con router caído sigue dependiendo de systemd.
