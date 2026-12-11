@@ -90,7 +90,7 @@ exporte ahora manda sobre lo guardado.
   `~/.local/share/dokime/desk/<caja>`, montado en `/srv/dokime/desk` (`inbox`,
   `outbox` y `notes` para intercambiar ficheros). No es un volumen podman
   anónimo: el host lo ve y lo usa para revisar/entregar ficheros.
-- **Vista del equipo**: `extra_mounts` incluye `/home/joan/Documents/IA` en
+- **Vista del equipo**: `extra_mounts` incluye `~/Documents/IA` en
   `/srv/host/IA:ro` para que el alma lea el mismo árbol de proyectos que el
   Operador, sin poder escribirlo.
 - **Más almas**: `DOKIME_BOX=<nombre>` + su JSON en `boxes/`; no hay código
