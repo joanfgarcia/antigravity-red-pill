@@ -265,7 +265,9 @@ def _extra_mounts() -> list[tuple[str, str, bool]]:
 		parts = spec.split(":")
 		if len(parts) < 2:
 			continue
-		src, dst = parts[0], parts[1]
+		src, dst = os.path.expanduser(parts[0]), parts[1]
+		if not src or not dst:
+			continue
 		mode = parts[2].strip().lower() if len(parts) > 2 else "rw"
 		out.append((src, dst, mode != "ro"))
 	return out

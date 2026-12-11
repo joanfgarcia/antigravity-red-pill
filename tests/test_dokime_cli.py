@@ -238,3 +238,25 @@ def test_mounts_need_refresh_detecta_modo_y_montaje_extra(monkeypatch):
 	reasons = dok._mounts_need_refresh()
 	assert any("/src/red-pill" in r and "rw" in r and "ro" in r for r in reasons)
 	assert any("/srv/host" in r for r in reasons)
+
+
+def test_extra_mounts_expande_la_tilde(monkeypatch):
+	"""`DOKIME_EXTRA_MOUNTS` admite `~`; podman recibe la ruta ya resuelta."""
+	dok = _load_dokime()
+	monkeypatch.setenv(
+		"DOKIME_EXTRA_MOUNTS", "~/Documents/IA:/srv/host/IA:ro,/tmp/x:/y"
+	)
+
+	out = dok._extra_mounts()
+
+	assert out == [
+		(str(Path("~/Documents/IA").expanduser()), "/srv/host/IA", False),
+		("/tmp/x", "/y", True),
+	]
+
+
+def test_extra_mounts_ignora_entradas_invalidas(monkeypatch):
+	dok = _load_dokime()
+	monkeypatch.setenv("DOKIME_EXTRA_MOUNTS", "sin-destino, :solo-destino, /a:/b")
+
+	assert dok._extra_mounts() == [("/a", "/b", True)]
