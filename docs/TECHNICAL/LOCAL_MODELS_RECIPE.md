@@ -11,6 +11,17 @@
 > sustituye la vía canónica. La integración con el router del IDE es un puente
 > opcional aparte: ver [LOCAL_ROUTER.md](./LOCAL_ROUTER.md).
 
+## Estado de instalación (2026-12-11)
+
+En este equipo solo queda instalado **Qwen4** (24,5 GB, 2 shards). **Gemma 4
+(14 GB) e Inkling 2 Mini (13 GB) se purgaron** para recuperar disco tras
+medirlos: se borraron los pesos, los expert-profiles, sus unidades systemd y sus
+run-configs, y se quitaron del catálogo del router y del provider del IDE. Sus
+fichas y medidas siguen aquí como referencia; para volver a probarlos se
+reinstalan con los comandos de *Cómo reproducirlo* y se añade su entrada al
+catálogo. Los run-configs y las unidades retiradas quedaron archivados en
+`~/.config/red-pill/backups/local-models-20261211/` (config local, no versionada).
+
 ## Banco de pruebas
 
 | | |
