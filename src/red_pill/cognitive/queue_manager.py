@@ -20,6 +20,31 @@ OPERATOR_DISCARD_ERRORS = ("cancelled by operator", "parent cancelled")
 # para que recuento (`job_health`) y atribución (`frustrated_jobs`) no discrepen.
 _DISCARD_SQL = "COALESCE(error_log, '') NOT IN (%s)" % ",".join(["?"] * len(OPERATOR_DISCARD_ERRORS))
 
+# RFC-JOBDAG-003 — una deuda ya pagada no sigue doliendo.
+#
+# Un DEGRADED es un terminal CON deuda (`on_fail=warn` parcial → `degraded=True`
+# en `dag_schedule`); un COMPLETED limpio es la prueba de que esa deuda se pagó.
+# El filtro exige TRES cosas para no enmascarar fallos crónicos:
+#   - misma `mission_id` (la misión, no el job suelto) y mismo `source`;
+#   - el terminal limpio es POSTERIOR (`updated_at` mayor);
+#   - el terminal limpio no arrastra `soft_failures` (un COMPLETED con deuda
+#     escondida no paga nada).
+# `mission_id IS NULL` no supersede (NULL = NULL es falso): sin misión no hay
+# con qué emparejar, y el dolor se queda, que es el lado seguro del error.
+# La fila DEGRADED NO se borra ni se toca: sigue en el registro histórico del job
+# y `purge_hygiene` la retira a los 7 días como siempre. Lo único que cambia es
+# si SOSTIENE el dolor. Mismo fragmento para recuento y atribución.
+_SUPERSEDED_SQL = """
+	NOT EXISTS (
+		SELECT 1 FROM cognitive_tasks clean
+		WHERE clean.mission_id = t.mission_id
+			AND clean.source = t.source
+			AND clean.status = 'COMPLETED'
+			AND clean.updated_at > t.updated_at
+			AND COALESCE(json_extract(clean.checkpoint_data, '$.soft_failures'), '') IN ('', '{}', 'null')
+	)
+"""
+
 
 class CognitiveQueueManager:
 	"""
@@ -626,7 +651,11 @@ class CognitiveQueueManager:
 				(*sources, *OPERATOR_DISCARD_ERRORS),
 			).fetchone()[0]
 			degraded = conn.execute(
-				f"SELECT COUNT(*) FROM cognitive_tasks WHERE status = 'DEGRADED' AND source IN ({placeholders})",
+				f"""
+				SELECT COUNT(*) FROM cognitive_tasks t
+				WHERE t.status = 'DEGRADED' AND t.source IN ({placeholders})
+					AND {_SUPERSEDED_SQL}
+				""",
 				(*sources,),
 			).fetchone()[0]
 		from red_pill.core.progress import job_progress_age_s
@@ -674,6 +703,8 @@ class CognitiveQueueManager:
 		"""Atribución de los jobs DEGRADED (terminales con algo que mirar, D-01).
 
 		Igual que `frustrated_jobs`: el recuento sin el QUIÉN no dice qué revisar.
+		Mismo filtro de supersesión que `job_health` (RFC-JOBDAG-003): el número y
+		la lista no pueden discrepar, o el mensaje citaría deudas ya pagadas.
 		"""
 		if not sources:
 			return []
@@ -681,12 +712,13 @@ class CognitiveQueueManager:
 		with self._get_connection() as conn:
 			rows = conn.execute(
 				f"""
-				SELECT id, source,
-					json_extract(payload, '$.title') AS title,
-					CAST((julianday('now') - julianday(updated_at)) * 24 AS INTEGER) AS age_hours
-				FROM cognitive_tasks
-				WHERE status = 'DEGRADED' AND source IN ({placeholders})
-				ORDER BY updated_at DESC
+				SELECT t.id, t.source,
+					json_extract(t.payload, '$.title') AS title,
+					CAST((julianday('now') - julianday(t.updated_at)) * 24 AS INTEGER) AS age_hours
+				FROM cognitive_tasks t
+				WHERE t.status = 'DEGRADED' AND t.source IN ({placeholders})
+					AND {_SUPERSEDED_SQL}
+				ORDER BY t.updated_at DESC
 				LIMIT ?
 				""",
 				(*sources, int(limit)),
