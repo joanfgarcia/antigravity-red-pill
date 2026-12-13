@@ -1569,7 +1569,7 @@ wheels = [
 
 [[package]]
 name = "neon-link"
-version = "0.8.0"
+version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
@@ -1583,9 +1583,9 @@ dependencies = [
     { name = "requests" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/11/17/b2a6cff9ec7c2fabb6887a2237c3eac1d9584030f1577bbbfa8e2c82b1eb/neon_link-0.8.0.tar.gz", hash = "sha256:44754587e341c61082b2a1bd181dea49a4b8da3f25261696befbccef985bc17d", size = 64276, upload-time = "2026-11-02T16:07:52.149Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/09/bb50a0d5acd3f8e3d56e9317eb3762863062c9f48a50f0201d26700238a3/neon_link-0.8.1.tar.gz", hash = "sha256:a858605fbb835ff54d64d9efc425a13d01ba1d89f69eccdbadd12be509f331f7", size = 67882, upload-time = "2026-12-13T17:39:45.872Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/3f/b10918521b1393542515ad00a3803bb3afda75d09d83274a566336486d73/neon_link-0.8.0-py3-none-any.whl", hash = "sha256:85667acb1e69a9c8a916697d0131749a9b53c8a4e713e7e8ac10e2734098d3de", size = 51271, upload-time = "2026-11-02T16:07:51.016Z" },
+    { url = "https://files.pythonhosted.org/packages/66/0b/6832ceaec747e5f5bc2c850402eceb09005e7781a1a88c88ebfda429368a/neon_link-0.8.1-py3-none-any.whl", hash = "sha256:8880bc01647a3d32230f5f7860ca67b7c5bee3c6f44cc9c03836442d3b8f96f6", size = 53481, upload-time = "2026-12-13T17:39:44.73Z" },
 ]
 
 [[package]]
@@ -2715,7 +2715,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = ">=1.4.1" },
     { name = "llama-cpp-python", extras = ["server"], specifier = ">=0.3.16" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
-    { name = "neon-link", specifier = ">=0.8.0" },
+    { name = "neon-link", specifier = ">=0.8.1" },
     { name = "oauthlib", specifier = ">=4.0.1" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "platformdirs", specifier = ">=4.9.2" },
