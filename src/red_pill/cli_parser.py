@@ -239,6 +239,18 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 		"wake-policy",
 		help="Política de despertar por rol (D-07, WAKE_POLICY) vigente y sus relaciones (Fase 5)",
 	)
+	session_mark = session_sub.add_parser("mark", help="Marca el tipo de ingesta de una sesión (MEM-014)")
+	session_mark.add_argument("--id", default="last", help="session_id, provider:session_id o 'last' (default)")
+	session_mark.add_argument("--provider", default=None, help="Provider si el id no lo lleva")
+	session_mark.add_argument("--kind", choices=["dialog", "bench", "ops", "dry-run"], default=None)
+	session_mark.add_argument("--ingest", choices=["full", "artifacts", "skip"], default=None)
+	session_mark.add_argument("--artifact", default=None, help="Ruta al informe/tabla de la corrida")
+	session_mark.add_argument("--title", default=None, help="Título de la nota de artefacto")
+	session_mark.add_argument("--marked-by", default="operator", help="Quién marca (auditoría)")
+	session_mark.add_argument("--json", action="store_true", help="Salida JSON")
+	session_policy = session_sub.add_parser("policy", help="Política de ingesta por tipo de sesión (MEM-014)")
+	session_policy.add_argument("--id", default=None, help="session_id o provider:session_id; omit = lista")
+	session_policy.add_argument("--json", action="store_true", help="Salida JSON")
 	session_wake.add_argument("--json", action="store_true", help="Salida JSON")
 	session_inbound = session_sub.add_parser(
 		"inbound",

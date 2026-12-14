@@ -133,6 +133,47 @@ def _compact_heartbeat_loop(lease: Any, lease_key: str, continuity: str, holder:
 
 def handle_session(args: argparse.Namespace) -> None:
 	"""Alma y Coro: operaciones sobre el espejo canónico de turnos."""
+	if getattr(args, "session_cmd", None) == "mark":
+		from red_pill.chronicle_sources import policy as ingest_policy
+
+		provider, sid = ingest_policy.resolve_target(getattr(args, "id", "last"), getattr(args, "provider", None))
+		kind = getattr(args, "kind", None) or os.environ.get("RED_PILL_SESSION_KIND") or "dialog"
+		pol = ingest_policy.set_policy(
+			provider,
+			sid,
+			kind=kind,
+			ingest=getattr(args, "ingest", None),
+			artifact=getattr(args, "artifact", None),
+			title=getattr(args, "title", None),
+			marked_by=getattr(args, "marked_by", None) or "operator",
+		)
+		if getattr(args, "json", False):
+			print(json.dumps(pol.__dict__, ensure_ascii=False, indent=2))
+		else:
+			print(f"[MARK] {provider}:{sid} → kind={pol.kind} ingest={pol.ingest}" + (f" artifact={pol.artifact}" if pol.artifact else ""))
+		return
+	if getattr(args, "session_cmd", None) == "policy":
+		from red_pill.chronicle_sources import policy as ingest_policy
+
+		if getattr(args, "id", None):
+			provider, sid = ingest_policy.resolve_target(args.id, None)
+			pol = ingest_policy.get_policy(provider, sid)
+			if getattr(args, "json", False):
+				print(json.dumps(pol.__dict__, ensure_ascii=False, indent=2))
+			else:
+				print(f"{provider}:{sid} → kind={pol.kind} ingest={pol.ingest}" + (f" artifact={pol.artifact}" if pol.artifact else ""))
+			return
+		rows = ingest_policy.list_policies()
+		if getattr(args, "json", False):
+			print(json.dumps([p.__dict__ for p in rows], ensure_ascii=False, indent=2))
+			return
+		if not rows:
+			print("[POLICY] sin marcas (todo dialog/full por defecto)")
+			return
+		for p in rows:
+			extra = f" artifact={p.artifact}" if p.artifact else ""
+			print(f"{p.provider}:{p.session_id} → kind={p.kind} ingest={p.ingest}{extra} (por {p.marked_by or '?'})")
+		return
 	if getattr(args, "session_cmd", None) == "mirror" and getattr(args, "mirror_cmd", None) == "sync":
 		from red_pill.session.mirror import SessionMirror, sync_registry
 
