@@ -163,14 +163,14 @@ def handle_session(args: argparse.Namespace) -> None:
 			else:
 				print(f"{provider}:{sid} → kind={pol.kind} ingest={pol.ingest}" + (f" artifact={pol.artifact}" if pol.artifact else ""))
 			return
-		rows = ingest_policy.list_policies()
+		policies = ingest_policy.list_policies()
 		if getattr(args, "json", False):
-			print(json.dumps([p.__dict__ for p in rows], ensure_ascii=False, indent=2))
+			print(json.dumps([p.__dict__ for p in policies], ensure_ascii=False, indent=2))
 			return
-		if not rows:
+		if not policies:
 			print("[POLICY] sin marcas (todo dialog/full por defecto)")
 			return
-		for p in rows:
+		for p in policies:
 			extra = f" artifact={p.artifact}" if p.artifact else ""
 			print(f"{p.provider}:{p.session_id} → kind={p.kind} ingest={p.ingest}{extra} (por {p.marked_by or '?'})")
 		return
