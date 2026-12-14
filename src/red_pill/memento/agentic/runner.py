@@ -62,9 +62,19 @@ def pending_agentic(
 		gate_pipeline = gating.current_pipeline()
 
 	pending = []
+	from red_pill.chronicle_sources import policy as _ingest_policy
+
 	for source, sessions in registry.state["registry"].items():
 		for session_id, entry in sessions.items():
 			if not entry.get("dir"):
+				continue
+			# MEM-014: `ingest: skip` no se destila ni se anota aunque ya esté
+			# renderizada — el caso real es una corrida de banco que entró antes
+			# de marcarse. (No purga engramas ya ascendidos: eso es otra decisión.)
+			_sid = str(session_id)
+			if _sid.startswith(f"{source}:"):
+				_sid = _sid.split(":", 1)[1]
+			if _ingest_policy.get_policy(source, _sid).ingest == "skip":
 				continue
 			agentic = entry.get("agentic")
 			if agentic and redistill_since and str(agentic.get("distilled_at") or "") >= redistill_since:
