@@ -73,10 +73,10 @@ def pending_agentic(
 			# de marcarse. (No purga engramas ya ascendidos: eso es otra decisión.)
 			_sid = entry.get("policy_id") or _ingest_policy.session_id_for(source, session_id)
 			_pol = _ingest_policy.get_policy(source, _sid)
-			# `skip` nunca se procesa. `artifacts` solo si el árbol ya es un
-			# artefacto: si se renderizó como chat antes de marcarse, destilar esa
-			# conversación es justo lo que MEM-014 evita.
-			if _pol.ingest == "skip" or (_pol.ingest == "artifacts" and entry.get("ingest") != "artifacts"):
+			# El único corte es `skip`: una sesión de banco ES trabajo y se
+			# destila/anota (como nota de artefacto) igual que el resto. El
+			# tipo solo cambia el marco, no si asciende.
+			if _pol.ingest == "skip":
 				continue
 			agentic = entry.get("agentic")
 			if agentic and redistill_since and str(agentic.get("distilled_at") or "") >= redistill_since:

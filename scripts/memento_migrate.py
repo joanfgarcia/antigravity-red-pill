@@ -219,6 +219,7 @@ def _find_pending(
 	root: Optional[Path] = None,
 	since: Optional[str] = None,
 	record_ghosts: bool = True,
+	force_ids: Optional[List[str]] = None,
 ) -> List[Tuple[Any, str, str, int]]:
 	"""[(plugin, conversation_id, qualified_session_id, step_count)] pendientes de render.
 
@@ -234,6 +235,14 @@ def _find_pending(
 	fantasma (provider, sesión, fingerprint) una vez por pase.
 	"""
 	from red_pill.chronicle_sources import policy as ingest_policy
+
+	_forced = {str(x).strip() for x in (force_ids or []) if str(x).strip()}
+
+	def _is_forced(cid: str, session_id: str) -> bool:
+		if not _forced:
+			return False
+		plain = session_id.split(":", 1)[1] if ":" in session_id else session_id
+		return session_id in _forced or cid in _forced or plain in _forced
 
 	pending = []
 	for plugin in plugins:
@@ -260,7 +269,20 @@ def _find_pending(
 			if force_missing_raw and root is not None and entry and entry.get("dir"):
 				missing_raw = not _has_raw_file(Path(root) / str(entry["dir"]))
 			in_window = bool(since) and entry is not None and str(entry.get("created_at") or "")[:10] >= since
-			if force_all or missing_raw or in_window or entry is None or step_count > int(entry.get("step_count") or -1):
+			# Cambio de política = re-render con el marco nuevo (p. ej. una sesión
+			# de banco que se renderizó como chat antes de marcarse). Sin esto, la
+			# marca no tendría efecto sobre lo ya ingestado.
+			recorded_ingest = (entry or {}).get("ingest") or "full"
+			policy_changed = entry is not None and recorded_ingest != pol.ingest
+			if (
+				force_all
+				or missing_raw
+				or in_window
+				or policy_changed
+				or _is_forced(cid, session_id)
+				or entry is None
+				or step_count > int(entry.get("step_count") or -1)
+			):
 				pending.append((plugin, cid, session_id, step_count))
 	return pending
 
@@ -485,6 +507,13 @@ def main() -> None:
 	)
 	parser.add_argument("--source", action="append", default=[], help="Limit to a specific source (repeatable)")
 	parser.add_argument(
+		"--session",
+		action="append",
+		default=[],
+		metavar="SOURCE:ID",
+		help="Fuerza el render de UNA sesión concreta (SOURCE:ID, id o uuid; repetible)",
+	)
+	parser.add_argument(
 		"--since",
 		metavar="YYYY-MM-DD",
 		help="Re-renderiza también las sesiones ya registradas creadas desde esa fecha (ventana de recuperación)",
@@ -534,6 +563,7 @@ def main() -> None:
 		root=root,
 		since=args.since,
 		record_ghosts=not args.dry_run,
+		force_ids=args.session,
 	)
 	per_source = Counter(plugin.name for plugin, _cid, _sid, _steps in pending)
 	summary = ", ".join(f"{name}={count}" for name, count in sorted(per_source.items())) or "nada pendiente"

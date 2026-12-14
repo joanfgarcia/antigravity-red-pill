@@ -45,3 +45,9 @@ def test_sin_since_solo_entra_lo_nuevo(migrate):
 def test_since_entra_la_ventana_aunque_el_delta_no_cambie(migrate):
 	pending = migrate._find_pending(_Registry(), [_Plugin()], force_all=False, since="2026-11-23")
 	assert [p[2] for p in pending] == ["opencode:s1", "opencode:s3"]
+
+
+def test_session_fuerza_una_sesion_concreta(migrate):
+	"""`--session` re-renderiza una sesión aunque el delta no la vea (cambio de política)."""
+	pending = migrate._find_pending(_Registry(), [_Plugin()], force_all=False, force_ids=["s2"])
+	assert [p[2] for p in pending] == ["opencode:s2", "opencode:s3"]
