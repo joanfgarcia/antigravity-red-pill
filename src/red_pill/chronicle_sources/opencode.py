@@ -46,6 +46,36 @@ class OpencodeSourcePlugin(ChronicleSourcePlugin):
 			return False
 
 	@staticmethod
+	def _v2_stored_parts(con: sqlite3.Connection, conversation_id: str) -> Dict[str, List[Dict[str, Any]]]:
+		"""Partes del mensaje en `session_part` (esquema de OpenCode del 2026-11-23).
+
+		Ese día los trozos del assistant dejaron de viajar inline en
+		`session_message.data.content` (que desde entonces llega vacío) y pasaron a
+		su propia tabla. Sin este lector, el chronicle archivaba solo el prompt del
+		operador: medido el 14-dic, 0/80 sesiones de diciembre con contenido del
+		asistente y 306 mensajes archivados de 6.114 pasos.
+		"""
+		try:
+			rows = con.execute(
+				"SELECT message_id, type, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal",
+				(conversation_id,),
+			).fetchall()
+		except sqlite3.OperationalError:
+			# Esquema v2 anterior a `session_part`: los trozos siguen inline.
+			return {}
+		grouped: Dict[str, List[Dict[str, Any]]] = {}
+		for message_id, ptype, raw in rows:
+			try:
+				part = json.loads(raw)
+			except Exception:
+				continue
+			if not isinstance(part, dict):
+				continue
+			part.setdefault("type", ptype)
+			grouped.setdefault(str(message_id), []).append(part)
+		return grouped
+
+	@staticmethod
 	def _v2_turns(con: sqlite3.Connection, conversation_id: str) -> Tuple[List[Any], List[Any]]:
 		"""Remapea `session_message` (v2) a la forma message/part que ya sabemos pintar.
 
@@ -54,9 +84,13 @@ class OpencodeSourcePlugin(ChronicleSourcePlugin):
 		como `{name, state}` (no `{tool, state}`). Sin este puente, toda sesión creada
 		después de la migración v2 quedaba invisible para Memento (medido 2026-11-02:
 		última sesión renderizada el 27-oct y 793 mensajes nuevos sin ver).
+
+		Desde el 23-nov el assistant trae `content` vacío y sus trozos viven en
+		`session_part`; se leen de ahí como respaldo (ver `_v2_stored_parts`).
 		"""
 		msg_rows: List[Any] = []
 		part_rows: List[Any] = []
+		stored_parts = OpencodeSourcePlugin._v2_stored_parts(con, conversation_id)
 		rows = con.execute(
 			"SELECT id, type, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq",
 			(conversation_id,),
@@ -78,13 +112,21 @@ class OpencodeSourcePlugin(ChronicleSourcePlugin):
 			if mtype == "user":
 				part_rows.append((message_id, json.dumps({"type": "text", "text": data.get("text", "") or ""})))
 				continue
-			for part in data.get("content") or []:
+			parts = data.get("content") or stored_parts.get(str(message_id)) or []
+			for part in parts:
 				kind = part.get("type")
 				if kind == "tool":
 					part_rows.append(
 						(
 							message_id,
-							json.dumps({"type": "tool", "tool": part.get("name"), "state": part.get("state") or {}}),
+							json.dumps(
+								{
+									"type": "tool",
+									"tool": part.get("name") or part.get("tool"),
+									"callID": part.get("id") or part.get("callID"),
+									"state": part.get("state") or {},
+								}
+							),
 						)
 					)
 				elif kind == "text":

@@ -856,6 +856,25 @@ def part_done(
 		return False
 	if set(data.get("units") or []) != files or not data.get("input_hash"):
 		return False
+	# Un re-render puede cambiar el material sin cambiar las claves de unidad
+	# (mismo `index`, distinto contenido): la parte vieja hay que rehacerla. Sin
+	# esta comprobación `_ya_hecha` la daba por buena, nadie la re-anotaba y
+	# `close_from_parts` se bloqueaba por «unidad cambiada» para siempre
+	# (ventana abierta por el arreglo del adaptador opencode, 2026-12-14).
+	try:
+		from red_pill.memento.agentic.fragments import work_units
+
+		_ahora = {
+			u.key: "sha256:" + hashlib.sha256(str(u.content).encode("utf-8")).hexdigest()
+			for u in work_units(Path(root) / dir_rel)
+		}
+	except Exception:
+		_ahora = {}
+	_guardadas = {str(k): str(v) for k, v in (data.get("unit_hashes") or {}).items()}
+	for unit in files:
+		ref = _guardadas.get(str(unit))
+		if ref and _ahora and _ahora.get(str(unit)) != ref:
+			return False
 	if data.get("degraded") or data.get("failed_units"):
 		return False
 	# El motor y el prompt son PROCEDENCIA, no frescura: una parte anotada con

@@ -36,6 +36,14 @@ class ChronicleSourcePlugin(ABC):
 		"""session_id namespaced con el que la conversación vive en el árbol Memento."""
 		return f"{self.session_prefix}{conversation_id}"
 
+	def policy_id(self, conversation_id: str) -> str:
+		"""session_id con el que la fuente aparece en `session_registry` (MEM-014).
+
+		Por defecto es el mismo `conversation_id`; las fuentes que indexan por ruta
+		(pi) lo sobrescriben para resolver el UUID del header.
+		"""
+		return conversation_id
+
 	def is_enabled(self) -> bool:
 		import red_pill.config as cfg
 

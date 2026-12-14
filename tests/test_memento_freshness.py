@@ -84,6 +84,21 @@ def test_pending_marca_el_delta_como_annotate(tmp_path, monkeypatch):
 	assert [(s, i, r) for s, i, r in pending] == [("opencode", "s1", "annotate")]
 
 
+def test_pending_excluye_sesion_marcada_skip(tmp_path, monkeypatch):
+	"""MEM-014: una sesión marcada `skip` no se destila ni se anota.
+
+	El caso real: la corrida de banco entró al árbol antes de marcarse y el
+	nocturno la habría destilado como conversación. El marcador manda aunque
+	la sesión ya esté renderizada.
+	"""
+	from red_pill.chronicle_sources import policy
+
+	dir_rel, _base = _tree(tmp_path)
+	entry = {"dir": dir_rel, "agentic": {"hash": "viejo", "distill_hash": "viejo"}, "memento_hash": "nuevo"}
+	monkeypatch.setattr(policy, "get_policy", lambda provider, sid, **kw: policy.Policy("dry-run", "skip"))
+	assert pending_agentic(_Reg(entry), root=tmp_path) == []
+
+
 def test_pending_no_incluye_lo_que_esta_al_dia(tmp_path, monkeypatch):
 	import red_pill.config as cfg
 	from red_pill.memento.agentic import runtime

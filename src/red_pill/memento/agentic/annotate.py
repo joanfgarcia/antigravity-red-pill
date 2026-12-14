@@ -733,6 +733,15 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 			continue
 		if d.get("part"):
 			found[str(d["part"])] = d
+	# Partes de otro render (p. ej. el chat de una sesión que ahora es artefacto):
+	# no están en el mapa vigente y sus unidades ya no existen. Se podan — dejar
+	# que bloqueen el cierre sería condenar la sesión para siempre.
+	for _stale_id in [pid for pid in found if pid not in expected]:
+		try:
+			(ann / "_parts" / (_stale_id.replace("/", "__") + ".json")).unlink()
+		except OSError:
+			pass
+		found.pop(_stale_id, None)
 	blockers: List[str] = []
 	missing = sorted(p for p in expected if p not in found)
 	if missing:
@@ -753,7 +762,12 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 	for pid, d in found.items():
 		_part_uh = {str(k): v for k, v in (d.get("unit_hashes") or {}).items()}
 		for unit in d.get("units") or []:
-			ref = _map_uh.get(str(unit)) or _part_uh.get(str(unit))
+			# La parte guarda el hash del material con el que se anotó: ese es el
+			# contrato real (D-02). El mapa (`cycles.json`) es una foto que puede
+			# quedar rancia tras un re-render; solo sirve de respaldo para partes
+			# antiguas sin `unit_hashes` (2026-12-14: el mapa viejo bloqueaba el
+			# cierre de una parte ya re-anotada con el material nuevo).
+			ref = _part_uh.get(str(unit)) or _map_uh.get(str(unit))
 			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref):
 				de_otro.append(pid)
 				break
