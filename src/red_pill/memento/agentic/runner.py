@@ -71,10 +71,12 @@ def pending_agentic(
 			# MEM-014: `ingest: skip` no se destila ni se anota aunque ya esté
 			# renderizada — el caso real es una corrida de banco que entró antes
 			# de marcarse. (No purga engramas ya ascendidos: eso es otra decisión.)
-			_sid = str(session_id)
-			if _sid.startswith(f"{source}:"):
-				_sid = _sid.split(":", 1)[1]
-			if _ingest_policy.get_policy(source, _sid).ingest == "skip":
+			_sid = entry.get("policy_id") or _ingest_policy.session_id_for(source, session_id)
+			_pol = _ingest_policy.get_policy(source, _sid)
+			# `skip` nunca se procesa. `artifacts` solo si el árbol ya es un
+			# artefacto: si se renderizó como chat antes de marcarse, destilar esa
+			# conversación es justo lo que MEM-014 evita.
+			if _pol.ingest == "skip" or (_pol.ingest == "artifacts" and entry.get("ingest") != "artifacts"):
 				continue
 			agentic = entry.get("agentic")
 			if agentic and redistill_since and str(agentic.get("distilled_at") or "") >= redistill_since:
