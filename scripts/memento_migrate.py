@@ -212,7 +212,13 @@ def _has_raw_file(session_dir: Path) -> bool:
 
 
 def _find_pending(
-	registry: Any, plugins: List[Any], force_all: bool, force_missing_raw: bool = False, root: Optional[Path] = None, since: Optional[str] = None
+	registry: Any,
+	plugins: List[Any],
+	force_all: bool,
+	force_missing_raw: bool = False,
+	root: Optional[Path] = None,
+	since: Optional[str] = None,
+	record_ghosts: bool = True,
 ) -> List[Tuple[Any, str, str, int]]:
 	"""[(plugin, conversation_id, qualified_session_id, step_count)] pendientes de render.
 
@@ -223,7 +229,12 @@ def _find_pending(
 	`since` (YYYY-MM-DD): re-renderiza además las sesiones ya registradas creadas
 	desde esa fecha, aunque su `step_count` no haya cambiado. Es la ventana de
 	recuperación cuando el adaptador de una fuente se arregla a posteriori.
+
+	MEM-014: las sesiones marcadas `ingest: skip` no entran; `decide()` deja el
+	fantasma (provider, sesión, fingerprint) una vez por pase.
 	"""
+	from red_pill.chronicle_sources import policy as ingest_policy
+
 	pending = []
 	for plugin in plugins:
 		try:
@@ -234,6 +245,16 @@ def _find_pending(
 		known = registry.sessions_of(plugin.name)
 		for cid, step_count in discovered:
 			session_id = plugin.qualify(cid)
+			_policy_id = getattr(plugin, "policy_id", None)
+			pol = ingest_policy.decide(
+				plugin.name,
+				_policy_id(cid) if callable(_policy_id) else cid,
+				fingerprint=str(step_count),
+				ghost=record_ghosts,
+			)
+			if pol.ingest == "skip":
+				logger.info(f"[{plugin.name}] {cid}: skip declarado (session_kind={pol.kind}) — fantasma, sin render.")
+				continue
 			entry = known.get(session_id)
 			missing_raw = False
 			if force_missing_raw and root is not None and entry and entry.get("dir"):
@@ -487,7 +508,15 @@ def main() -> None:
 		return
 
 	root = get_memento_root()
-	pending = _find_pending(registry, plugins, force_all=args.all, force_missing_raw=args.backfill_raw, root=root, since=args.since)
+	pending = _find_pending(
+		registry,
+		plugins,
+		force_all=args.all,
+		force_missing_raw=args.backfill_raw,
+		root=root,
+		since=args.since,
+		record_ghosts=not args.dry_run,
+	)
 	per_source = Counter(plugin.name for plugin, _cid, _sid, _steps in pending)
 	summary = ", ".join(f"{name}={count}" for name, count in sorted(per_source.items())) or "nada pendiente"
 	logger.info(f"Memento root: {root} — pending: {summary}")
@@ -529,15 +558,24 @@ def main() -> None:
 
 	for plugin, cid, session_id, step_count in pending:
 		reconstructed = False
-		try:
-			messages = plugin.load(cid)
-		except Exception as e:
-			# Prioridad §5.1: store vivo > raw/ (verbatim). Sin ambos, se omite.
-			messages = _load_from_raw(root, registry, plugin, session_id)
-			if messages is None:
-				logger.warning(f"[{plugin.name}] load({cid}) failed ({e}); sin store ni raw/ — se omite.")
-			else:
-				logger.info(f"[{plugin.name}] load({cid}) failed; re-rendered from raw/ backup.")
+		from red_pill.chronicle_sources import policy as ingest_policy
+
+		_policy_id = getattr(plugin, "policy_id", None)
+		_pol_sid = _policy_id(cid) if callable(_policy_id) else cid
+		pol = ingest_policy.get_policy(plugin.name, _pol_sid)
+		artifact_mode = pol.ingest == "artifacts"
+		if artifact_mode:
+			messages = ingest_policy.artifact_messages(pol, provider=plugin.name, session_id=_pol_sid)
+		else:
+			try:
+				messages = plugin.load(cid)
+			except Exception as e:
+				# Prioridad §5.1: store vivo > raw/ (verbatim). Sin ambos, se omite.
+				messages = _load_from_raw(root, registry, plugin, session_id)
+				if messages is None:
+					logger.warning(f"[{plugin.name}] load({cid}) failed ({e}); sin store ni raw/ — se omite.")
+				else:
+					logger.info(f"[{plugin.name}] load({cid}) failed; re-rendered from raw/ backup.")
 
 		if not messages:
 			# Sin mensajes útiles también se registra (sin dir): no reintentar cada noche
@@ -565,7 +603,7 @@ def main() -> None:
 		# Fuera de la cabecera de index.md a propósito: una línea más desplazaría los
 		# rangos `#lA-B` que las notas ascendidas usan para el recall híbrido.
 		models = plugin.models_of(cid)
-		if raw_enabled and not reconstructed:
+		if raw_enabled and not reconstructed and not artifact_mode:
 			_export_raw(plugin, cid, session_id, step_count, workspace, session_dir, now, models)
 		registry.upsert(
 			plugin.name,
