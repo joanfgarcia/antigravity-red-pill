@@ -753,7 +753,12 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 	for pid, d in found.items():
 		_part_uh = {str(k): v for k, v in (d.get("unit_hashes") or {}).items()}
 		for unit in d.get("units") or []:
-			ref = _map_uh.get(str(unit)) or _part_uh.get(str(unit))
+			# La parte guarda el hash del material con el que se anotó: ese es el
+			# contrato real (D-02). El mapa (`cycles.json`) es una foto que puede
+			# quedar rancia tras un re-render; solo sirve de respaldo para partes
+			# antiguas sin `unit_hashes` (2026-12-14: el mapa viejo bloqueaba el
+			# cierre de una parte ya re-anotada con el material nuevo).
+			ref = _part_uh.get(str(unit)) or _map_uh.get(str(unit))
 			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref):
 				de_otro.append(pid)
 				break
