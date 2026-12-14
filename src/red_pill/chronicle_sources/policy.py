@@ -241,6 +241,25 @@ def decide(provider: str, session_id: str, fingerprint: str = "", *, db_path: Op
 	return pol
 
 
+def _registry_context(provider: str, session_id: str, *, db_path: Optional[Path] = None) -> Dict[str, Any]:
+	"""Procedencia de la corrida (cwd, rama, commit, misión) desde el registro."""
+	con = _connect(db_path)
+	if con is None:
+		return {}
+	try:
+		row = con.execute(
+			"SELECT worktree, branch, head_commit, mission_id, updated_at FROM session_registry WHERE provider = ? AND session_id = ? LIMIT 1",
+			(str(provider), str(session_id)),
+		).fetchone()
+	except sqlite3.OperationalError:
+		row = None
+	finally:
+		con.close()
+	if not row:
+		return {}
+	return {"worktree": row[0], "branch": row[1], "head_commit": row[2], "mission_id": row[3], "updated_at": row[4]}
+
+
 def artifact_messages(pol: Policy, *, provider: str, session_id: str) -> List[Dict[str, Any]]:
 	"""Mensaje sintético de una sesión `artifacts`: el informe, no la conversación.
 
@@ -258,6 +277,14 @@ def artifact_messages(pol: Policy, *, provider: str, session_id: str) -> List[Di
 	]
 	if pol.marked_by:
 		lines.append(f"- marcado por: `{pol.marked_by}`")
+	ctx = _registry_context(provider, session_id)
+	if ctx.get("worktree"):
+		lines.append(f"- cwd: `{ctx['worktree']}`")
+	if ctx.get("branch"):
+		head = str(ctx.get("head_commit") or "")[:12]
+		lines.append(f"- rama: `{ctx['branch']}`" + (f" · commit `{head}`" if head else ""))
+	if ctx.get("mission_id"):
+		lines.append(f"- misión: `{ctx['mission_id']}`")
 	if pol.artifact:
 		path = Path(pol.artifact)
 		lines.append(f"- informe: `{path}`")
@@ -287,7 +314,10 @@ def artifact_messages(pol: Policy, *, provider: str, session_id: str) -> List[Di
 			lines.append(f"- informe ILEGIBLE: {e}")
 	else:
 		lines.append("- sin informe adjunto (marca la sesión con `--artifact <ruta>` para incluirlo)")
-	return [{"role": "user", "content": "\n".join(lines), "timestamp": None}]
+	# El render exige un turno con fecha (`## <ts> — Usuario`); sin él, el mapa de
+	# ciclos no ve la sesión. Se usa la última actividad del registro; si no hay
+	# fila, ahora (es cuando nace la nota).
+	return [{"role": "user", "content": "\n".join(lines), "timestamp": float(ctx.get("updated_at") or time.time())}]
 
 
 def session_id_for(provider: str, key: str) -> str:

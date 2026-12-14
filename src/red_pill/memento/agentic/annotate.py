@@ -733,6 +733,15 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 			continue
 		if d.get("part"):
 			found[str(d["part"])] = d
+	# Partes de otro render (p. ej. el chat de una sesión que ahora es artefacto):
+	# no están en el mapa vigente y sus unidades ya no existen. Se podan — dejar
+	# que bloqueen el cierre sería condenar la sesión para siempre.
+	for _stale_id in [pid for pid in found if pid not in expected]:
+		try:
+			(ann / "_parts" / (_stale_id.replace("/", "__") + ".json")).unlink()
+		except OSError:
+			pass
+		found.pop(_stale_id, None)
 	blockers: List[str] = []
 	missing = sorted(p for p in expected if p not in found)
 	if missing:
