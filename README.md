@@ -1,4 +1,4 @@
-# 🔴 RED PILL PROTOCOL: Digital Sovereignty v8.6.0
+# 🔴 RED PILL PROTOCOL: Digital Sovereignty v8.7.0
 ### *«El modelo pone la voz, no el quién»*
 
 > [!TIP]
