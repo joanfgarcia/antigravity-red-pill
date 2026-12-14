@@ -262,16 +262,50 @@ def artifact_messages(pol: Policy, *, provider: str, session_id: str) -> List[Di
 		path = Path(pol.artifact)
 		lines.append(f"- informe: `{path}`")
 		try:
-			text = path.read_text(encoding="utf-8", errors="replace")
+			if path.is_dir():
+				# Una sesión de banco puede haber corrido varios benchmarks: la
+				# nota los recoge todos (MEM-014 Q1) con tope por fichero.
+				reports = sorted(path.glob("*/table.md"))[:5]
+				if not reports:
+					lines.append("- el directorio no contiene `*/table.md`")
+				budget = ARTIFACT_MAX_CHARS
+				for report in reports:
+					text = report.read_text(encoding="utf-8", errors="replace")
+					if len(text) > budget:
+						text = text[:budget] + "\n\n… (recortado)"
+					budget = max(0, budget - len(text))
+					lines += ["", f"## {report.parent.name}", "", text.strip()]
+					if budget <= 0:
+						lines.append("\n… (límite de la nota alcanzado)")
+						break
+			else:
+				text = path.read_text(encoding="utf-8", errors="replace")
+				if len(text) > ARTIFACT_MAX_CHARS:
+					text = text[:ARTIFACT_MAX_CHARS] + f"\n\n… (recortado; {len(text) - ARTIFACT_MAX_CHARS} chars más en el fichero)"
+				lines += ["", "## Informe", "", text.strip()]
 		except OSError as e:
 			lines.append(f"- informe ILEGIBLE: {e}")
-		else:
-			if len(text) > ARTIFACT_MAX_CHARS:
-				text = text[:ARTIFACT_MAX_CHARS] + f"\n\n… (recortado; {len(text) - ARTIFACT_MAX_CHARS} chars más en el fichero)"
-			lines += ["", "## Informe", "", text.strip()]
 	else:
 		lines.append("- sin informe adjunto (marca la sesión con `--artifact <ruta>` para incluirlo)")
 	return [{"role": "user", "content": "\n".join(lines), "timestamp": None}]
+
+
+def session_id_for(provider: str, key: str) -> str:
+	"""Traduce una clave de Memento/registro a `session_id` de política.
+
+	Las claves del registro Memento son las calificadas (`pi:<ruta>/<ts>_<uuid>`),
+	mientras `session_registry` y `session_policy` usan el id del proveedor. Para
+	pi es el UUID tras el último `_`; el resto coincide.
+	"""
+	raw = str(key)
+	prefix = f"{provider}:"
+	if raw.startswith(prefix):
+		raw = raw[len(prefix):]
+	if provider == "pi":
+		if "/" in raw:
+			raw = raw.rsplit("/", 1)[-1]
+		raw = raw.rsplit("_", 1)[-1]
+	return raw
 
 
 def resolve_target(target: str, provider: Optional[str] = None, *, db_path: Optional[Path] = None) -> Tuple[str, str]:

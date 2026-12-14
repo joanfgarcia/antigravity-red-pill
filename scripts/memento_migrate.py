@@ -360,7 +360,23 @@ def _regenerate_from_raw(root: Path, registry: Any, split_max_messages: int, spl
 			if plugin is None or raw_file is None:
 				failed += 1
 				continue
-			messages = plugin.load_raw(raw_file)
+			# MEM-014: la política también manda al re-sintetizar desde raw. Sin esto,
+			# un `--from-raw` resucitaría la conversación de una sesión `skip` y
+			# volvería a destilar un banco como diálogo.
+			from red_pill.chronicle_sources import policy as ingest_policy
+
+			_pid = getattr(plugin, "policy_id", None)
+			_cid = meta.get("conversation_id") or meta.get("session_id") or ""
+			_pol_sid = _pid(_cid) if callable(_pid) else _cid
+			pol = ingest_policy.get_policy(plugin.name, _pol_sid)
+			if pol.ingest == "skip":
+				logger.info(f"[{plugin.name}] {_pol_sid}: skip declarado — no se regenera desde raw.")
+				continue
+			messages = (
+				ingest_policy.artifact_messages(pol, provider=plugin.name, session_id=_pol_sid)
+				if pol.ingest == "artifacts"
+				else plugin.load_raw(raw_file)
+			)
 			if not messages:
 				failed += 1
 				continue
@@ -394,6 +410,8 @@ def _regenerate_from_raw(root: Path, registry: Any, split_max_messages: int, spl
 					"body_chars": rendered.body_chars,
 					"has_splits": rendered.has_splits,
 					"memento_hash": rendered.memento_hash,
+					"ingest": pol.ingest,
+					"policy_id": _pol_sid,
 					"reconstructed": False,
 				},
 			)
@@ -618,6 +636,8 @@ def main() -> None:
 				"body_chars": rendered.body_chars,
 				"has_splits": rendered.has_splits,
 				"memento_hash": rendered.memento_hash,
+				"ingest": pol.ingest,
+				"policy_id": _pol_sid,
 				"reconstructed": reconstructed,
 				# Vacío = la fuente no lo sabe (o falló el store): no pisar lo que hubiera.
 				**({"models": models} if models else {}),

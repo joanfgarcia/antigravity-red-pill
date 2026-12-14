@@ -77,6 +77,27 @@ def test_hint_por_cwd_de_banco(tmp_path):
 	assert ingest_policy.get_policy("opencode", "ses_normal", db_path=db).is_default
 
 
+def test_artifact_dir_recoge_varias_corridas(tmp_path):
+	base = tmp_path / "results"
+	for run, row in (("20261213-benign550", "| qwen4 | 91 |"), ("20261213-32k", "| qwen4 | 87 |")):
+		(base / run).mkdir(parents=True)
+		(base / run / "table.md").write_text(f"| modelo | score |\n|---|---|\n{row}", encoding="utf-8")
+	pol = ingest_policy.Policy("bench", "artifacts", str(base), "A/B abliterado")
+	body = ingest_policy.artifact_messages(pol, provider="pi", session_id="uuid")[0]["content"]
+	assert "## 20261213-benign550" in body and "## 20261213-32k" in body
+	assert "| qwen4 | 91 |" in body and "| qwen4 | 87 |" in body
+
+
+def test_session_id_for_traduce_claves_de_registro():
+	# clave de Memento de pi: ruta + ts + uuid
+	assert (
+		ingest_policy.session_id_for("pi", "pi:--home-joan-Documents-IA-sharing--/2026-12-13T11-13-40-230Z_01a26f1b-c383-702d-91c0-fa8b5756b97b")
+		== "01a26f1b-c383-702d-91c0-fa8b5756b97b"
+	)
+	# opencode: el id lleva guiones bajos y no debe tocarse
+	assert ingest_policy.session_id_for("opencode", "opencode:ses_d8c590f8affeomh0hwB2gn2cvC") == "ses_d8c590f8affeomh0hwB2gn2cvC"
+
+
 def test_resolve_target_last_y_provider(tmp_path):
 	db = tmp_path / "session.db"
 	con = sqlite3.connect(db)
