@@ -112,8 +112,13 @@ def _normalize(kind: str, ingest: Optional[str]) -> Tuple[str, str]:
 	return kind, ingest
 
 
-def get_policy(provider: str, session_id: str, *, db_path: Optional[Path] = None) -> Policy:
-	"""Política vigente de una sesión; default dialog/full si no hay marca."""
+def get_policy(provider: str, session_id: str, *, db_path: Optional[Path] = None, allow_env: bool = True) -> Policy:
+	"""Política vigente de una sesión; default dialog/full si no hay marca.
+
+	`allow_env=False` ignora `RED_PILL_SESSION_KIND`: ese env vale para el
+	NACIMIENTO de una sesión, no para procesos de fondo (p. ej. la ascensión del
+	sueño, que corre con el entorno del daemon y marcaría todas las sesiones).
+	"""
 	con = _connect(db_path)
 	if con is not None:
 		try:
@@ -130,10 +135,11 @@ def get_policy(provider: str, session_id: str, *, db_path: Optional[Path] = None
 			kind, ingest = _normalize(kind, ingest)
 			return Policy(kind, ingest, artifact, title, marked_by, marked_at, str(provider), str(session_id))
 	# Nacimiento de sesión: `RED_PILL_SESSION_KIND=bench` sin fila todavía.
-	env_kind = (os.environ.get("RED_PILL_SESSION_KIND") or "").strip().lower()
-	if env_kind in KINDS:
-		kind, ingest = _normalize(env_kind, None)
-		return Policy(kind, ingest)
+	if allow_env:
+		env_kind = (os.environ.get("RED_PILL_SESSION_KIND") or "").strip().lower()
+		if env_kind in KINDS:
+			kind, ingest = _normalize(env_kind, None)
+			return Policy(kind, ingest)
 	hint = _registry_hint(provider, session_id, db_path=db_path)
 	if hint is not None:
 		return hint
@@ -336,6 +342,52 @@ def session_id_for(provider: str, key: str) -> str:
 			raw = raw.rsplit("/", 1)[-1]
 		raw = raw.rsplit("_", 1)[-1]
 	return raw
+
+
+def marker_for_session(source: str, session_id: str, *, db_path: Optional[Path] = None) -> Dict[str, Any]:
+	"""Marcador de ingesta que viaja al payload del engrama (MEM-014 §5).
+
+	Determinista y sin LLM: si la sesión tiene política NO-default, el engrama
+	nace con `session_kind`/`ingest` —y `evidence_type` si es un artefacto— para
+	que el recall lo etiquete y se pueda filtrar/purgar por tipo. Una sesión
+	`dialog/full` no añade nada: el silencio sigue siendo el default y el payload
+	de las sesiones normales no engorda.
+
+	`source` es el provider de la nota (`pi`, `opencode`, …) y `session_id` puede
+	venir calificado (`pi:<ruta>/<ts>_<uuid>`); se traduce con `session_id_for`.
+	El env `RED_PILL_SESSION_KIND` se ignora a propósito: aquí no nace una sesión.
+	"""
+	if not source or not session_id:
+		return {}
+	try:
+		pol = get_policy(source, session_id_for(source, session_id), db_path=db_path, allow_env=False)
+	except Exception as exc:  # nunca romper una ascensión por la política
+		logger.warning("[MEM-014] sin marcador para %s:%s: %s", source, session_id, exc)
+		return {}
+	if pol.is_default:
+		return {}
+	marker: Dict[str, Any] = {"session_kind": pol.kind, "ingest": pol.ingest}
+	if pol.ingest == "artifacts":
+		marker["evidence_type"] = "test" if pol.kind == "bench" else "artifact"
+	return marker
+
+
+def recall_label(payload: Dict[str, Any]) -> str:
+	"""Etiqueta corta de procedencia para el recall: `[BENCH · ARTEFACTO] `.
+
+	Vacía para `dialog`/sin marca: el recall de una conversación normal no
+	cambia. El marcador DISTINGUE (evidencia de una prueba, nota de operación),
+	no esconde: el engrama se recupera igual.
+	"""
+	payload = payload or {}
+	kind = str(payload.get("session_kind") or "").strip().lower()
+	if kind in ("", "dialog"):
+		return ""
+	ingest = str(payload.get("ingest") or "").strip().lower()
+	parts = [kind.upper()]
+	if ingest == "artifacts":
+		parts.append("ARTEFACTO")
+	return "[" + " · ".join(parts) + "] "
 
 
 def resolve_target(target: str, provider: Optional[str] = None, *, db_path: Optional[Path] = None) -> Tuple[str, str]:

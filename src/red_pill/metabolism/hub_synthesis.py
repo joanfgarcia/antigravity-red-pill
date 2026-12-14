@@ -495,6 +495,15 @@ def _synthesize_one(
 		"hub_members_checked_at": time.time(),
 		"hub_snapshot_ts": time.time(),
 	}
+	# MEM-014: un hub sintetizado de una sesión bench/ops hereda la marca de su
+	# sesión. El provider es el prefijo del `session_id` calificado (`pi:…`).
+	try:
+		from red_pill.chronicle_sources.policy import marker_for_session
+
+		_provider = str(session_id).split(":", 1)[0] if ":" in str(session_id) else ""
+		metadata.update(marker_for_session(_provider, session_id))
+	except Exception as exc:  # la marca nunca debe impedir que se escriba el hub
+		logger.debug(f"[HUBS] sin marcador MEM-014 para {session_id}: {exc}")
 	if part_key:
 		# MEM-011: identidad de la parte (primera polaroid que agrupa). Estable
 		# cuando la sesión crece, y el orden de navegación (rango de mensajes).

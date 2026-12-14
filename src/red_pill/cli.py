@@ -6,6 +6,7 @@ import sys
 from typing import List
 
 import red_pill.config as cfg
+from red_pill.chronicle_sources.policy import recall_label
 from red_pill.cli_commands import (  # noqa: F401  (re-exported for `red_pill.cli.X` compat)
 	_PLUGIN_REGISTRY,
 	_dispatch_plugins,
@@ -439,7 +440,7 @@ def main() -> None:
 
 					payload = getattr(hit, "payload", {})
 					content = payload.get("content", "")
-					print(f"- [{color.upper()}][Int: {intensity}] {content}{status}")
+					print(f"- {recall_label(payload)}[{color.upper()}][Int: {intensity}] {content}{status}")
 					if assocs > 20:
 						logger.warning(f"Synaptic Hub Detected: Engram {hit.id} has {assocs} associations (Limit: 20). Operations may lag.")
 			elif args.command == "erode":

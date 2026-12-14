@@ -19,6 +19,7 @@ from mcp.server.stdio import stdio_server
 import red_pill.config as cfg
 from red_pill import __model__ as MODEL_NAME
 from red_pill import __version__ as CORE_VERSION
+from red_pill.chronicle_sources.policy import recall_label
 from red_pill.cli import switch_skin
 from red_pill.core.paths import get_config_dir, get_state_dir
 from red_pill.memory import MemoryManager
@@ -780,7 +781,7 @@ async def handle_recall(arguments: Dict[str, Any]):
 			status = f" (sim {sim:.2f} · util {float(score):.2f})"
 		if hit_id in below_ids:
 			status += " · insuficiente"
-		lines.append(f"- [{color}][Int: {intensity}] {payload.get('content', '')}{status}")
+		lines.append(f"- {recall_label(payload)}[{color}][Int: {intensity}] {payload.get('content', '')}{status}")
 		pointer = _hub_pointer({**payload, "_point_id": hit_id})
 		if pointer:
 			lines.append(pointer)
