@@ -6,10 +6,10 @@ El contrato vive en el router (`/v1/models`, `/status`, `/admin/load`,
 la fuente de verdad y cualquier id que esté en él se puede arrancar por nombre.
 
 Uso:
-    red-pill local-model [list]
-    red-pill local-model status
-    red-pill local-model load <model-id>
-    red-pill local-model unload [--force]
+	red-pill local-model [list]
+	red-pill local-model status
+	red-pill local-model load <model-id>
+	red-pill local-model unload [--force]
 
 La URL sale de `--url`, luego de `REDPILL_ROUTER_URL` y por defecto
 `http://127.0.0.1:8780`. `unload` sigue funcionando con el router caído: cae a
