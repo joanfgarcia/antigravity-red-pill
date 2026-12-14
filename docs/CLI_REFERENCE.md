@@ -380,6 +380,17 @@ id se arranca por nombre sin tocar systemd.
 
 ---
 
+### `session` — Alma y Coro (política de ingesta)
+```bash
+red-pill session mark [--id last|<id>|provider:<id>] [--provider P] \
+  [--kind dialog|bench|ops|dry-run] [--ingest full|artifacts|skip] \
+  [--artifact <ruta>] [--title T] [--marked-by QUIÉN] [--json]
+red-pill session policy [--id <id>] [--json]
+```
+`mark` fija la política de ingesta de una sesión en `session.db → session_policy`; sin `--kind`, `--id last` resuelve la última sesión registrada. `artifacts` emite una nota de artefacto (informe + procedencia) en vez del transcript y **sí asciende**; `skip` no ingiere y deja huella fantasma. `policy` lista todas las marcas o la de una sesión. Marcar una sesión ya renderizada dispara su re-render. El resto de subcomandos (`mirror`, `rehydrate`, `compact`, `moderate`, `wake-policy`…) siguen disponibles en `red-pill session --help`.
+
+---
+
 ### `init` — Bootstrap Spec-Compliant Project
 ```bash
 red-pill init [--flow {fire,simple,aidlc}]

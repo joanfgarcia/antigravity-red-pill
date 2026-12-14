@@ -64,6 +64,9 @@ modelos: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
 ### `chronicle_*.py`
 **Purpose:** (Histórico) `chronicle_daily.py`/`chronicle_distill.py` fueron **eliminados** en v8.0.0: la compresión/consolidación la hace el pase Memento + la ascensión. Ver `docs/TECHNICAL/OPERATIONS/SINGLE_WRITER_ROLLOUT.md`.
 
+### `memento_migrate.py` — render del delta del chronicle
+**Purpose:** Renderiza a `memento/` las sesiones nuevas de cada fuente (opencode, pi, claude_code, antigravity, memory_queue) y repara el raw (`--backfill-raw`). Idempotente por hash y reanudable. Palancas: `--since` (re-render de una ventana sin tocar el resto), `--source`, `--session` (una sesión, p. ej. tras marcarla) y `--from-raw`. Aplica `session_policy` en todas las fuentes: `skip` no entra (deja fantasma), `artifacts` sustituye el transcript por la nota de artefacto; el adaptador opencode v2 lee las partes de `session_part`. *AD-180*.
+
 ### `bank_janitor.py`
 **Purpose:** Mechanical hygiene of the per-workspace memory bank (`<ws>/.red-pill/memory/`, no LLM): archives `.md` files >90d unreferenced from `MEMORY.md` (canonical `@refs`), detects exact duplicates (sha256) and broken index refs, writes `bank_health.json` per workspace and emits a `memory_bank_bloat_<ws>` pain signal on threshold. Dry-run by default (`--apply` to archive; a bank without index only ever reports — `archive_suppressed_no_index`). Opt-in nightly timer via `schedule_pulse.py --with-bank-janitor` (03:30). Index convention: `@fichero.md` (see `skills/workspace-memory` §1b–§1d).
 

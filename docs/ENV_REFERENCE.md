@@ -1,4 +1,4 @@
-# Red Pill Protocol: Environment Configuration Reference (v8.0.0)
+# Red Pill Protocol: Environment Configuration Reference (v8.7.0)
 
 This document provides a comprehensive list of all parameters available in the `.env` file, their purposes, default values, and what specific behaviors they activate or deactivate within the Bünker ecosystem.
 
@@ -278,6 +278,7 @@ Plugins 05–10. Each is independently toggleable.
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `MEMENTO_ROOT` | `""` (→ `~/.local/share/red-pill/memento/`) | Root of the on-disk chronicle tree. Operator-overridable. |
+| `RED_PILL_SESSION_KIND` | _(unset)_ | Kind de **nacimiento** de la sesión: `dialog` (default), `bench`, `ops` o `dry-run`. Deriva `ingest` (`full`/`artifacts`/`skip`) y se guarda en `session.db` → `session_policy`; la marca explícita (`red-pill session mark`) siempre gana. Solo lo lee el proceso que abre la sesión: la ascensión del sueño lo ignora a propósito. Con `bench`/`ops` el render sustituye el transcript por una nota de artefacto (el informe sí asciende); `dry-run` no ingiere y deja huella fantasma. |
 | `MEMENTO_SOURCES` | `[]` (→ follows `CHRONICLE_ARCHIVE_SOURCES`) | Per-source enable/disable for the Memento render. |
 | `MEMENTO_RAW_ENABLED` | `True` | Write `raw/` provider-native backups + `meta.json` (the single backup point; unscrubbed — never in git). |
 | `MEMENTO_SPLIT_MAX_MESSAGES` | `200` | Split trigger + per-chunk cap (backstop; chars bind first). |
