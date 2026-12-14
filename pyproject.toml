@@ -95,6 +95,13 @@ ignore-vuln = [
 	# significar algo: una entrada aquí debe ser una decisión viva, no un depósito.
 	"CVE-2025-69872", # DiskCache pickle issue - aceptado: cache local de confianza.
 	"CVE-2026-114613", # msgpack 1.2.1 → 1.2.3 (transitiva vía loguru). No deserializamos msgpack de entrada no confiable.
+	# 2026-12-14 (AD-181): orjson transitivo vía pymilvus, sin fix publicado hasta 3.13.0
+	# (último). No hay ruta que deserialice JSON de terceros con orjson y Milvus está
+	# desactivado por defecto; se revisan al primer parche publicado.
+	"PYSEC-2026-4403",
+	"PYSEC-2026-4404",
+	"PYSEC-2026-4405",
+	"PYSEC-2026-4406",
 ]
 # Do not fail on unfixable vulnerabilities (transitive deps we don't control).
 fix = false
@@ -106,7 +113,7 @@ fix = false
 constraint-dependencies = [
     "httplib2>=0.32.0",   # PYSEC-2026-3444
     "setuptools>=84.1.0", # PYSEC-2026-3447 + GHSA-xmj3-9gf7-h52w (fix 84.1.0)
-    "filelock>=4.2.1",    # CVE-2026-112940
+    "filelock>=4.5.3",    # CVE-2026-112940, CVE-2026-144333..144405 (4.3.0)
     "pyasn1>=0.6.5",      # CVE-2026-59885/6 (0.6.4) + CVE-2026-119194/5/6/7 (0.6.5)
 ]
 [tool.ruff]

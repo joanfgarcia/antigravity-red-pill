@@ -14,6 +14,7 @@
 - **[FIX] El pulso no escala un flap de CUDA a dolor Int 7 mudo.** Un `tensor([1.0], device=cuda)` que rebota con la VRAM casi llena en el instante del pulso (medido 5-dic: 7,4/8,1 GiB, `cuda_avail=True` segundos después) se reintenta una vez tras `empty_cache`; si persiste, el dolor lleva motivo real y diagnosis estable.
 - **[FIX] El motivo de una etapa degradada viaja al final del stderr.** El `command_runner` deja el diagnóstico en stdout y sale rc!=0 con error/stderr vacíos; el job acababa `DEGRADED` con «failed: » y sin pista. `_failure_detail` toma error/stderr o, si no hay, la última línea con texto de stdout (400 chars).
 - **[FIX] Un borrado de dolor sin `wait` no es un borrado.** `evaporate_signals` y `setup_torch` pueden devolver éxito antes de que Qdrant confirme la operación; sin `wait=true` la señal resucitaba en el siguiente digest.
+- **[SECURITY] Dependencias del release: `filelock` 4.5.3 y `orjson` 3.13.0 (AD-181).** La puerta SEC-F01 bloqueaba el PR: `filelock 4.2.4` (directa) acumulaba 18 CVEs con fix en 4.3.0 → sube a `>=4.5.3`; `orjson` (transitiva vía pymilvus) no tiene parche publicado ni en 3.13.0 (hash collisions en `loads()`, overflows en `dumps()`) → sus 4 PYSEC quedan en `ignore-vuln` de pyproject + CI con motivo y fecha, con Milvus desactivado por defecto. Audit local: 0 vulnerabilidades, 7 ignoradas.
 
 ### 🖥️ Router local y Dokimé — el modelo se elige por request
 

@@ -67,8 +67,12 @@ jobs:
           --ignore-vuln CVE-2025-69872 \
           --ignore-vuln CVE-2026-114613 \
           --ignore-vuln GHSA-78g4-xqwv-q3g8 \
-          --ignore-vuln CVE-2026-114613 \
           --ignore-vuln PYSEC-2026-4327 \
+          # orjson (transitivo via pymilvus): sin fix publicado hasta 3.13.0 (AD-181)
+          --ignore-vuln PYSEC-2026-4403 \
+          --ignore-vuln PYSEC-2026-4404 \
+          --ignore-vuln PYSEC-2026-4405 \
+          --ignore-vuln PYSEC-2026-4406 \
           -r direct_deps.txt
 
 
