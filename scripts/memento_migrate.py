@@ -212,13 +212,17 @@ def _has_raw_file(session_dir: Path) -> bool:
 
 
 def _find_pending(
-	registry: Any, plugins: List[Any], force_all: bool, force_missing_raw: bool = False, root: Optional[Path] = None
+	registry: Any, plugins: List[Any], force_all: bool, force_missing_raw: bool = False, root: Optional[Path] = None, since: Optional[str] = None
 ) -> List[Tuple[Any, str, str, int]]:
 	"""[(plugin, conversation_id, qualified_session_id, step_count)] pendientes de render.
 
 	`force_missing_raw`: re-renderiza las sesiones ya registradas que **no tienen
 	`raw/`**. Son las que se renderizaron antes de que existiera la copia verbatim:
 	sin raw no hay red, y el raw es la base para regenerarlo todo (2026-11-02).
+
+	`since` (YYYY-MM-DD): re-renderiza además las sesiones ya registradas creadas
+	desde esa fecha, aunque su `step_count` no haya cambiado. Es la ventana de
+	recuperación cuando el adaptador de una fuente se arregla a posteriori.
 	"""
 	pending = []
 	for plugin in plugins:
@@ -234,7 +238,8 @@ def _find_pending(
 			missing_raw = False
 			if force_missing_raw and root is not None and entry and entry.get("dir"):
 				missing_raw = not _has_raw_file(Path(root) / str(entry["dir"]))
-			if force_all or missing_raw or entry is None or step_count > int(entry.get("step_count") or -1):
+			in_window = bool(since) and entry is not None and str(entry.get("created_at") or "")[:10] >= since
+			if force_all or missing_raw or in_window or entry is None or step_count > int(entry.get("step_count") or -1):
 				pending.append((plugin, cid, session_id, step_count))
 	return pending
 
@@ -440,6 +445,11 @@ def main() -> None:
 		help="Solo comprueba: sale con 1 si alguna sesión registrada con dir no tiene copia de raw",
 	)
 	parser.add_argument("--source", action="append", default=[], help="Limit to a specific source (repeatable)")
+	parser.add_argument(
+		"--since",
+		metavar="YYYY-MM-DD",
+		help="Re-renderiza también las sesiones ya registradas creadas desde esa fecha (ventana de recuperación)",
+	)
 	parser.add_argument("--cata", action="store_true", help="Print the Q8 calibration report (markdown) and exit")
 	parser.add_argument(
 		"--from-raw",
@@ -477,7 +487,7 @@ def main() -> None:
 		return
 
 	root = get_memento_root()
-	pending = _find_pending(registry, plugins, force_all=args.all, force_missing_raw=args.backfill_raw, root=root)
+	pending = _find_pending(registry, plugins, force_all=args.all, force_missing_raw=args.backfill_raw, root=root, since=args.since)
 	per_source = Counter(plugin.name for plugin, _cid, _sid, _steps in pending)
 	summary = ", ".join(f"{name}={count}" for name, count in sorted(per_source.items())) or "nada pendiente"
 	logger.info(f"Memento root: {root} — pending: {summary}")
