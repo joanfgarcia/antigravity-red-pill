@@ -61,6 +61,9 @@ jobs:
         # Added --no-emit-project to avoid failure on private project package
         uv export --no-dev --no-hashes --no-emit-project -o direct_deps.txt
         # Fail the build if any CVE hits a direct dependency
+        # orjson (transitivo via pymilvus): sin fix publicado hasta 3.13.0 (AD-181);
+        # el comentario va FUERA de la continuación de línea o bash lo convierte en
+        # comentario de toda la orden y se pierden los --ignore-vuln siguientes.
         uv run pip-audit \
           --progress-spinner=off \
           --skip-editable \
@@ -68,7 +71,6 @@ jobs:
           --ignore-vuln CVE-2026-114613 \
           --ignore-vuln GHSA-78g4-xqwv-q3g8 \
           --ignore-vuln PYSEC-2026-4327 \
-          # orjson (transitivo via pymilvus): sin fix publicado hasta 3.13.0 (AD-181)
           --ignore-vuln PYSEC-2026-4403 \
           --ignore-vuln PYSEC-2026-4404 \
           --ignore-vuln PYSEC-2026-4405 \
