@@ -14,6 +14,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from red_pill.chronicle_sources.policy import recall_label
 from red_pill.swarm.base import Minion
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,10 @@ class OracleMinion(Minion):
 						"title": str(payload.get("title") or ""),
 						"content": content,
 						"created_at": payload.get("created_at"),
+						# MEM-014: procedencia (bench/ops/artefacto) para que el
+						# dossier la muestre sin leer el cuerpo.
+						"session_kind": payload.get("session_kind"),
+						"ingest": payload.get("ingest"),
 					}
 				)
 
@@ -97,7 +102,11 @@ def _short_date(value: Any) -> str:
 
 
 def _hit_meta(hit: Dict[str, Any], with_collection: bool = False) -> str:
-	"""Línea de procedencia: score · colección (opcional) · título · id · fecha."""
+	"""Línea de procedencia: score · colección (opcional) · título · id · fecha.
+
+	Antecede `[BENCH · ARTEFACTO]` (MEM-014) cuando el engrama viene de una
+	sesión marcada: el lector sabe que es evidencia de una prueba, no diálogo.
+	"""
 	parts = [f"#{hit.get('rank')}"] if hit.get("rank") else []
 	parts.append(f"cos {float(hit.get('score') or 0.0):.3f}")
 	if with_collection:
@@ -109,7 +118,7 @@ def _hit_meta(hit: Dict[str, Any], with_collection: bool = False) -> str:
 	date = _short_date(hit.get("created_at"))
 	if date:
 		parts.append(date)
-	return "- " + " · ".join(parts)
+	return "- " + recall_label(hit) + " · ".join(parts)
 
 
 def render_report(result: Dict[str, Any], max_chars: int = REPORT_CHARS_PER_HIT) -> str:

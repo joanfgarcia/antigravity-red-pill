@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 from qdrant_client import models
 
+from red_pill.chronicle_sources.policy import marker_for_session
 from red_pill.memento.render import update_frontmatter_fields  # noqa: F401 (re-export API)
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ def reinforce_refine(
 	gate: Optional[float] = None,
 	memory_manager: Any = None,
 	transport: Any = None,
+	policy_db: Optional[Path] = None,
 ) -> Dict[str, Any]:
 	"""Aplica un refuerzo a un refine NO ascendido: decay temporal + GAIN, y si la
 	estabilidad resultante supera el gate de resurrección, lo asciende (Fase 4 §3.2).
@@ -125,7 +127,7 @@ def reinforce_refine(
 
 	if new_stability >= gate:
 		logger.info(f"[POLAROID] {refine_path.name} estabilidad {new_stability:.2f} ≥ gate {gate} — asciende por refuerzo")
-		ascended = ascender(root, registry, refine_path, memory_manager=memory_manager, transport=transport)
+		ascended = ascender(root, registry, refine_path, memory_manager=memory_manager, transport=transport, policy_db=policy_db)
 		return {"reinforced": True, "stability": round(new_stability, 2), "gate": gate, "ascended": ascended.get("ascended", False)}
 
 	return {"reinforced": True, "stability": round(new_stability, 2), "gate": gate, "ascended": False}
@@ -261,6 +263,7 @@ def weave_memento_reinforcement(
 	gain: Optional[float] = None,
 	gate: Optional[float] = None,
 	transport: Any = None,
+	policy_db: Optional[Path] = None,
 ) -> Dict[str, Any]:
 	"""Paso Memento-consciente del weaver (Fase 4 §4.2).
 
@@ -344,7 +347,16 @@ def weave_memento_reinforcement(
 			if not _temas_afines(refine_theme, refine_tokens, engrama_topics):
 				continue
 			result = reinforce_refine(
-				root, registry, refine_path, now=now, tau=tau, gain=gain, gate=gate, memory_manager=memory_manager, transport=transport
+				root,
+				registry,
+				refine_path,
+				now=now,
+				tau=tau,
+				gain=gain,
+				gate=gate,
+				memory_manager=memory_manager,
+				transport=transport,
+				policy_db=policy_db,
 			)
 			if result.get("reinforced"):
 				stats["refuerzos_aplicados"] += 1
@@ -399,6 +411,7 @@ def ascend_by_threshold(
 	limit: Optional[int] = None,
 	transport: Any = None,
 	dry_run: bool = False,
+	policy_db: Optional[Path] = None,
 ) -> Dict[str, Any]:
 	"""Ascenso estático (§3.3): promueve los `refine/*.md` y `annotate/*.md` NO
 	ascendidos cuya `significance` supera el umbral de su categoría —
@@ -504,7 +517,7 @@ def ascend_by_threshold(
 		if limit is not None and stats["ascendidos"] >= limit:
 			break
 		try:
-			result = ascender(root, registry, refine_path, memory_manager=memory_manager, transport=transport)
+			result = ascender(root, registry, refine_path, memory_manager=memory_manager, transport=transport, policy_db=policy_db)
 			if result.get("ascended"):
 				stats["ascendidos"] += 1
 				rel = refine_path.relative_to(root).parts
@@ -660,6 +673,7 @@ def ascender(
 	force: bool = False,
 	memory_manager: Any = None,
 	transport: Any = None,
+	policy_db: Optional[Path] = None,
 ) -> Dict[str, Any]:
 	"""Promociona un `refine/*.md` a engrama curado en `work_memories`/`social_memories`.
 
@@ -670,6 +684,7 @@ def ascender(
 	- `force`: re-promueve aunque el refine ya esté sellado como ascendido.
 	- `memory_manager`: inyectable para tests (default `MemoryManager()`).
 	- `transport`: para clasificar por LLM (Fase 4, decisión 2026-09-14).
+	- `policy_db`: `session.db` alternativo (tests); default el del sistema.
 
 	Devuelve un dict con `ascended` (bool), `reason`, `collection`, `point_id`.
 	"""
@@ -794,6 +809,10 @@ def ascender(
 				pass
 	if dual_route in ("work", "social", "none"):
 		metadata["dual_route"] = dual_route
+	# MEM-014: procedencia determinista de la sesión (bench/ops/dry-run). Solo
+	# añade claves cuando la política NO es dialog/full; así el recall puede
+	# etiquetar `[BENCH · ARTEFACTO]` y filtrar sin tocar el contenido.
+	metadata.update(marker_for_session(source, session_id, db_path=policy_db))
 	if fm.get("quality_flags"):
 		metadata["quality_flags"] = list(fm.get("quality_flags") or [])
 	if approved:
