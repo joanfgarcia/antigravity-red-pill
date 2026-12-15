@@ -41,6 +41,9 @@ modelos: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
 ### `upgrade.sh`
 **Purpose:** Pulls the latest architectural changes and applies them securely.
 
+### `run_with_sleep_inhibit.sh`
+**Purpose:** Ejecuta un comando bajo `systemd-inhibit --what=sleep` si hay sesión activa; si polkit lo deniega (arranque en la pantalla de login, sin sesión de usuario), avisa por stderr y ejecuta el comando igual. Lo usa la unit `redpill-queue.service` que genera `schedule_pulse.py` para que la cola no muera en un boot sin login (AD-182). Tests: `tests/test_queue_sleep_inhibit.py`.
+
 ### `setup_torch.py`
 **Purpose:** Dynamically detects the host's CUDA/ROCm environment and installs the correct `torch` dependencies to maintain `BE_WATER` adaptability.
 
