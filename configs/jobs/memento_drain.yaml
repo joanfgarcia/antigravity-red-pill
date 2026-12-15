@@ -21,6 +21,22 @@
 source: dag_job
 priority: 8
 title: Drenaje Memento sin techo (excepcional)
+description: "Drena todo el backlog de Memento sin techo de pared (cadena chronicle completa)."
+help: |
+  Excepcional: procesa de una tirada todas las partes de annotate y títulos
+  pendientes, sin corte de 3 h. Reutiliza `chronicle.yaml` como compuesto y le
+  pisa el techo con deadline_minutes: 0. Prioridad 8 + nightly_exempt: el nightly
+  de las 03:00 espera a que termine en vez de desalojarlo. Lánzala con:
+    red-pill job submit --recipe memento_drain --singleton --kick
+params:
+  priority:
+    type: int
+    default: 8
+    description: "Prioridad de cola; 8 iguala al nightly para no cederle el paso (override con --priority)."
+  deadline_minutes:
+    type: int
+    default: 0
+    description: "Fijado en 0 (sin techo) en la etapa dag; pisa el 180 de chronicle.yaml."
 mission_id: memento-drain
 nightly_exempt: true
 control:

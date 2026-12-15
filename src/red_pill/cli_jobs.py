@@ -25,9 +25,84 @@ def _volatile_paths(payload: Dict[str, Any]) -> List[str]:
 	return sorted(set(_VOLATILE_RE.findall(json.dumps(payload, ensure_ascii=False))))
 
 
+def _handle_recipe_list(args: argparse.Namespace) -> None:
+	"""`job recipe-list`: catálogo de recetas con descripción/ayuda/parámetros."""
+	import json as _json
+
+	from red_pill.jobs.recipes import list_recipes
+
+	recipes = list_recipes(
+		include_seed=bool(getattr(args, "all", False)),
+		include_templates=bool(getattr(args, "all", False)),
+		source=getattr(args, "source", None),
+		pattern=getattr(args, "pattern", None),
+	)
+	if getattr(args, "json", False):
+		print(_json.dumps({"count": len(recipes), "recipes": recipes}, ensure_ascii=False, indent=1))
+		return
+	if not recipes:
+		print("No hay recetas que coincidan.")
+		return
+
+	if getattr(args, "long", False):
+		blocks: List[str] = []
+		for r in recipes:
+			kind = "seed" if r["seed"] else ("plantilla" if r["template"] else "activa")
+			head = f"{r['name']}  [{r['source']} · prio {r['priority']} · {kind}]"
+			lines = [head, f"  {r['description']}", f"  path: {r['path']}"]
+			params = r.get("params") or []
+			if params:
+				lines.append("  Parámetros propios:")
+				for p in params:
+					detail = f"    - {p['name']}"
+					if p.get("default") is not None:
+						detail += f" (default: {p['default']})"
+					if p.get("required"):
+						detail += " [requerido]"
+					if p.get("description"):
+						detail += f": {p['description']}"
+					lines.append(detail)
+			else:
+				lines.append("  Parámetros propios: —")
+			if r.get("help"):
+				lines.append("  Ayuda:")
+				for hl in str(r["help"]).splitlines():
+					lines.append(f"    {hl}" if hl.strip() else "")
+			blocks.append("\n".join(lines))
+		blocks.append(
+			"Parámetros comunes de submit (todas las recetas): "
+			"--priority N · --title TEXTO · --mission ID · --singleton · --kick · --paused · --continuity UUID · --allow-tmp"
+		)
+		print("\n\n".join(blocks))
+		return
+
+	headers = ["NAME", "SOURCE", "PRIO", "DESCRIPTION"]
+	rows: List[List[str]] = []
+	for r in recipes:
+		desc = r["description"]
+		if r["seed"]:
+			desc = f"[seed] {desc}"
+		elif r["template"]:
+			desc = f"[plantilla] {desc}"
+		rows.append([r["name"], r["source"] or "-", str(r["priority"]), desc])
+	widths = [max(len(h), max((len(row[i]) for row in rows), default=0)) for i, h in enumerate(headers[:-1])]
+
+	def render(cells: List[str]) -> str:
+		parts = [f"{cells[i]:<{widths[i]}}" if headers[i] != "PRIO" else f"{cells[i]:>{widths[i]}}" for i in range(len(widths))]
+		parts.append(cells[-1])
+		return "  ".join(parts)
+
+	print("\n".join([render(headers), *(render(row) for row in rows)]))
+	print(f"\n{len(recipes)} receta(s) · --long para ayuda/parámetros · --json para scripting · --all para seeds y plantillas")
+
+
 def handle_job(args: argparse.Namespace) -> None:
 	"""Centralized Job Manager: cola persistente compartida (bunker_queue.db)."""
 	import json as _json
+
+	if args.job_cmd == "recipe-list":
+		_handle_recipe_list(args)
+		return
 
 	from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
@@ -303,7 +378,7 @@ def handle_job(args: argparse.Namespace) -> None:
 	elif args.job_cmd == "kick":
 		_kick_queue()
 	else:
-		print("Uso: red-pill job {submit|list|status|pause|resume|skip|kill|cancel|review|discard|logs|purge|process-queue|kick}")
+		print("Uso: red-pill job {submit|list|recipe-list|status|pause|resume|skip|kill|cancel|review|discard|logs|purge|process-queue|kick}")
 
 
 def _kick_queue() -> None:

@@ -19,6 +19,27 @@ source: element_job
 priority: 5
 seed: true
 title: Plantilla MAP reanudable (element_job)
+# Metadatos de catálogo para `red-pill job recipe-list` (no viajan al payload):
+description: "MAP reanudable: un step por elemento, con checkpoint por elemento y fail-soft."
+help: |
+  Plantilla seed del driver element_job. Copia y quita `seed: true` para activarla
+  en .red-pill/jobs/ o configs/jobs/ con tus elementos reales. La lista sale de
+  `elements`, `elements_file` o `elements_command`; cada elemento recibe RP_ELEMENT
+  y RP_ELEMENT_INDEX en `step_command`. Un fallo independiente se registra y se
+  salta con skip_exit_code.
+params:
+  priority:
+    type: int
+    default: 5
+    description: "Prioridad de cola (mayor = antes)."
+  step_command:
+    description: "Comando por elemento; recibe RP_ELEMENT (JSON) y RP_ELEMENT_INDEX."
+  elements_file:
+    description: "JSON en disco con la lista de elementos (alternativa a elements/elements_command)."
+  control.max_step_minutes:
+    type: int
+    default: 10
+    description: "Watchdog por elemento (minutos)."
 step_command: uv run python scripts/procesar_un_elemento.py
 # elements_file: state/mis_elementos.json   # O elementos inline:
 # elements:

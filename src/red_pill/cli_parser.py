@@ -437,6 +437,16 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 		help="JOB-001: salida estructurada JSON (id/source/status/prio/mission/parent/progress/attempts/created_at/updated_at/title) para parseo agéntico",
 	)
 
+	job_recipe_list = job_sub.add_parser(
+		"recipe-list",
+		help="Listar recetas de job con su descripción, ayuda y parámetros (JOBS-006)",
+	)
+	job_recipe_list.add_argument("pattern", nargs="?", help="Filtro por subcadena en nombre o descripción (sin distinguir mayúsculas)")
+	job_recipe_list.add_argument("--source", help="Filtrar por driver/source (dag_job, script_job, element_job, agentic_job)")
+	job_recipe_list.add_argument("--all", action="store_true", help="Incluir seeds (plantillas por-instalación) y plantillas _TEMPLATE_*")
+	job_recipe_list.add_argument("--long", action="store_true", help="Detalle extendido: título, ayuda, parámetros propios y ruta del YAML")
+	job_recipe_list.add_argument("--json", action="store_true", help="Salida JSON estructurada (name/source/priority/title/description/help/params/path/seed/template)")
+
 	job_status = job_sub.add_parser("status", help="Detalle completo de un job (checkpoint, progreso)")
 	job_status.add_argument("job_id", help="Id completo o prefijo corto")
 

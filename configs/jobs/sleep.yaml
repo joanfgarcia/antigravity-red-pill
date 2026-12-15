@@ -20,6 +20,7 @@
 source: dag_job
 priority: 8
 title: Ciclo de sueño (consolidación nocturna)
+description: "Ciclo de sueño: rituales, fases de consolidación, refuerzo y ascensión nocturna."
 mission_id: sleep-cycle
 nightly_exempt: true   # anti-deadlock: el sueño no se auto-difiere entre unidades
 mode: lazy

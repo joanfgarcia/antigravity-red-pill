@@ -18,6 +18,7 @@
 source: dag_job
 priority: 7
 title: Chronicle diario (ingesta de trayectorias)
+description: "Crónica diaria de Memento: render delta, destilado, anotación por partes y títulos."
 mission_id: chronicle-daily
 nightly_exempt: true
 control:
