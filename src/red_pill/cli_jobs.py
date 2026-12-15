@@ -417,7 +417,7 @@ def _format_progress(progress) -> str:
 
 
 def _format_local_timestamp(value: Any) -> str:
-	"""Timestamp SQLite de la cola (UTC) → hora local legible `YYYY-MM-DD HH:MM`."""
+	"""Timestamp SQLite de la cola (UTC) → hora local legible `YYYY-MM-DD HH:MM:SS`."""
 	if not value:
 		return "-"
 	raw = str(value).strip()
@@ -426,10 +426,10 @@ def _format_local_timestamp(value: Any) -> str:
 	try:
 		dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
 	except ValueError:
-		return raw[:16]
+		return raw[:19]
 	if dt.tzinfo is None:
 		dt = dt.replace(tzinfo=timezone.utc)
-	return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+	return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _format_job_list_table(tasks: List[Dict[str, Any]]) -> str:
@@ -437,7 +437,8 @@ def _format_job_list_table(tasks: List[Dict[str, Any]]) -> str:
 
 	PROGRESS tiene un mínimo de 34 para que la etapa fina quepa con aire; si un
 	valor crece más, la columna se ensancha. PRIO/ATT se alinean a la derecha.
-	CREATED/UPDATED se pintan en hora local (`YYYY-MM-DD HH:MM`).
+	CREATED/UPDATED se pintan en hora local (`YYYY-MM-DD HH:MM:SS`): `created_at`
+	es el alta real en la cola, no una hora programada.
 	"""
 	headers = ["ID", "SOURCE", "STATUS", "PRIO", "ATT", "MISSION", "PROGRESS", "CREATED", "UPDATED", "TITLE"]
 	rows: List[List[str]] = []

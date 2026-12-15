@@ -117,7 +117,7 @@ Deferred, resumable jobs (`BACKGROUND_DEFERRED`) on the central queue — the su
 | Subcommand | Description |
 |------------|-------------|
 | `submit` | Enqueue a deferred job (recipe, or raw source + payload) |
-| `list [--all] [--mission M]` | List active, paused and queued jobs. `--all` includes COMPLETED; `--mission` filters by isolation group. Human output aligns columns with dynamic widths (`PROGRESS` min 34, never truncates), and shows `CREATED`/`UPDATED` in local time (`YYYY-MM-DD HH:MM`) |
+| `list [--all] [--mission M]` | List active, paused and queued jobs. `--all` includes COMPLETED; `--mission` filters by isolation group. Human output aligns columns with dynamic widths (`PROGRESS` min 34, never truncates), and shows `CREATED`/`UPDATED` in local time (`YYYY-MM-DD HH:MM:SS`: `created_at` is the actual enqueue time in the queue, not a scheduled time) |
 | `status <job_id>` | Full detail of one job (checkpoint, progress) |
 | `pause <job_id>` | Pause a job (the runner won't execute the next step) |
 | `resume <job_id>` | Resume a paused job from its checkpoint |

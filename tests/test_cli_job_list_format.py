@@ -12,8 +12,9 @@ from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
 def test_format_local_timestamp_converts_utc_to_local():
 	raw = "2026-12-15 02:00:02"
-	expected = datetime(2026, 12, 15, 2, 0, 2, tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+	expected = datetime(2026, 12, 15, 2, 0, 2, tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 	assert _format_local_timestamp(raw) == expected
+	assert _format_local_timestamp(raw).endswith(":02")
 	assert _format_local_timestamp(None) == "-"
 	assert _format_local_timestamp("") == "-"
 
