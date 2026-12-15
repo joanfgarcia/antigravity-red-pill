@@ -576,7 +576,7 @@ def test_purge_hygiene_cleans_old_and_marks_stuck(queue, clean_registry):
 
 	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
 
-	assert result == {"completed_purged": 1, "frustrated_purged": 1, "stuck_marked": 1}
+	assert result == {"completed_purged": 1, "superseded_degraded_purged": 0, "frustrated_purged": 1, "stuck_marked": 1}
 	assert queue.get_task(ids["old_completed"]) is None
 	assert queue.get_task(ids["old_frustrated"]) is None
 	assert queue.get_task(ids["new_completed"])["status"] == "COMPLETED"

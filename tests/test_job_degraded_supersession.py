@@ -105,3 +105,50 @@ def test_degraded_row_survives_supersession(queue):
 		row = conn.execute("SELECT status FROM cognitive_tasks WHERE id = ?", (old,)).fetchone()
 
 	assert row["status"] == "DEGRADED"
+
+
+def test_purge_hygiene_deletes_degraded_superseded_immediately(queue):
+	"""El Janitor no espera 7 días si un COMPLETED limpio posterior ya pagó la deuda."""
+	degraded = _job(queue, mission="nightly-cycle", status="DEGRADED", hours_old=2, soft_failures={"chronicle/x": "boom"})
+	clean = _job(queue, mission="nightly-cycle", status="COMPLETED", hours_old=1)
+
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+
+	assert result["superseded_degraded_purged"] == 1
+	assert result["completed_purged"] == 0
+	assert queue.get_task(degraded) is None
+	assert queue.get_task(clean)["status"] == "COMPLETED"
+
+
+def test_purge_hygiene_keeps_degraded_without_clean_superseder(queue):
+	"""Un DEGRADED vivo, o con un COMPLETED que aún arrastra deuda, se queda."""
+	live = _job(queue, mission="nightly-cycle", status="DEGRADED", hours_old=2, soft_failures={"chronicle/x": "boom"})
+	with_soft = _job(queue, mission="nightly-cycle", status="COMPLETED", hours_old=1, soft_failures={"chronicle/y": "otra"})
+
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(live)["status"] == "DEGRADED"
+	assert queue.get_task(with_soft)["status"] == "COMPLETED"
+
+
+def test_purge_hygiene_no_supersede_sin_mision(queue):
+	"""Sin `mission_id` no hay emparejamiento seguro: el DEGRADED no se adelanta."""
+	degraded = _job(queue, mission=None, status="DEGRADED", hours_old=2, soft_failures={"chronicle/x": "boom"})
+	_job(queue, mission=None, status="COMPLETED", hours_old=1)
+
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(degraded)["status"] == "DEGRADED"
+
+
+def test_purge_hygiene_still_removes_old_degraded(queue):
+	"""El respaldo de edad sigue: un DEGRADED sin deuda pagada se va a los 7 días."""
+	old = _job(queue, mission="nightly-cycle", status="DEGRADED", hours_old=24 * 10, soft_failures={"chronicle/x": "boom"})
+
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+
+	assert result["completed_purged"] == 1
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(old) is None

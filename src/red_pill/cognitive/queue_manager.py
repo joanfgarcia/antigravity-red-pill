@@ -728,7 +728,10 @@ class CognitiveQueueManager:
 	def purge_hygiene(self, completed_days: int = 7, frustrated_days: int = 14, stale_processing_hours: int = 24) -> Dict[str, int]:
 		"""Autolimpieza de la cola (invocada por el JanitorMinion nocturno):
 
-		- borra COMPLETED con más de `completed_days` días;
+		- borra DEGRADED **superseded** por un COMPLETED limpio posterior de la
+		misma misión + source (mismo criterio que AD-178 para el dolor): la
+		deuda ya está pagada y no hace falta esperar `completed_days`;
+		- borra COMPLETED/DEGRADED con más de `completed_days` días;
 		- borra FRUSTRATED con más de `frustrated_days` días (dead-letter caducado);
 		- PROCESSING sin latido > `stale_processing_hours` = colgado → FRUSTRATED, visible en `job list` hasta que la purga lo retire. El carril mecánico nunca llega aquí (requeue_stale lo recupera a los 15 min); esto caza los huérfanos de los demás carriles (samantha, cognitivo).
 
@@ -738,6 +741,16 @@ class CognitiveQueueManager:
 		Devuelve contadores por operación.
 		"""
 		with self._get_connection() as conn:
+			superseded_degraded = conn.execute(
+				f"""
+				DELETE FROM cognitive_tasks
+				WHERE id IN (
+					SELECT t.id FROM cognitive_tasks t
+					WHERE t.status = 'DEGRADED'
+						AND NOT ({_SUPERSEDED_SQL})
+				)
+				"""
+			).rowcount
 			completed = conn.execute(
 				"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < datetime('now', ?)",
 				(f"-{int(completed_days)} days",),
@@ -772,9 +785,17 @@ class CognitiveQueueManager:
 				)
 				self._cancel_blocked_children(conn, _r["id"])
 			stuck = len(stuck_rows)
-		if completed or frustrated or stuck:
-			logger.info(f"[QUEUE-HYGIENE] purged completed={completed} frustrated={frustrated}, stuck→FRUSTRATED={stuck}")
-		return {"completed_purged": completed, "frustrated_purged": frustrated, "stuck_marked": stuck}
+		if completed or superseded_degraded or frustrated or stuck:
+			logger.info(
+				f"[QUEUE-HYGIENE] purged completed={completed} superseded_degraded={superseded_degraded} "
+				f"frustrated={frustrated}, stuck→FRUSTRATED={stuck}"
+			)
+		return {
+			"completed_purged": completed,
+			"superseded_degraded_purged": superseded_degraded,
+			"frustrated_purged": frustrated,
+			"stuck_marked": stuck,
+		}
 
 	def purge_task(self, task_id: str, force: bool = False) -> bool:
 		"""Retira una fila de la cola por orden del operador (`job purge`).
