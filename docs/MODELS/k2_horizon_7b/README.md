@@ -25,6 +25,31 @@ Medido: 2026-10-29 → 2026-11-19 · Origen: IFM (Institute of Foundation Models
 Que sea el defecto con tres carriles activos es el argumento de esta ficha: un
 default sin ficha es una decisión que nadie puede auditar.
 
+## Arquitectura (GGUF, medido 2026-12-15)
+
+**Densa**, arquitectura propia `k2-horizon` (`K2HorizonForCausalLM`), no estándar
+Llama. Requiere el fork `llama_cpp_k2` (`LLM_ARCH_K2_HORIZON`); ni el llama.cpp
+stock de esa fecha ni el fork prism la cargan.
+
+| Campo | Valor (cabecera GGUF) |
+|---|---|
+| `general.architecture` | `k2-horizon` |
+| Capas | 36 |
+| Heads / kv_heads | 32 / 8 |
+| Embedding / FFN | 4.096 / 12.288 |
+| Vocabulario | 250.624 |
+| Contexto declarado | 524.288 |
+| rope freq base | 1e7 |
+| Expertos (`expert_count`) | **0** — densa |
+| Tensores | 327 |
+
+La familia K2-Horizon tiene también variantes MoE (36B-A4B con MoVA y
+375B-A23B); **este 7B no es MoE**. El GGUF lo confirma con `expert_count=0` y
+FFN denso. PolyStrata no soporta `k2-horizon` (su motor `strata-poly` cubre
+otras nueve arquitecturas, casi todas MoE); su ventaja es offload de expertos
+de MoE que no caben en VRAM, no un cambio de motor para una densa de 6,1 GB que
+ya cabe entera.
+
 ## Coste en este puesto (RTX 5070 Laptop 8 GB)
 
 | Métrica | Valor | Cómo |
