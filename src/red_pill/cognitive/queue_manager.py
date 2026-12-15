@@ -583,7 +583,7 @@ class CognitiveQueueManager:
 			statuses = ["PENDING", "PROCESSING", "PAUSING", "PAUSED", "BLOCKED", "FRUSTRATED", "DEGRADED", "REVIEW"]
 		placeholders = ",".join(["?"] * len(statuses))
 		query = f"""
-			SELECT id, source, priority, status, attempts, progress, updated_at, mission_id,
+			SELECT id, source, priority, status, attempts, progress, created_at, updated_at, mission_id,
 				continuity_id, parent_mission_id, parent_task_id,
 				json_extract(payload, '$.title') AS title,
 				json_extract(checkpoint_data, '$.dirty_kill.reason') AS dirty_kill

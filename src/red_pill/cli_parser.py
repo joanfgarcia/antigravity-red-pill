@@ -434,7 +434,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 	job_list.add_argument(
 		"--json",
 		action="store_true",
-		help="JOB-001: salida estructurada JSON (id/source/status/prio/mission/parent/progress/attempts/updated_at/title) para parseo agéntico",
+		help="JOB-001: salida estructurada JSON (id/source/status/prio/mission/parent/progress/attempts/created_at/updated_at/title) para parseo agéntico",
 	)
 
 	job_status = job_sub.add_parser("status", help="Detalle completo de un job (checkpoint, progreso)")

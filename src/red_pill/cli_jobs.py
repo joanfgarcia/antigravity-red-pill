@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import red_pill.config as cfg
@@ -176,14 +177,7 @@ def handle_job(args: argparse.Namespace) -> None:
 		if not tasks:
 			print("Cola vacía.")
 			return
-		print(f"{'ID':<10} {'SOURCE':<20} {'STATUS':<12} {'PRIO':<5} {'ATT':<4} {'MISSION':<10} {'PROGRESS':<24} TITLE")
-		for t in tasks:
-			# El asterisco marca una interrupción dura previa (kill o timeout):
-			# reanudable con el mismo verbo, pero la limpieza no está garantizada.
-			status = f"{t['status']}*" if t.get("dirty_kill") else t["status"]
-			print(
-				f"{t['id'][:8]:<10} {t['source'][:19]:<20} {status:<12} {t['priority']:<5} {t['attempts']:<4} {(t.get('mission_id') or '-')[:9]:<10} {_format_progress(_progress_display(t)):<24} {t.get('title') or '-'}"
-			)
+		print(_format_job_list_table(tasks))
 
 	elif args.job_cmd == "status":
 		task = _find_job(queue, args.job_id)
@@ -420,6 +414,72 @@ def _format_progress(progress) -> str:
 	if progress.get("eta_seconds"):
 		text += f" ~{round(progress['eta_seconds'] / 60)}m"
 	return text or "-"
+
+
+def _format_local_timestamp(value: Any) -> str:
+	"""Timestamp SQLite de la cola (UTC) → hora local legible `YYYY-MM-DD HH:MM`."""
+	if not value:
+		return "-"
+	raw = str(value).strip()
+	if not raw:
+		return "-"
+	try:
+		dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+	except ValueError:
+		return raw[:16]
+	if dt.tzinfo is None:
+		dt = dt.replace(tzinfo=timezone.utc)
+	return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _format_job_list_table(tasks: List[Dict[str, Any]]) -> str:
+	"""Tabla de `job list` con anchos dinámicos: PROGRESS nunca desalinea TITLE.
+
+	PROGRESS tiene un mínimo de 34 para que la etapa fina quepa con aire; si un
+	valor crece más, la columna se ensancha. PRIO/ATT se alinean a la derecha.
+	CREATED/UPDATED se pintan en hora local (`YYYY-MM-DD HH:MM`).
+	"""
+	headers = ["ID", "SOURCE", "STATUS", "PRIO", "ATT", "MISSION", "PROGRESS", "CREATED", "UPDATED", "TITLE"]
+	rows: List[List[str]] = []
+	for t in tasks:
+		# El asterisco marca una interrupción dura previa (kill o timeout):
+		# reanudable con el mismo verbo, pero la limpieza no está garantizada.
+		status = str(t.get("status") or "-")
+		if t.get("dirty_kill"):
+			status = f"{status}*"
+		priority = t.get("priority")
+		attempts = t.get("attempts")
+		rows.append(
+			[
+				str(t.get("id") or "-")[:8],
+				str(t.get("source") or "-")[:19],
+				status,
+				"-" if priority is None else str(priority),
+				"-" if attempts is None else str(attempts),
+				str(t.get("mission_id") or "-")[:20],
+				_format_progress(_progress_display(t)),
+				_format_local_timestamp(t.get("created_at")),
+				_format_local_timestamp(t.get("updated_at")),
+				str(t.get("title") or "-"),
+			]
+		)
+
+	widths: List[int] = []
+	for i, header in enumerate(headers[:-1]):
+		width = max(len(header), max((len(row[i]) for row in rows), default=0))
+		if header == "PROGRESS":
+			width = max(width, 34)
+		widths.append(width)
+
+	def render(cells: List[str]) -> str:
+		parts = []
+		for i, width in enumerate(widths):
+			align = ">" if headers[i] in ("PRIO", "ATT") else "<"
+			parts.append(f"{cells[i]:{align}{width}}")
+		parts.append(cells[-1])
+		return "  ".join(parts)
+
+	return "\n".join([render(headers), *(render(row) for row in rows)])
 
 
 def _kill_job(queue, task: dict, discard: bool = False) -> None:
