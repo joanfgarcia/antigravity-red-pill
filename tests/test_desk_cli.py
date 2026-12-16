@@ -35,6 +35,14 @@ def _doc(fm: str, body: str = "\n# Doc\n\ncuerpo\n") -> str:
 	return f"---\n{fm.strip()}\n---\n{body}"
 
 
+def test_sin_verbo_el_cli_se_explica_solo(tmp_path: Path, capsys) -> None:
+	desk = _desk()
+	assert desk.main(["--root", str(tmp_path)]) == 0
+	out = capsys.readouterr().out
+	assert "desk.py new" in out and "desk.py status" in out
+	assert "ratified" in out and "archived" in out and "desk.py sync" in out
+
+
 def test_new_idea_crea_plantilla_y_actualiza_dry_run(tmp_path: Path) -> None:
 	desk = _desk()
 	rc = desk.main(["--root", str(tmp_path), "new", "idea", "IDEA-001", "--title", "Mi idea bonita"])

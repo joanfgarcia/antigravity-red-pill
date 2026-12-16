@@ -52,6 +52,26 @@ VALID_STATUSES = {
 IC_LABELS = ("Entradas", "Salidas", "Invariantes", "Errores", "Non-goals", "Acceptance")
 
 
+GUIDE = """desk.py — mecánica determinista del desk (RECIPE-001).
+
+El CLI ejecuta lo mecánico; tú decides QUÉ. No hace falta leer convenciones:
+pide ayuda o lee el error, que dice exactamente qué falta.
+
+  desk.py new <kind> <ID> --title "..." [--slug "..."]
+      kind: idea | research | design | pending | in_progress | recipe
+
+  desk.py status <ruta|ID> <nuevo-status> [--reason "..."] [--evidence "..."]
+      ratified = 0 decisiones open >= medium + IC · paused/blocked = --reason
+      archived = --reason + evidencia · pending→in_progress y archivo se mueven solos
+
+  desk.py sync      regenera STATE.md, planner/design/INDEX.md y planner/recipes/INDEX.md
+  desk.py check     decisions + links + state + recipes-index
+
+Flags globales: --root DIR (pruebas), --json (recibo máquina-legible).
+En cada verbo: --dry-run (no escribe); ayuda detallada: desk.py <verbo> --help.
+"""
+
+
 class DeskError(RuntimeError):
 	"""Error mecánico con mensaje accionable (rc≠0)."""
 
@@ -573,31 +593,71 @@ def cmd_check(root: Path, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-	ap = argparse.ArgumentParser(description="Mecánica determinista del desk (RECIPE-001).")
-	ap.add_argument("--root", type=Path, default=ROOT, help="Raíz del desk (para pruebas; por defecto la del tool)")
+	ap = argparse.ArgumentParser(
+		description="Mecánica determinista del desk (RECIPE-001). El CLI ejecuta; tú decides.",
+		epilog=GUIDE,
+		formatter_class=argparse.RawDescriptionHelpFormatter,
+	)
+	ap.add_argument("--root", type=Path, default=ROOT, help="Raíz del desk (pruebas; por defecto la del tool)")
 	ap.add_argument("--json", action="store_true", help="Recibo JSON")
-	sub = ap.add_subparsers(dest="cmd", required=True)
+	sub = ap.add_subparsers(dest="cmd", metavar="verbo")
 
-	p_new = sub.add_parser("new", help="Crear ítem/receta con plantilla y frontmatter")
-	p_new.add_argument("kind", choices=KINDS)
-	p_new.add_argument("id")
+	p_new = sub.add_parser(
+		"new",
+		help="Crear ítem/receta con plantilla y frontmatter",
+		description="Crea la carpeta/fichero con frontmatter y plantilla; rechaza IDs duplicados.",
+		epilog=(
+			"Ejemplos:\n"
+			"  desk.py new idea IDEA-001 --title \"Mi idea\"   → planner/ideas/IDEA-001-mi-idea/README.md\n"
+			"  desk.py new design RFC-X-001 --title \"...\" --slug mi-familia → planner/design/mi-familia/README.md\n"
+			"  desk.py new recipe mi-receta --title \"...\"   → planner/recipes/mi-receta.md"
+		),
+		formatter_class=argparse.RawDescriptionHelpFormatter,
+	)
+	p_new.add_argument("kind", choices=KINDS, help="tipo de documento a crear")
+	p_new.add_argument("id", help="ID único (o slug para recipe)")
 	p_new.add_argument("--title", required=True)
-	p_new.add_argument("--slug", default="")
+	p_new.add_argument("--slug", default="", help="slug de carpeta/nombre (si se omite, sale del título)")
 	p_new.add_argument("--dry-run", action="store_true")
 
-	p_status = sub.add_parser("status", help="Validar y aplicar transición de estado")
-	p_status.add_argument("target")
-	p_status.add_argument("new_status")
-	p_status.add_argument("--reason", default="")
-	p_status.add_argument("--evidence", default="")
+	p_status = sub.add_parser(
+		"status",
+		help="Validar y aplicar transición de estado (y mover cola/archivo)",
+		description="Valida los gates mecánicos, actualiza status/updated y mueve si toca.",
+		epilog=(
+			"Estados frecuentes: draft→in-design→ratified (RFC); spark→llama (idea);\n"
+			"pending→in-progress→archived (cola); paused/blocked (exigen --reason).\n"
+			"Ejemplos:\n"
+			"  desk.py status IDEA-001 llama\n"
+			"  desk.py status RFC-X-001 ratified\n"
+			"  desk.py status TASK-001 paused --reason \"espera X\"\n"
+			"  desk.py status TASK-001 archived --reason \"hecho\" --evidence \"repo:sha\""
+		),
+		formatter_class=argparse.RawDescriptionHelpFormatter,
+	)
+	p_status.add_argument("target", help="ruta al .md/carpeta o ID del frontmatter")
+	p_status.add_argument("new_status", help="estado destino")
+	p_status.add_argument("--reason", default="", help="motivo (obligatorio en paused/blocked/archived)")
+	p_status.add_argument("--evidence", default="", help="evidencia (obligatoria al archivar si no está en frontmatter)")
 	p_status.add_argument("--dry-run", action="store_true")
 
-	p_sync = sub.add_parser("sync", help="Regenerar derivados (STATE, INDEX de diseño y recetas)")
+	p_sync = sub.add_parser(
+		"sync",
+		help="Regenerar derivados (STATE, INDEX de diseño y recetas)",
+		description="Regenera STATE.md, planner/design/INDEX.md y planner/recipes/INDEX.md.",
+	)
 	p_sync.add_argument("--dry-run", action="store_true")
 
-	sub.add_parser("check", help="Comprobar decisiones, enlaces, STATE e índice de recetas")
+	sub.add_parser(
+		"check",
+		help="Comprobar decisiones, enlaces, STATE e índice de recetas",
+		description="Corre decisions --check, links --check, state --check y comprueba recipes-index.",
+	)
 
 	args = ap.parse_args(argv)
+	if not args.cmd:
+		print(GUIDE)
+		return 0
 	root = args.root.resolve()
 	try:
 		if args.cmd == "new":
