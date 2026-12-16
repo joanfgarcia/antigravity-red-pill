@@ -20,20 +20,69 @@ def queue(tmp_path):
 	return CognitiveQueueManager(db_path=str(tmp_path / "bunker_queue.db"))
 
 
-def _job(queue, *, mission, status, hours_old, soft_failures=None, source="dag_job", title="Ciclo nocturno"):
+def _job(queue, *, mission, status, hours_old, soft_failures=None, source="dag_job", title="Ciclo nocturno", checkpoint=None):
 	"""Inserta un job terminal con misión, estado y edad controlables."""
 	task_id = queue.enqueue_task(
 		source=source,
 		payload={"title": title, "mission_id": mission} if mission else {"title": title},
 		mission_id=mission,
 	)
-	checkpoint = json.dumps({"soft_failures": soft_failures}) if soft_failures else None
+	if checkpoint is not None:
+		raw = json.dumps(checkpoint, ensure_ascii=False)
+	else:
+		raw = json.dumps({"soft_failures": soft_failures}) if soft_failures else None
 	with queue._get_connection() as conn:
 		conn.execute(
 			"UPDATE cognitive_tasks SET status = ?, updated_at = datetime('now', ?), checkpoint_data = ? WHERE id = ?",
-			(status, f"-{int(hours_old)} hours", checkpoint, task_id),
+			(status, f"-{int(hours_old)} hours", raw, task_id),
 		)
 	return task_id
+
+
+def _degraded_cross_mission(queue, *, mission="chronicle-daily", hours_old=2):
+	return _job(
+		queue,
+		mission=mission,
+		status="DEGRADED",
+		hours_old=hours_old,
+		checkpoint={
+			"soft_failures": {
+				"memento-annotate/memento-annotate-1": "fallo de anotación",
+				"memento-close-parts": "unidad fallida sin cuarentena",
+			},
+			"fanout_items": {"memento-annotate": ["otra-parte", "target-part"]},
+			"completed_stage_ids": ["memento-annotate/memento-annotate-1", "memento-close-parts"],
+			"results": {
+				"memento-annotate/memento-annotate-1": "FAILED",
+				"memento-close-parts": "FAILED",
+			},
+		},
+	)
+
+
+def _clean_cross_mission(queue, *, mission="nightly-cycle", hours_old=1, item="target-part", with_soft=False, with_close=True):
+	completed = ["chronicle/memento-annotate", "chronicle/memento-annotate/memento-annotate-0"]
+	results = {
+		"chronicle/memento-annotate": "success",
+		"chronicle/memento-annotate/memento-annotate-0": "success",
+	}
+	if with_close:
+		completed.append("chronicle/memento-close-parts")
+		results["chronicle/memento-close-parts"] = "success"
+	checkpoint = {
+		"completed_stage_ids": completed,
+		"results": results,
+		"fanout_items": {"chronicle/memento-annotate": [item]},
+	}
+	if with_soft:
+		checkpoint["soft_failures"] = {"chronicle/otro": "deuda escondida"}
+	return _job(
+		queue,
+		mission=mission,
+		status="COMPLETED",
+		hours_old=hours_old,
+		checkpoint=checkpoint,
+	)
 
 
 SOURCES = ["dag_job"]
@@ -152,3 +201,89 @@ def test_purge_hygiene_still_removes_old_degraded(queue):
 	assert result["completed_purged"] == 1
 	assert result["superseded_degraded_purged"] == 0
 	assert queue.get_task(old) is None
+
+
+def test_cross_mission_supersede_si_completa_los_fallidos(queue):
+	"""AD-186: otra misión posterior completó los fan-out items y la etapa fallidos.
+
+	Caso real `b6dc8343` (`chronicle-daily` DEGRADED) curado por `36260826`
+	(`nightly-cycle` COMPLETED): el mismo item de fan-out aparece en otra pasada
+	y la etapa de cierre termina ok.
+	"""
+	_degraded_cross_mission(queue)
+	_clean_cross_mission(queue)
+
+	assert queue.job_health(SOURCES)["degraded"] == 0
+	assert queue.degraded_jobs(SOURCES) == []
+
+
+def test_purge_hygiene_deletes_cross_mission_paid(queue):
+	"""La curación cruzada también adelanta la purga del Janitor."""
+	degraded = _degraded_cross_mission(queue)
+	clean = _clean_cross_mission(queue)
+
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+
+	assert result["superseded_degraded_purged"] == 1
+	assert queue.get_task(degraded) is None
+	assert queue.get_task(clean)["status"] == "COMPLETED"
+
+
+def test_cross_mission_no_supersede_si_completa_otro_item(queue):
+	"""Si el COMPLETED limpio anotó otro item, la deuda concreta sigue viva."""
+	degraded = _degraded_cross_mission(queue)
+	_clean_cross_mission(queue, item="otro-part")
+
+	assert queue.job_health(SOURCES)["degraded"] == 1
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(degraded)["status"] == "DEGRADED"
+
+
+def test_cross_mission_no_supersede_si_falta_una_etapa_fallida(queue):
+	"""Todas las deudas del DEGRADED deben tener evidencia de éxito, no solo una."""
+	degraded = _degraded_cross_mission(queue)
+	_clean_cross_mission(queue, with_close=False)
+
+	assert queue.job_health(SOURCES)["degraded"] == 1
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(degraded)["status"] == "DEGRADED"
+
+
+def test_cross_mission_no_supersede_si_clean_arrastra_soft_failures(queue):
+	"""Un COMPLETED con deuda escondida no paga la deuda de otra misión."""
+	degraded = _degraded_cross_mission(queue)
+	_clean_cross_mission(queue, with_soft=True)
+
+	assert queue.job_health(SOURCES)["degraded"] == 1
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(degraded)["status"] == "DEGRADED"
+
+
+def test_cross_mission_supersede_aunque_el_clean_termine_antes(queue):
+	"""Caso real `b6dc8343`: el ciclo limpio terminó antes de que el DEGRADED
+	cerrara, pero arrancó después y ya había completado las partes fallidas."""
+	degraded = _degraded_cross_mission(queue, hours_old=2)
+	clean = _clean_cross_mission(queue, hours_old=3)  # updated_at MÁS VIEJO
+	with queue._get_connection() as conn:
+		conn.execute("UPDATE cognitive_tasks SET created_at = datetime('now', '-1 day') WHERE id = ?", (degraded,))
+
+	assert queue.job_health(SOURCES)["degraded"] == 0
+	assert queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)["superseded_degraded_purged"] == 1
+	assert queue.get_task(degraded) is None
+	assert queue.get_task(clean)["status"] == "COMPLETED"
+
+
+def test_cross_mission_no_supersede_si_es_otro_source(queue):
+	"""La evidencia cruzada también exige el mismo carril (`source`)."""
+	degraded = _degraded_cross_mission(queue)
+	_clean_cross_mission(queue)
+	with queue._get_connection() as conn:
+		conn.execute("UPDATE cognitive_tasks SET source = 'script_job' WHERE status = 'COMPLETED'")
+
+	assert queue.job_health(SOURCES)["degraded"] == 1
+	result = queue.purge_hygiene(completed_days=7, frustrated_days=14, stale_processing_hours=24)
+	assert result["superseded_degraded_purged"] == 0
+	assert queue.get_task(degraded)["status"] == "DEGRADED"
