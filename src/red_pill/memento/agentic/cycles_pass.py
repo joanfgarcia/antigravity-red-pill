@@ -224,8 +224,10 @@ def refresh_map(root: Path, source: str, sid: str, dir_rel: str) -> bool:
 		units = work_units(Path(root) / dir_rel)
 	except OSError:
 		return True  # árbol sin index ni splits: no hay nada que comparar
-	if len(units) == 1 and units[0].key == "index":
-		return True  # sin splits no hay unidad que comparar (fallback index)
+	# Sin splits la unidad es `index` (fallback whole): también es una foto y
+	# debe compararse. Saltarla dejaba pasar re-escrituras del index (sesión
+	# ses_d90e51fa, 14-dic: index reescrito a las 10:37 tras anotar a las
+	# 09:49) con el mapa viejo por vigente → cobertura 40,4 % en invariantes.
 	index_hash, _ = session_input_hash(root, dir_rel, [])
 	if map_matches(mapa, units, index_hash):
 		return True  # foto vigente
