@@ -21,6 +21,14 @@ Procedimiento de medición: [`PROCEDURE.md`](PROCEDURE.md)
 | `k2_horizon_3_7b` | K2-Horizon-3.7B | **Candidato** — el pequeño rápido (0,6 s), 98.304 con KV `q4_0` | 98.304 (`q4_0`) | [README](k2_horizon_3_7b/README.md) |
 | `mimo_v26_9b` | MiMo-V2.6-Distill-Qwen-9B | **Candidato** — 3/3 en bucle real de herramientas, el destilador más rápido | 108.032 (`q8_0`) · 172.032 (`q4_0`), techo medido | [README](mimo_v26_9b/README.md) |
 
+### Candidatos evaluados y descartados (2026-12-16)
+
+| Perfil de banco | Modelo | Veredicto | Pesos | Ficha |
+| --- | --- | --- | --- | --- |
+| — | FLUNG-8B | **Descartado en cribado** — CC-BY-NC-4.0, sólo inglés, runtime Transformers propio | nunca descargados | [README](flung_8b/README.md) |
+| `nanbeige_43_3b` | Nanbeige4.3-3B | **No admisible en `annotate`** — falla dejixis de contrato y voz; candidato para banco de carriles agénticos | purgados 2026-12-16 | [README](nanbeige_43_3b/README.md) |
+| `lfm3_1_7b` | LFM3-1.7B | **No admisible en `annotate`** — JSON inválido y errores factuales/voz; muy rápido | purgados 2026-12-16 | [README](lfm3_1_7b/README.md) |
+
 Inventario y purgas: [`INVENTORY.md`](INVENTORY.md).
 
 > La columna «Ventana útil» es el **techo físico medido** —lo que el servidor
