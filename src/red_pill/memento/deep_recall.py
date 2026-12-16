@@ -26,10 +26,11 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 LEDGER_NAME = "deep_recall.log"
 SOURCES = ("deep_recall", "operator", "sleep")
@@ -322,3 +323,202 @@ def compact_session(
 			pass
 		raise
 	return summary
+
+
+_RANGE_RE = re.compile(r"#l(\d+)-(\d+)")
+
+
+def _read_frontmatter(path: Path) -> Dict[str, str]:
+	"""Frontmatter mínimo (lectura corta, tolerante a fallos)."""
+	fm: Dict[str, str] = {}
+	try:
+		with path.open("r", encoding="utf-8", errors="ignore") as fh:
+			for i, line in enumerate(fh):
+				if i == 0 and line.strip() == "---":
+					continue
+				if line.strip() == "---" or i > 40:
+					break
+				key, sep, value = line.partition(":")
+				if sep:
+					fm[key.strip()] = value.strip().strip('"')
+	except OSError:
+		pass
+	return fm
+
+
+def _session_distill_ref(session_dir: Path, fm: Dict[str, str]) -> Optional[str]:
+	"""`distill_ref` del frontmatter normalizado a ruta relativa a la sesión."""
+	raw = str(fm.get("distill_ref") or "").strip()
+	if not raw:
+		return None
+	rel_session = session_dir.relative_to(session_dir.parent.parent).as_posix()
+	try:
+		if raw.startswith(rel_session + "/"):
+			return raw[len(rel_session) + 1 :]
+	except ValueError:
+		pass
+	if "/distill/" in raw:
+		return "distill/" + raw.split("/distill/", 1)[1]
+	if raw.startswith("distill/"):
+		return raw
+	return None
+
+
+def _covering_note(session_dir: Path, line: int) -> Optional[Tuple[str, Optional[str]]]:
+	"""Nota `annotate/` cuyo `source_lines` cubre la línea del índice."""
+	for path in sorted((session_dir / "annotate").glob("[0-9][0-9][0-9]-*.md")):
+		fm = _read_frontmatter(path)
+		m = _RANGE_RE.search(str(fm.get("source_lines") or ""))
+		if not m:
+			continue
+		if int(m.group(1)) <= line <= int(m.group(2)):
+			return f"annotate/{path.name}", _session_distill_ref(session_dir, fm)
+	return None
+
+
+def _resolve_hit(root: Path, hit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+	"""Mapea un hit de `search_memento` a (sesión, note_ref, polaroid_ref)."""
+	raw_path = str(hit.get("path") or "").strip()
+	if not raw_path:
+		return None
+	rel = Path(raw_path)
+	if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 4:
+		return None
+	parts = rel.parts
+	session_dir = root.joinpath(*parts[:3])
+	stage = parts[3]
+	note_ref: Optional[str] = None
+	polaroid_ref: Optional[str] = None
+	if stage in ("annotate", "refine"):
+		note_ref = "/".join(parts[3:])
+		fm = _read_frontmatter(session_dir / note_ref)
+		polaroid_ref = _session_distill_ref(session_dir, fm)
+	elif stage == "distill":
+		polaroid_ref = "/".join(parts[3:])
+	elif stage == "memento":
+		try:
+			line = int(hit.get("line") or 0)
+		except (TypeError, ValueError):
+			line = 0
+		if line <= 0:
+			return None
+		covered = _covering_note(session_dir, line)
+		if covered is not None:
+			note_ref, polaroid_ref = covered
+		else:
+			polaroid_ref = f"memento/index.md#l{line}"
+	else:
+		return None
+	if note_ref is None and polaroid_ref is None:
+		return None
+	session_id = str(hit.get("session_id") or "").strip() or f"{parts[1]}:{parts[2]}"
+	return {
+		"session_dir": session_dir,
+		"session_id": session_id,
+		"note_ref": note_ref,
+		"polaroid_ref": polaroid_ref,
+	}
+
+
+def record_hits(
+	root: Path | str,
+	hits: Iterable[Dict[str, Any]],
+	query: str,
+	*,
+	now: Optional[Any] = None,
+	source: str = "deep_recall",
+	weight: float = DEFAULT_WEIGHT,
+) -> List[Dict[str, Any]]:
+	"""Registra en el ledger de cada sesión los hits de una búsqueda Memento.
+
+	Una línea por (sesión, nota, polaroid) distinta; los hits repetidos de la
+	misma recuperación se deduplican. Un hit ilegible se ignora sin romper el
+	recall (el llamante ya envuelve el fallo, pero aquí también se es tolerante).
+	"""
+	base = Path(root)
+	recorded: List[Dict[str, Any]] = []
+	seen: set[Tuple[str, Optional[str], Optional[str]]] = set()
+	for hit in hits:
+		if not isinstance(hit, dict):
+			continue
+		try:
+			resolved = _resolve_hit(base, hit)
+			if resolved is None:
+				continue
+			key = (str(resolved["session_dir"]), resolved["note_ref"], resolved["polaroid_ref"])
+			if key in seen:
+				continue
+			seen.add(key)
+			entry = append_entry(
+				resolved["session_dir"],
+				session_id=resolved["session_id"],
+				source=source,
+				note_ref=resolved["note_ref"],
+				polaroid_ref=resolved["polaroid_ref"],
+				query=query,
+				weight=weight,
+				now=now,
+			)
+		except (ValueError, OSError):
+			continue
+		recorded.append(entry)
+	return recorded
+
+
+def resolve_session_dir(root: Path | str, session_id: str, *, registry: Any = None) -> Optional[Path]:
+	"""Localiza el directorio Memento de una sesión por id (registry o índice)."""
+	base = Path(root)
+	sid = str(session_id).strip()
+	if not sid:
+		return None
+	if registry is None:
+		try:
+			from red_pill.memento.registry import MementoRegistry
+
+			registry = MementoRegistry()
+		except Exception:
+			registry = None
+	if registry is not None:
+		reg = getattr(registry, "state", {}).get("registry") or {}
+		for source, sessions in reg.items():
+			if not isinstance(sessions, dict):
+				continue
+			for key in (sid, f"{source}:{sid}"):
+				entry = sessions.get(key)
+				if isinstance(entry, dict) and entry.get("dir"):
+					candidate = base / str(entry["dir"])
+					if candidate.is_dir():
+						return candidate
+	for index_file in sorted(base.glob("*/*/*/memento/index.md")):
+		if _read_frontmatter(index_file).get("session_id") == sid:
+			return index_file.parent.parent
+	return None
+
+
+def mark_operator(
+	root: Path | str,
+	session_id: str,
+	*,
+	note_ref: Optional[str] = None,
+	polaroid_ref: Optional[str] = None,
+	query: str = "operator-mark",
+	weight: float = DEFAULT_WEIGHT,
+	now: Optional[Any] = None,
+	registry: Any = None,
+) -> Dict[str, Any]:
+	"""Marca explícita del Operador (`source=operator`) sobre nota/polaroid."""
+	if note_ref is None and polaroid_ref is None:
+		raise ValueError("la marca necesita note_ref o polaroid_ref")
+	session_dir = resolve_session_dir(root, session_id, registry=registry)
+	if session_dir is None:
+		raise ValueError(f"sesión Memento no encontrada: {session_id!r}")
+	return append_entry(
+		session_dir,
+		session_id=session_id,
+		source="operator",
+		note_ref=note_ref,
+		polaroid_ref=polaroid_ref,
+		query=query,
+		weight=weight,
+		now=now,
+	)

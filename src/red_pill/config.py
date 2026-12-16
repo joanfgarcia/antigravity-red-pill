@@ -823,6 +823,8 @@ class RedPillConfig(BaseSettings):
 	# redactados y recortadas). Apagarlo no cambia el recall.
 	SW_RECALL_DEMAND_LOG_ENABLED: bool = True
 	SW_RECALL_DEMAND_MAX_CHARS: int = 240
+	# MEM-015 S-01: ledger deep_recall.log por sesión. Apagarlo no cambia el recall.
+	SW_DEEP_RECALL_LEDGER_ENABLED: bool = True
 	# ── Hub como índice recuperable (HUB-RECALL-001, D-13) ──
 	# Flags independientes, default OFF: con ellos OFF el ranking de recall es
 	# byte-idéntico al baseline. `hub_members`/`traverse` no cambian el ranking;

@@ -590,6 +590,14 @@ async def handle_search_memento(arguments: Dict[str, Any]):
 	if not results:
 		return [types.TextContent(type="text", text=f"No Memento matches for '{arguments['query']}'.")]
 	root = get_memento_root()
+	# MEM-015 S-01: recuperación profunda desde Memento -> ledger por sesión.
+	try:
+		from red_pill.memento.deep_recall import record_hits
+
+		if getattr(cfg, "SW_DEEP_RECALL_LEDGER_ENABLED", True):
+			await asyncio.to_thread(record_hits, root, results, arguments["query"])
+	except Exception as exc:
+		logger.debug(f"[DEEP_RECALL] no se pudo registrar el ledger: {exc}")
 	lines = [f"{len(results)} Memento hit(s) for '{arguments['query']}' (root: {root}):"]
 	for r in results:
 		lines.append(f"- {r['path']}#l{r['line']} [{r['session_id']}] {r['snippet']}")

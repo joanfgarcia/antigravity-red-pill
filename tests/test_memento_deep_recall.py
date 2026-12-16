@@ -19,8 +19,10 @@ from red_pill.memento.deep_recall import (
 	entry_weight,
 	iter_ledgers,
 	ledger_path,
+	mark_operator,
 	query_hash,
 	read_entries,
+	record_hits,
 	select_reascension,
 )
 
@@ -175,3 +177,100 @@ def test_compact_polaroid_resolution_and_iter_ledgers(tmp_path: Path) -> None:
 	assert summary["deleted"] is True
 	assert s1 / LEDGER_NAME not in iter_ledgers(root) or not (s1 / LEDGER_NAME).exists()
 	assert len(iter_ledgers(root)) == 1
+
+
+def _write(path: Path, text: str = "") -> None:
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(text, encoding="utf-8")
+
+
+def test_record_hits_maps_index_note_distill_and_dedups(tmp_path: Path) -> None:
+	root = tmp_path / "memento"
+	session = root / "2026-12" / "opencode" / "slug"
+	_write(session / "memento" / "index.md", "# index\n")
+	_write(
+		session / "annotate" / "001-a.md",
+		"---\nsource_lines: memento/index.md#l10-20\ndistill_ref: 2026-12/opencode/slug/distill/001.md\n---\nnota\n",
+	)
+	_write(session / "refine" / "001-legacy.md", "---\nsource_lines: memento/index.md#l10-20\n---\nlegacy\n")
+	_write(session / "distill" / "001.md", "---\n---\npolaroid\n")
+
+	hits = [
+		{"path": "2026-12/opencode/slug/memento/index.md", "line": 15, "session_id": "opencode:ses_x"},
+		{"path": "2026-12/opencode/slug/memento/index.md", "line": 16, "session_id": "opencode:ses_x"},
+		{"path": "2026-12/opencode/slug/memento/index.md", "line": 5, "session_id": "opencode:ses_x"},
+		{"path": "2026-12/opencode/slug/distill/001.md", "line": 1, "session_id": "opencode:ses_x"},
+		{"path": "2026-12/opencode/slug/refine/001-legacy.md", "line": 3, "session_id": "opencode:ses_x"},
+		{"path": "bad", "line": 1, "session_id": "opencode:ses_x"},
+		{"path": "/abs/2026-12/opencode/slug/memento/index.md", "line": 15, "session_id": "opencode:ses_x"},
+		{"path": "../../escape/memento/index.md", "line": 15, "session_id": "opencode:ses_x"},
+		"no-es-un-dict",
+	]
+	recorded = record_hits(root, hits, "consulta secreta", now=_ts(20))
+	assert len(recorded) == 4
+	refs = [(e["note_ref"], e["polaroid_ref"]) for e in recorded]
+	assert refs == [
+		("annotate/001-a.md", "distill/001.md"),
+		(None, "memento/index.md#l5"),
+		(None, "distill/001.md"),
+		("refine/001-legacy.md", None),
+	]
+	assert all(e["source"] == "deep_recall" and e["session_id"] == "opencode:ses_x" for e in recorded)
+	raw = ledger_path(session).read_text(encoding="utf-8")
+	assert "consulta secreta" not in raw
+	assert len(read_entries(session)) == 4
+
+
+def test_mark_operator_resolves_session_and_writes_operator_entry(tmp_path: Path) -> None:
+	from types import SimpleNamespace
+
+	root = tmp_path / "memento"
+	session = root / "2026-12" / "opencode" / "slug"
+	_write(session / "memento" / "index.md", "---\nsession_id: opencode:ses_x\n---\n")
+	empty_registry = SimpleNamespace(state={"registry": {}})
+	entry = mark_operator(
+		root,
+		"opencode:ses_x",
+		note_ref="annotate/001-a.md",
+		query="quiero recordar esto",
+		now=_ts(20),
+		registry=empty_registry,
+	)
+	assert entry["source"] == "operator"
+	assert entry["note_ref"] == "annotate/001-a.md"
+	assert read_entries(session) == [entry]
+	with pytest.raises(ValueError):
+		mark_operator(root, "opencode:ses_x", registry=empty_registry)
+	with pytest.raises(ValueError):
+		mark_operator(root, "opencode:no-existe", note_ref="annotate/001-a.md", registry=empty_registry)
+
+
+@pytest.mark.asyncio
+async def test_search_memento_handler_records_ledger(tmp_path: Path) -> None:
+	from unittest.mock import patch
+
+	import red_pill.mcp_server  # noqa: F401
+	from red_pill.registry import registry
+
+	root = tmp_path / "memento"
+	session = root / "2026-12" / "opencode" / "slug"
+	_write(session / "memento" / "index.md", "# index\n")
+	_write(session / "annotate" / "001-a.md", "---\nsource_lines: memento/index.md#l10-20\n---\nnota\n")
+	hit = {
+		"path": "2026-12/opencode/slug/memento/index.md",
+		"line": 15,
+		"snippet": "fragmento",
+		"session_id": "opencode:ses_x",
+		"source": "opencode",
+		"month": "2026-12",
+	}
+	with (
+		patch("red_pill.memento.get_memento_root", return_value=root),
+		patch("red_pill.memento.search.search_memento", return_value=[hit]),
+	):
+		result = await registry.execute("bunker_memory_api", {"action": "search_memento", "payload": {"query": "fragmento"}})
+	assert result and "1 Memento hit" in result[0].text
+	entries = read_entries(session)
+	assert len(entries) == 1
+	assert entries[0]["source"] == "deep_recall"
+	assert entries[0]["note_ref"] == "annotate/001-a.md"
