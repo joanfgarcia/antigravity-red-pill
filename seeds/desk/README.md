@@ -33,7 +33,10 @@ revertía ediciones locales aunque el seed no hubiera cambiado nada. Ver
 | `INDEX.md` | Índice plantilla del desk (estructura, no contenido) |
 | `planner/README.md` | El modelo planner: fase = carpeta, flujo blando, vocabulario de estados |
 | `planner/<fase>/README.md` | README genérico de cada fase (ideas/research/design/pending/in_progress) |
+| `planner/tools/desk.py` | CLI mecánico determinista (new/status/sync/check) y autodocumentado (RECIPE-001) |
 | `planner/tools/panel.py` | Panel de seguimiento on-demand |
+| `planner/tools/state.py` / `families.py` / `links.py` / `decisions.py` | Derivados y comprobaciones deterministas del desk (incl. `state.py --check` en el hook) |
+| `planner/recipes/README.md` + `INDEX.md` | Hogar e índice perezoso de recetas (bloque + índice vacío copy-if-absent; `desk.py sync` lo regenera) |
 | `archive/README.md` | Convención del cementerio documental |
 | `.germ` | Manifiesto de qué ficheros son germen (el resto es puesto) |
 | `.gitignore` | Ruido a ignorar en el desk (`__pycache__`, `.germ.state`, `.germ.bak/`, `*.seed-new`) |

@@ -112,6 +112,43 @@ def seed_config_examples(project_root: Path) -> List[str]:
 	return seeded
 
 
+def refresh_desk_scaffold(project_root: Path) -> bool:
+	"""Refresh the desk scaffold (`seeds/desk/` → `AGENT_CORE_DIR`).
+
+	Same contract as `install_neo.sh` / `upgrade.sh`: code in `.germ` is aligned
+	to the seed (with backup if the desk diverged) and shared prose blocks are
+	3-way merged; puesto content is copy-if-absent and is never overwritten.
+	"""
+	import os
+	import shutil
+
+	script = project_root / "scripts" / "scaffold_desk.sh"
+	seed_dir = project_root / "seeds" / "desk"
+	if not seed_dir.is_dir() or not script.is_file():
+		print("   [SKIP] Desk scaffold (seeds/desk o scaffold_desk.sh no disponibles).")
+		return False
+	if not shutil.which("bash"):
+		print("   [SKIP] Desk scaffold: bash no disponible.")
+		return False
+	from red_pill.core.paths import get_agent_core_root
+
+	desk = str(get_agent_core_root())
+	env = dict(os.environ, REPO_ROOT=str(project_root), AGENT_CORE_DIR=desk)
+	try:
+		res = subprocess.run(["bash", str(script)], cwd=str(project_root), capture_output=True, text=True, env=env)
+	except Exception as e:  # noqa: BLE001 — update no debe caerse por el desk
+		print(f"   [WARN] Desk scaffold skipped: {e}")
+		return False
+	output = ((res.stdout or "") + (res.stderr or "")).strip()
+	if output:
+		print(output)
+	if res.returncode == 0:
+		print(f"   [OK] Desk scaffold refreshed ({desk}).")
+		return True
+	print(f"   [WARN] Desk scaffold returned rc={res.returncode}: {(res.stderr or res.stdout or '')[-400:]}")
+	return False
+
+
 def profile_hardware() -> None:
 	"""bunker init: Generates the bunker.profile.yaml based on hardware."""
 	print("--- [BÜNKER PROFILING: DETECTING HARDWARE] ---")
@@ -464,6 +501,8 @@ def bunker_install() -> None:
 	update_services_manifest(project_root)
 	print("1.6 Seeding curated model/task config (copy-if-absent)...")
 	seed_config_examples(project_root)
+	print("1.7 Refreshing desk scaffold (seeds/desk → AGENT_CORE_DIR)...")
+	refresh_desk_scaffold(project_root)
 
 	print("2. Bootstrapping Qdrant schemas and collections...")
 	try:
@@ -591,8 +630,9 @@ def bunker_update() -> None:
 	bunker update:
 	1. Run git pull on the sharing repository.
 	2. Run uv sync --frozen to align virtual environment dependencies.
-	2.5/2.6. Refresh the services manifest (+ seed missing curated config:
-	model_profiles / model_catalog / task_profiles), IDE anchors and MCP config.
+	2.5/2.55/2.6. Refresh the services manifest (+ seed missing curated config:
+	model_profiles / model_catalog / task_profiles), desk scaffold
+	(`seeds/desk/` → `AGENT_CORE_DIR`), IDE anchors and MCP config.
 	2.7. Regenerate the background LLM daemon (setup_background_model.sh) and restart it.
 	2.8. Redeploy skills to the agent skills dir.
 	2.9. Render and seed the branch-model rule (`seeds/rules/git_workflow.md`)
@@ -649,6 +689,8 @@ def bunker_update() -> None:
 	print("2.5 Updating services.yaml manifest + seeding missing curated config...")
 	update_services_manifest(project_root)
 	seed_config_examples(project_root)
+	print("2.55 Refreshing desk scaffold (seeds/desk → AGENT_CORE_DIR)...")
+	refresh_desk_scaffold(project_root)
 	print("2.6 Refreshing IDE anchors + MCP config (auto-detect all IDEs)...")
 	try:
 		import sys as _sys

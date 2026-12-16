@@ -20,4 +20,16 @@ if ! python3 "$TOOL" --check; then
 	fi
 	echo "[links] (aviso) refs rotas nuevas — el commit sigue (modo warn-only)." >&2
 fi
+
+STATE_TOOL="$ROOT/planner/tools/state.py"
+if [ -f "$STATE_TOOL" ]; then
+	STATE_STRICT="${STATE_STRICT:-$(git config --bool --get redpill.stateStrict 2>/dev/null || echo 0)}"
+	if ! python3 "$STATE_TOOL" --check --root "$ROOT"; then
+		if [ "$STATE_STRICT" = "1" ] || [ "$STATE_STRICT" = "true" ]; then
+			echo "[state] commit BLOQUEADO por STATE.md desfasado (STATE_STRICT)." >&2
+			exit 1
+		fi
+		echo "[state] (aviso) STATE.md desfasado — regenéralo con planner/tools/state.py -o STATE.md (modo warn-only)." >&2
+	fi
+fi
 exit 0

@@ -219,3 +219,13 @@ does_not_apply_when: [y]
 	assert "2026-12-16" in text
 	assert "Solo `active` se ofrece" in text
 	assert not desk.write_recipes_index(tmp_path)[1]  # idempotente
+
+	# El día siguiente no vuelve a escribir el índice ni lo marca desfasado.
+	original_today = desk._today
+	try:
+		desk._today = lambda: "2099-01-01"
+		assert not desk.write_recipes_index(tmp_path)[1]
+		assert not desk.write_recipes_index_check(tmp_path)[1]
+		assert "created: 2026-12-16" in path.read_text(encoding="utf-8")
+	finally:
+		desk._today = original_today

@@ -486,7 +486,14 @@ def _recipe_info(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
 	return fm, block
 
 
-def recipes_index_text(root: Path) -> str:
+def _index_created(path: Path) -> str | None:
+	if not path.exists():
+		return None
+	m = re.search(r"^created:\s*(\S+)\s*$", path.read_text(encoding="utf-8"), re.MULTILINE)
+	return m.group(1) if m else None
+
+
+def recipes_index_text(root: Path, created: str | None = None) -> str:
 	recipes_dir = root / "planner" / "recipes"
 	rows: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 	if recipes_dir.is_dir():
@@ -501,7 +508,7 @@ def recipes_index_text(root: Path) -> str:
 		"type: index",
 		'title: "Recetas — índice perezoso (generado)"',
 		"status: active",
-		f"created: {_today()}",
+		f"created: {created or _today()}",
 		'author: "planner/tools/desk.py (generado)"',
 		"project: aleth-core",
 		"tags: [recipes, indice, generado]",
@@ -540,7 +547,7 @@ def recipes_index_text(root: Path) -> str:
 
 def write_recipes_index(root: Path) -> tuple[Path, bool]:
 	path = root / "planner" / "recipes" / "INDEX.md"
-	text = recipes_index_text(root)
+	text = recipes_index_text(root, _index_created(path))
 	old = path.read_text(encoding="utf-8") if path.exists() else None
 	if old == text:
 		return path, False
@@ -562,28 +569,29 @@ def cmd_sync(root: Path, args: argparse.Namespace) -> dict[str, Any]:
 		if changed:
 			report["written"].append(str(recipes_path.relative_to(root)))
 		return report
-	# state + families (sus tools tienen su propio ROOT; si root != desk, no intentamos).
+	# Orden: recetas -> familias -> STATE (STATE lista los derivados ya escritos;
+	# si no, se generaría sin el INDEX de diseño y --check lo daría por viejo).
 	path, changed = write_recipes_index(root)
 	if changed:
 		report["written"].append(str(path.relative_to(root)))
-	rc, out = _run_tool("state.py", ["-o", str(root / "STATE.md")])
-	if rc != 0:
-		report["ok"] = False
-		report["errors"].append(f"state.py rc={rc}: {out}")
-	else:
-		report["written"].append("STATE.md")
 	rc, out = _run_tool("families.py", ["-o", str(root / "planner" / "design" / "INDEX.md")])
 	if rc != 0:
 		report["ok"] = False
 		report["errors"].append(f"families.py rc={rc}: {out}")
 	else:
 		report["written"].append("planner/design/INDEX.md")
+	rc, out = _run_tool("state.py", ["-o", str(root / "STATE.md")])
+	if rc != 0:
+		report["ok"] = False
+		report["errors"].append(f"state.py rc={rc}: {out}")
+	else:
+		report["written"].append("STATE.md")
 	return report
 
 
 def write_recipes_index_check(root: Path) -> tuple[Path, bool]:
 	path = root / "planner" / "recipes" / "INDEX.md"
-	text = recipes_index_text(root)
+	text = recipes_index_text(root, _index_created(path))
 	old = path.read_text(encoding="utf-8") if path.exists() else None
 	return path, old != text
 
