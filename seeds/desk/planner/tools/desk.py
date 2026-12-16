@@ -44,10 +44,25 @@ HIDDEN = re.compile(r"(^|/)\.([^/]+)(/|$)")
 
 KINDS = ("idea", "research", "design", "pending", "in_progress", "recipe")
 VALID_STATUSES = {
-	"spark", "llama",
-	"maturing", "awaiting_operator", "parked", "dead", "superseded",
-	"draft", "in-design", "ratified", "implemented", "in-observation",
-	"closed", "active", "paused", "blocked", "archived", "pending", "in-progress",
+	"spark",
+	"llama",
+	"maturing",
+	"awaiting_operator",
+	"parked",
+	"dead",
+	"superseded",
+	"draft",
+	"in-design",
+	"ratified",
+	"implemented",
+	"in-observation",
+	"closed",
+	"active",
+	"paused",
+	"blocked",
+	"archived",
+	"pending",
+	"in-progress",
 }
 IC_LABELS = ("Entradas", "Salidas", "Invariantes", "Errores", "Non-goals", "Acceptance")
 
@@ -97,7 +112,7 @@ def _read_fm(path: Path) -> tuple[str, dict[str, Any], str]:
 		raise DeskError(f"{path}: frontmatter YAML inválido ({exc})") from None
 	if not isinstance(fm, dict):
 		raise DeskError(f"{path}: el frontmatter no es un mapa")
-	return text, fm, text[m.end():]
+	return text, fm, text[m.end() :]
 
 
 def _yaml_field(key: str, value: Any) -> str:
@@ -235,10 +250,7 @@ def _template(kind: str, ident: str, title: str, slug: str) -> tuple[str, Path, 
 			"related": ["../design/recipe_authoring/RFC_RECIPE-001-recetas-autoengendradas.md"],
 			"tags": ["receta", "recipe-001"],
 		}
-		body = (
-			f"# Receta — {title}\n\n"
-			"```yaml\n" + yaml.safe_dump(recipe, allow_unicode=True, sort_keys=False).strip() + "\n```\n"
-		)
+		body = f"# Receta — {title}\n\n```yaml\n" + yaml.safe_dump(recipe, allow_unicode=True, sort_keys=False).strip() + "\n```\n"
 		return _render_fm(fm) + body, Path("planner/recipes") / f"{slug_id}.md", {"recipe_slug": slug_id}
 
 	prefix = {
@@ -276,10 +288,7 @@ def _template(kind: str, ident: str, title: str, slug: str) -> tuple[str, Path, 
 		)
 	elif kind == "design":
 		path = Path(base_rel) / slug / "README.md"
-		body = (
-			f"# {ident} — {title}\n\n**Estado**: `{status}`\n\n"
-			"## Motivación\n\n\n## Diseño propuesto\n\n\n## Decisiones abiertas\n\n1. \n"
-		)
+		body = f"# {ident} — {title}\n\n**Estado**: `{status}`\n\n## Motivación\n\n\n## Diseño propuesto\n\n\n## Decisiones abiertas\n\n1. \n"
 	else:
 		path = Path(base_rel) / f"{ident}-{slug}" / "README.md"
 		body = (
@@ -332,7 +341,7 @@ def _ic_text(path: Path, fm: dict[str, Any], body: str) -> str:
 	# IC como sección del propio documento...
 	m = re.search(r"(?im)^#{1,4}\s*.*contrato de implementaci[oó]n.*$", body)
 	if m:
-		return body[m.start():]
+		return body[m.start() :]
 	# ...o fichero hermano (p. ej. rag_soberano/IMPLEMENTATION_CONTRACT.md).
 	sibling = path.parent / "IMPLEMENTATION_CONTRACT.md"
 	if sibling.is_file():
@@ -393,7 +402,7 @@ def cmd_status(root: Path, args: argparse.Namespace) -> dict[str, Any]:
 	if new_status in ("paused", "blocked"):
 		reason = (args.reason or str(fm.get("reason") or "")).strip()
 		if not reason:
-			raise DeskError(f"`{new_status}` exige motivo: pasa --reason \"...\" o ten `reason:` ya escrito")
+			raise DeskError(f'`{new_status}` exige motivo: pasa --reason "..." o ten `reason:` ya escrito')
 		updates["reason"] = reason
 	if new_status == "ratified":
 		bad = _decision_gate(fm)
@@ -405,9 +414,9 @@ def cmd_status(root: Path, args: argparse.Namespace) -> dict[str, Any]:
 	if new_status == "archived":
 		reason = (args.reason or str(fm.get("archive_reason") or fm.get("reason") or "")).strip()
 		if not reason:
-			raise DeskError("`archived` exige motivo: pasa --reason \"...\"")
+			raise DeskError('`archived` exige motivo: pasa --reason "..."')
 		if not _evidence(fm, args.evidence):
-			raise DeskError("`archived` exige evidencia: `evidence:`/`observed_evidence:` en frontmatter o --evidence \"...\"")
+			raise DeskError('`archived` exige evidencia: `evidence:`/`observed_evidence:` en frontmatter o --evidence "..."')
 		updates["archive_reason"] = reason
 		updates["archived"] = _today()
 		if args.evidence and args.evidence.strip():
@@ -489,7 +498,7 @@ def recipes_index_text(root: Path) -> str:
 	rows.sort(key=lambda r: (str(r[2].get("status") or ""), str(r[2].get("recipe") or r[0])))
 	lines = [
 		"---",
-		'type: index',
+		"type: index",
 		'title: "Recetas — índice perezoso (generado)"',
 		"status: active",
 		f"created: {_today()}",
@@ -507,12 +516,14 @@ def recipes_index_text(root: Path) -> str:
 		"| Receta | kind | status | Cuándo aplica | Anti-casos | Verificada |",
 		"|---|---|---|---|---|---|",
 	]
+
 	def esc(value: Any) -> str:
 		if isinstance(value, list):
 			s = " · ".join(str(x) for x in value if str(x).strip())
 		else:
 			s = str(value or "").strip()
 		return s.replace("|", "\\|").replace("\n", " ") or "—"
+
 	for name, fm, block in rows:
 		slug = str(block.get("recipe") or fm.get("id") or name)
 		link = f"[`{slug}`]({name})"
@@ -582,7 +593,9 @@ def cmd_check(root: Path, args: argparse.Namespace) -> dict[str, Any]:
 	# Índice de recetas al día.
 	try:
 		rpath, stale = write_recipes_index_check(root)
-		checks.append({"name": "recipes-index", "ok": not stale, "detail": "" if not stale else f"{rpath.relative_to(root)} desfasado — corre desk.py sync"})
+		checks.append(
+			{"name": "recipes-index", "ok": not stale, "detail": "" if not stale else f"{rpath.relative_to(root)} desfasado — corre desk.py sync"}
+		)
 	except DeskError as exc:
 		checks.append({"name": "recipes-index", "ok": False, "detail": str(exc)})
 	for tool, sub in (("decisions.py", "--check"), ("links.py", "--check"), ("state.py", "--check")):
@@ -608,9 +621,9 @@ def main(argv: list[str] | None = None) -> int:
 		description="Crea la carpeta/fichero con frontmatter y plantilla; rechaza IDs duplicados.",
 		epilog=(
 			"Ejemplos:\n"
-			"  desk.py new idea IDEA-001 --title \"Mi idea\"   → planner/ideas/IDEA-001-mi-idea/README.md\n"
-			"  desk.py new design RFC-X-001 --title \"...\" --slug mi-familia → planner/design/mi-familia/README.md\n"
-			"  desk.py new recipe mi-receta --title \"...\"   → planner/recipes/mi-receta.md"
+			'  desk.py new idea IDEA-001 --title "Mi idea"   → planner/ideas/IDEA-001-mi-idea/README.md\n'
+			'  desk.py new design RFC-X-001 --title "..." --slug mi-familia → planner/design/mi-familia/README.md\n'
+			'  desk.py new recipe mi-receta --title "..."   → planner/recipes/mi-receta.md'
 		),
 		formatter_class=argparse.RawDescriptionHelpFormatter,
 	)
@@ -630,8 +643,8 @@ def main(argv: list[str] | None = None) -> int:
 			"Ejemplos:\n"
 			"  desk.py status IDEA-001 llama\n"
 			"  desk.py status RFC-X-001 ratified\n"
-			"  desk.py status TASK-001 paused --reason \"espera X\"\n"
-			"  desk.py status TASK-001 archived --reason \"hecho\" --evidence \"repo:sha\""
+			'  desk.py status TASK-001 paused --reason "espera X"\n'
+			'  desk.py status TASK-001 archived --reason "hecho" --evidence "repo:sha"'
 		),
 		formatter_class=argparse.RawDescriptionHelpFormatter,
 	)

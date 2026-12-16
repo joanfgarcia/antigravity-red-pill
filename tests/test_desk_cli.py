@@ -130,7 +130,7 @@ def test_status_paused_blocked_exigen_reason(tmp_path: Path) -> None:
 def test_status_mueve_cola_y_archivo(tmp_path: Path) -> None:
 	desk = _desk()
 	src = tmp_path / "planner" / "pending" / "JOB-001-x" / "README.md"
-	_write(src, _doc("type: task\nid: JOB-001\ntitle: X\nstatus: pending\nproject: red-pill\nevidence: [\"sharing:abc\"]"))
+	_write(src, _doc('type: task\nid: JOB-001\ntitle: X\nstatus: pending\nproject: red-pill\nevidence: ["sharing:abc"]'))
 	assert desk.main(["--root", str(tmp_path), "status", "JOB-001", "in-progress"]) == 0
 	dst = tmp_path / "planner" / "in_progress" / "JOB-001-x" / "README.md"
 	assert dst.is_file() and not src.exists()
