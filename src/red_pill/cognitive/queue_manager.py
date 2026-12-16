@@ -3,7 +3,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -20,30 +20,168 @@ OPERATOR_DISCARD_ERRORS = ("cancelled by operator", "parent cancelled")
 # para que recuento (`job_health`) y atribución (`frustrated_jobs`) no discrepen.
 _DISCARD_SQL = "COALESCE(error_log, '') NOT IN (%s)" % ",".join(["?"] * len(OPERATOR_DISCARD_ERRORS))
 
-# RFC-JOBDAG-003 — una deuda ya pagada no sigue doliendo.
+# RFC-JOBDAG-003 / AD-183 / AD-186 — una deuda ya pagada no sigue doliendo.
 #
 # Un DEGRADED es un terminal CON deuda (`on_fail=warn` parcial → `degraded=True`
 # en `dag_schedule`); un COMPLETED limpio es la prueba de que esa deuda se pagó.
-# El filtro exige TRES cosas para no enmascarar fallos crónicos:
-#   - misma `mission_id` (la misión, no el job suelto) y mismo `source`;
+# El filtro exige SIEMPRE:
+#   - mismo `source`;
 #   - el terminal limpio es POSTERIOR (`updated_at` mayor);
 #   - el terminal limpio no arrastra `soft_failures` (un COMPLETED con deuda
 #     escondida no paga nada).
-# `mission_id IS NULL` no supersede (NULL = NULL es falso): sin misión no hay
-# con qué emparejar, y el dolor se queda, que es el lado seguro del error.
-# La fila DEGRADED NO se borra ni se toca: sigue en el registro histórico del job
-# y `purge_hygiene` la retira a los 7 días como siempre. Lo único que cambia es
-# si SOSTIENE el dolor. Mismo fragmento para recuento y atribución.
-_SUPERSEDED_SQL = """
-	NOT EXISTS (
-		SELECT 1 FROM cognitive_tasks clean
-		WHERE clean.mission_id = t.mission_id
-			AND clean.source = t.source
-			AND clean.status = 'COMPLETED'
-			AND clean.updated_at > t.updated_at
-			AND COALESCE(json_extract(clean.checkpoint_data, '$.soft_failures'), '') IN ('', '{}', 'null')
-	)
-"""
+# Y la deuda se da por pagada de dos formas:
+#   (1) misma `mission_id` (AD-178/AD-183): el siguiente ciclo de la misión
+#       cerró limpio;
+#   (2) curación cruzada (AD-186): otra misión posterior completó con éxito
+#       TODAS las etapas/fan-out items que fallaron en el DEGRADED. Las etapas
+#       de fan-out se mapean por su item fuente (`fanout_items`), no por el
+#       índice de instancia (que cambia entre pasadas). Sólo con `soft_failures`
+#       identificables y evidencia de éxito en el checkpoint limpio.
+# `mission_id IS NULL` no supersede por misión (NULL = NULL es falso); la vía
+# de evidencia cruzada sigue necesitando el mismo source y cobertura completa.
+# Mismo helper para recuento, atribución y purga: no pueden discrepar.
+# La fila DEGRADED NO se borra aquí: sigue en el registro histórico del job y
+# `purge_hygiene` la retira cuando se detecta pagada (o a los 7 días).
+def _checkpoint_dict(raw: Any) -> Dict[str, Any]:
+	if isinstance(raw, dict):
+		return raw
+	if not raw:
+		return {}
+	try:
+		data = json.loads(raw)
+	except (TypeError, ValueError):
+		return {}
+	return data if isinstance(data, dict) else {}
+
+
+def _is_clean_completed_checkpoint(ckpt: Dict[str, Any]) -> bool:
+	soft = ckpt.get("soft_failures")
+	return soft is None or soft == "" or soft == "null" or soft == {}
+
+
+def _successful_completed_stages(ckpt: Dict[str, Any]) -> set:
+	completed = {str(x) for x in (ckpt.get("completed_stage_ids") or [])}
+	results = ckpt.get("results")
+	if not isinstance(results, dict) or not results:
+		return completed
+	return {cid for cid in completed if results.get(cid) == "success"}
+
+
+def _item_key(item: Any) -> str:
+	if isinstance(item, str):
+		return item
+	try:
+		return json.dumps(item, sort_keys=True, ensure_ascii=False)
+	except (TypeError, ValueError):
+		return str(item)
+
+
+def _fanout_target_for_stage(failed_key: str, ckpt: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+	"""Devuelve (base_etapa, item) si `failed_key` es una instancia de fan-out."""
+	fanouts = ckpt.get("fanout_items")
+	if not isinstance(fanouts, dict):
+		return None
+	head, _, leaf = failed_key.rpartition("/")
+	base, sep, suffix = leaf.rpartition("-")
+	if not head or not sep or not base or not suffix.isdigit():
+		return None
+	idx = int(suffix)
+	for key, items in fanouts.items():
+		if str(key) != head or not isinstance(items, list) or idx >= len(items):
+			continue
+		return base, _item_key(items[idx])
+	return None
+
+
+def _stage_paid_in_clean(
+	failed_key: str,
+	degraded_ckpt: Dict[str, Any],
+	clean_ckpt: Dict[str, Any],
+	clean_success: set,
+) -> bool:
+	# 1) La misma etapa (con o sin prefijo de compuesto) se completó con éxito.
+	for cid in clean_success:
+		if cid == failed_key or cid.endswith("/" + failed_key) or failed_key.endswith("/" + cid):
+			return True
+	# 2) Instancia de fan-out: el fallo fue el índice N; el COMPLETED limpio
+	#    completó el MISMO item fuente en su propio índice.
+	mapped = _fanout_target_for_stage(failed_key, degraded_ckpt)
+	if mapped is None:
+		return False
+	base, target = mapped
+	fanouts = clean_ckpt.get("fanout_items")
+	if not isinstance(fanouts, dict):
+		return False
+	for key, items in fanouts.items():
+		if not isinstance(items, list):
+			continue
+		for j, item in enumerate(items):
+			if _item_key(item) != target:
+				continue
+			if f"{key}/{base}-{j}" in clean_success:
+				return True
+	return False
+
+
+def _superseded_degraded_ids(conn: sqlite3.Connection, sources: Optional[List[str]] = None) -> set:
+	"""IDs DEGRADED cuya deuda ya pagó un COMPLETED limpio posterior."""
+	filter_sql = ""
+	params: Tuple[Any, ...] = ()
+	if sources:
+		filter_sql = " AND source IN (%s)" % ",".join("?" * len(sources))
+		params = tuple(sources)
+	degraded_rows = conn.execute(
+		f"SELECT id, source, mission_id, created_at, updated_at, checkpoint_data FROM cognitive_tasks WHERE status = 'DEGRADED'{filter_sql}",
+		params,
+	).fetchall()
+	if not degraded_rows:
+		return set()
+	clean_rows = conn.execute(
+		f"SELECT id, source, mission_id, created_at, updated_at, checkpoint_data FROM cognitive_tasks WHERE status = 'COMPLETED'{filter_sql}",
+		params,
+	).fetchall()
+	clean_index = []
+	for row in clean_rows:
+		ckpt = _checkpoint_dict(row["checkpoint_data"])
+		if _is_clean_completed_checkpoint(ckpt):
+			clean_index.append(
+				(
+					row["source"],
+					row["mission_id"],
+					str(row["created_at"] or ""),
+					str(row["updated_at"] or ""),
+					ckpt,
+					_successful_completed_stages(ckpt),
+				)
+			)
+	superseded = set()
+	for d in degraded_rows:
+		deg_ckpt = _checkpoint_dict(d["checkpoint_data"])
+		soft = deg_ckpt.get("soft_failures") or {}
+		soft_keys = [str(k) for k in soft.keys()] if isinstance(soft, dict) else []
+		d_created = str(d["created_at"] or "")
+		d_updated = str(d["updated_at"] or "")
+		for c_source, c_mission, c_created, c_updated, c_ckpt, c_success in clean_index:
+			if c_source != d["source"]:
+				continue
+			# Pasada posterior: o terminó después, o al menos arrancó después
+			# (caso `b6dc8343`: el ciclo limpio terminó antes de que el DEGRADED
+			# cerrara su último step, pero arrancó 12 h más tarde y ya había
+			# curado las partes durante la ventana de solape).
+			newer = (c_updated and d_updated and c_updated > d_updated) or (
+				c_created and d_created and c_created > d_created
+			)
+			if not newer:
+				continue
+			if d["mission_id"] is not None and c_mission == d["mission_id"]:
+				superseded.add(d["id"])
+				break
+			if not soft_keys or not c_success:
+				continue
+			if all(_stage_paid_in_clean(k, deg_ckpt, c_ckpt, c_success) for k in soft_keys):
+				superseded.add(d["id"])
+				break
+	return superseded
 
 
 class CognitiveQueueManager:
@@ -650,14 +788,15 @@ class CognitiveQueueManager:
 				f"SELECT COUNT(*) FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND source IN ({placeholders}) AND {_DISCARD_SQL}",
 				(*sources, *OPERATOR_DISCARD_ERRORS),
 			).fetchone()[0]
-			degraded = conn.execute(
-				f"""
-				SELECT COUNT(*) FROM cognitive_tasks t
-				WHERE t.status = 'DEGRADED' AND t.source IN ({placeholders})
-					AND {_SUPERSEDED_SQL}
-				""",
-				(*sources,),
-			).fetchone()[0]
+			degraded_ids = _superseded_degraded_ids(conn, sources)
+			degraded = sum(
+				1
+				for row in conn.execute(
+					f"SELECT id FROM cognitive_tasks WHERE status = 'DEGRADED' AND source IN ({placeholders})",
+					(*sources,),
+				).fetchall()
+				if row["id"] not in degraded_ids
+			)
 		from red_pill.core.progress import job_progress_age_s
 
 		stuck = 0
@@ -717,13 +856,12 @@ class CognitiveQueueManager:
 					CAST((julianday('now') - julianday(t.updated_at)) * 24 AS INTEGER) AS age_hours
 				FROM cognitive_tasks t
 				WHERE t.status = 'DEGRADED' AND t.source IN ({placeholders})
-					AND {_SUPERSEDED_SQL}
 				ORDER BY t.updated_at DESC
-				LIMIT ?
 				""",
-				(*sources, int(limit)),
+				(*sources,),
 			).fetchall()
-		return [dict(row) for row in rows]
+			superseded = _superseded_degraded_ids(conn, sources)
+		return [dict(row) for row in rows if row["id"] not in superseded][: int(limit)]
 
 	def purge_hygiene(self, completed_days: int = 7, frustrated_days: int = 14, stale_processing_hours: int = 24) -> Dict[str, int]:
 		"""Autolimpieza de la cola (invocada por el JanitorMinion nocturno):
@@ -741,16 +879,14 @@ class CognitiveQueueManager:
 		Devuelve contadores por operación.
 		"""
 		with self._get_connection() as conn:
-			superseded_degraded = conn.execute(
-				f"""
-				DELETE FROM cognitive_tasks
-				WHERE id IN (
-					SELECT t.id FROM cognitive_tasks t
-					WHERE t.status = 'DEGRADED'
-						AND NOT ({_SUPERSEDED_SQL})
-				)
-				"""
-			).rowcount
+			superseded_ids = _superseded_degraded_ids(conn)
+			superseded_degraded = 0
+			if superseded_ids:
+				placeholders = ",".join("?" * len(superseded_ids))
+				superseded_degraded = conn.execute(
+					f"DELETE FROM cognitive_tasks WHERE id IN ({placeholders})",
+					tuple(sorted(superseded_ids)),
+				).rowcount
 			completed = conn.execute(
 				"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < datetime('now', ?)",
 				(f"-{int(completed_days)} days",),
