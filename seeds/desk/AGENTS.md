@@ -36,6 +36,24 @@ Rule del kernel). Sin ceremonia: mensaje corto y ya.
 - Los agentes crean/editan su contenido libremente, respetando este archivo y el
   frontmatter YAML (`FRONTMATTER_TEMPLATE.md`).
 
+## Mecánica del planner — usa `planner/tools/desk.py` (RECIPE-001)
+
+- **Crear un ítem** (`idea|research|design|pending|in_progress|recipe`) con
+  plantilla y frontmatter correcto, sin copiar a mano:
+  `python3 planner/tools/desk.py new <kind> <ID> --title "..."`.
+- **Cambiar estado o mover cola/archivo** con gates mecánicos:
+  `python3 planner/tools/desk.py status <ruta|ID> <nuevo-status> [--reason "..."] [--evidence "..."]`.
+  `ratified` exige decisiones cerradas + IC; `paused`/`blocked` exigen `reason`;
+  `archived` exige motivo + evidencia; `pending→in_progress` y el archivo se
+  mueven solos. **No** edites a mano lo que el CLI hace.
+- **Tras añadir/mover/cerrar**: `python3 planner/tools/desk.py sync` y
+  `python3 planner/tools/desk.py check`.
+- El CLI **no decide** si un ítem debe abrirse, ratificarse o archivarse: eso lo
+  decides tú con la receta/gobernanza delante; el CLI ejecuta lo mecánico.
+- **Recetas**: cuerpo en `planner/recipes/<slug>.md`; índice perezoso en
+  `planner/recipes/INDEX.md` (disparadores y anti-casos). Lee el cuerpo solo si
+  el trigger aplica.
+
 ## Grafo de enlaces y tools del germen (RFC-ENLACES-001)
 
 - **Al añadir / mover / renombrar / actualizar docs del desk, mantén el grafo de
