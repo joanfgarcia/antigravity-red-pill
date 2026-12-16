@@ -34,6 +34,25 @@ def test_sin_nada_que_contar_devuelve_vacio():
 	assert _failure_detail({"returncode": 1}) == ""
 
 
+def test_stderr_largo_conserva_el_motivo_del_final():
+	"""El ruido va delante (aviso HF + progreso con `\\r`); el motivo, detrás."""
+	ruido = "Warning: You are sending unauthenticated requests to the HF Hub. " * 6
+	progreso = "\rLoading weights:   0%|          | 0/73 [00:00<?, ?it/s]\r" * 3
+	motivo = "[HUBS] summary 3451 > hard limit 3000 en work_memories:ses_x (+451 chars); no se escribe"
+	result = {"returncode": 1, "stderr": ruido + progreso + motivo + "\n"}
+	detail = _failure_detail(result)
+	assert detail.endswith("no se escribe")
+	assert "HUBS" in detail
+	assert len(detail) <= 400
+
+
+def test_recorte_por_la_cola_lo_dice_con_elipsis():
+	detail = _failure_detail({"stderr": "x" * 500 + " MOTIVO"})
+	assert detail.startswith("…")
+	assert detail.endswith("MOTIVO")
+	assert len(detail) == 400
+
+
 @pytest.fixture(autouse=True)
 def silent_reports(monkeypatch):
 	monkeypatch.setattr("red_pill.core.queue_worker._report_job", lambda *a, **kw: None)

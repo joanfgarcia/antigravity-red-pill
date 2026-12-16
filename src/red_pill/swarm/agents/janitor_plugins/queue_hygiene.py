@@ -31,8 +31,9 @@ class QueueHygienePlugin(JanitorPlugin):
 			stale_processing_hours=plugin_cfg.get("stale_processing_hours", 24),
 		)
 		janitor.log(
-			f"[Janitor] Queue hygiene: {hygiene['completed_purged']} completed y {hygiene['frustrated_purged']} "
-			f"frustrated purgados, {hygiene['stuck_marked']} colgados marcados FRUSTRATED."
+			f"[Janitor] Queue hygiene: {hygiene['completed_purged']} completed, "
+			f"{hygiene.get('superseded_degraded_purged', 0)} degraded superseded y "
+			f"{hygiene['frustrated_purged']} frustrated purgados, {hygiene['stuck_marked']} colgados marcados FRUSTRATED."
 		)
 
 		if hygiene["stuck_marked"]:

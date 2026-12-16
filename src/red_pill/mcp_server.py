@@ -19,6 +19,7 @@ from mcp.server.stdio import stdio_server
 import red_pill.config as cfg
 from red_pill import __model__ as MODEL_NAME
 from red_pill import __version__ as CORE_VERSION
+from red_pill.chronicle_sources.policy import recall_label
 from red_pill.cli import switch_skin
 from red_pill.core.paths import get_config_dir, get_state_dir
 from red_pill.memory import MemoryManager
@@ -780,13 +781,195 @@ async def handle_recall(arguments: Dict[str, Any]):
 			status = f" (sim {sim:.2f} · util {float(score):.2f})"
 		if hit_id in below_ids:
 			status += " · insuficiente"
-		lines.append(f"- [{color}][Int: {intensity}] {payload.get('content', '')}{status}")
+		lines.append(f"- {recall_label(payload)}[{color}][Int: {intensity}] {payload.get('content', '')}{status}")
 		pointer = _hub_pointer({**payload, "_point_id": hit_id})
 		if pointer:
 			lines.append(pointer)
 	if not results:
 		lines.append("(sin resultados en el Búnker)")
+	if getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
+		# S-01b: el bloque copiable sustituye la lista plana de UUIDs y el
+		# `used_ids: []` (siempre vacío). El guard registra los candidatos de la
+		# sesión para que `mark_used` solo acepte lo que el modelo pudo ver.
+		from red_pill.core.rag_used import (
+			Candidate,
+			candidate_limit,
+			format_candidates,
+			handle_visibility,
+			scope_max_recalls,
+			scope_ttl_min,
+			session_handle,
+			session_key,
+		)
+		from red_pill.core.rag_used import (
+			registry as used_registry,
+		)
+
+		identity: Dict[str, Any] = {}
+		try:
+			identity = await _caller_session({})
+		except Exception as exc:
+			logger.debug(f"[recall] sin identidad para el guard: {exc}")
+		key = session_key(identity)
+		candidates = [
+			Candidate.from_payload(str(getattr(hit, "id", "")), collection, getattr(hit, "payload", {}) or {})
+			for hit in results
+			if str(getattr(hit, "id", "")) in above_ids
+		]
+		reg = used_registry()
+		reg.register(key, collection, candidates, ttl_min=scope_ttl_min(), max_recalls=scope_max_recalls())
+		# S-01b: el bloque enseña el conjunto de la SESIÓN, no solo el último
+		# recall. Un 4B que recuperó la convención en t4 debe poder declararla en
+		# t7 sin volver a adivinar el UUID (medido en Dokimé, trial 3: 3/3).
+		session_candidates = list(reg.candidates(key, collection, ttl_min=scope_ttl_min()).values())
+		lines.extend(
+			format_candidates(
+				session_candidates,
+				limit=candidate_limit(),
+				handle=session_handle(key),
+				show_handle=handle_visibility() in ("always", "debug"),
+			)
+		)
 	return [types.TextContent(type="text", text="\n".join(lines))]
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="mark_used",
+	description=(
+		"Mark recalled engrams as USED (F3): reinforce by use, not by exposure. "
+		"Only ids from THIS session's recall candidates; pass a literal quote per id "
+		"(`evidence`) and, when the task names a scope, the `target`. Does not touch "
+		"the forgetting ladder (recall_count/recall_stamps). Requires RAG_USED_SIGNAL_ENABLED."
+	),
+	schema={
+		"type": "object",
+		"properties": {
+			"collection": {
+				"type": "string",
+				"enum": ["work_memories", "social_memories", "story_memories", "directive_memories"],
+				"description": "Colección de los ids. Default: work_memories.",
+			},
+			"ids": {
+				"type": "array",
+				"items": {"type": "string"},
+				"description": "IDs del bloque `candidatos` de tus recalls de esta sesión.",
+			},
+			"evidence": {
+				"type": "object",
+				"description": "Cita literal por id: {uuid: 'texto del engrama que usaste'}. En strict es obligatoria.",
+				"additionalProperties": {"type": "string"},
+			},
+			"answer": {
+				"type": "string",
+				"description": "Texto de tu respuesta/plan. El servidor completa las memorias vigentes de `target` que cites y no listes en `ids`.",
+			},
+			"target": {
+				"type": "object",
+				"description": 'Filtro opcional de alcance: {campo: valor}, p. ej. {"project": "Helios"}. Se llama `target` (no `scope`) para no colisionar con el `scope` del recall.',
+				"additionalProperties": True,
+			},
+			"recall_handle": {
+				"type": "string",
+				"description": "Opcional: session_handle devuelto en un rechazo (auditoría; no es un bypass).",
+			},
+			"operator_confirmed": {
+				"type": "boolean",
+				"default": False,
+				"description": "Solo se honra si el canal de identidad tiene rol operator; el modelo no puede autoconfirmarse.",
+			},
+		},
+		"required": ["ids"],
+	},
+)
+async def handle_mark_used(arguments: Dict[str, Any]):
+	from red_pill.cli import get_collection
+	from red_pill.core.rag_used import (
+		UsedGuard,
+		guard_mode,
+		handle_visibility,
+		normalize_evidence,
+		session_handle,
+		session_key,
+	)
+	from red_pill.core.rag_used import (
+		registry as used_registry,
+	)
+
+	if not getattr(cfg, "RAG_USED_SIGNAL_ENABLED", False):
+		return [types.TextContent(type="text", text="[USED] signal disabled: set RAG_USED_SIGNAL_ENABLED=true.")]
+	ids = [str(i) for i in (arguments.get("ids") or [])]
+	if not ids:
+		return [types.TextContent(type="text", text="[ERROR] Missing 'ids' argument.")]
+	collection = get_collection(arguments.get("collection", "work"))
+	evidence = normalize_evidence(arguments.get("evidence"))
+	# `target`, no `scope`: el `scope` del payload es el enum del recall y el
+	# schema del padre lo valida antes de llegar aquí (medido en Dokimé: el
+	# modelo envió scope={project: Helios} y recibió "expected one of ...").
+	target = arguments.get("target") or {}
+	if not isinstance(target, dict):
+		target = {}
+
+	identity: Dict[str, Any] = {}
+	try:
+		identity = await _caller_session({})
+	except Exception as exc:
+		logger.debug(f"[mark_used] sin identidad para el guard: {exc}")
+	key = session_key(identity)
+	role = str(identity.get("role") or "task")
+	requested_confirmed = bool(arguments.get("operator_confirmed", False))
+	confirmed = requested_confirmed and role == "operator"
+	ignored_confirmation = requested_confirmed and not confirmed
+
+	mode = guard_mode()
+	guard = UsedGuard(mode=mode, registry_impl=used_registry())
+	completed: Dict[str, str] = {}
+	completed_added = 0
+	answer = str(arguments.get("answer") or "")
+	if answer and target:
+		# Compleción por cita: si el plan cita el sello de una memoria vigente
+		# de `target` que el modelo no listó, se declara igual. Sin `target` no
+		# se completa (no se inventa alcance); sin respuesta, no hay cita.
+		completed = guard.complete_from_answer(answer, session=key, collection=collection, scope=target)
+		completed_added = 0
+		for cid, seal in completed.items():
+			if cid not in ids:
+				ids.append(cid)
+				completed_added += 1
+			evidence.setdefault(cid, seal)
+	allowed, rejected = guard.validate(
+		ids=ids,
+		evidence=evidence,
+		scope=target,
+		session=key,
+		collection=collection,
+	)
+
+	def _run():
+		return MemoryManager().mark_used(collection, allowed, operator_confirmed=confirmed)
+
+	try:
+		updated = await asyncio.to_thread(_run)
+	except Exception as exc:
+		logger.error(f"mark_used failed: {exc}", exc_info=True)
+		return [types.TextContent(type="text", text=f"[USED] error: {exc}")]
+
+	parts = [f"[USED] {len(updated)}/{len(ids)} · {collection} · confirmed={confirmed} · refuerzo {'1.5×' if confirmed else '1.0×'}"]
+	if completed_added:
+		parts[0] += f" · completadas={completed_added}"
+	if ignored_confirmation:
+		parts[0] += f" · operator_confirmed_ignorado (rol={role})"
+	if mode == "advisory":
+		parts.append("[advisory] el guard no bloquea (solo test/dev)")
+	if rejected:
+		parts.append(f"rejected: {len(rejected)} id(s) no reforzados")
+		for item in rejected[:10]:
+			parts.append(f"- {item.render()}")
+		if len(rejected) > 10:
+			parts.append(f"- … {len(rejected) - 10} más")
+		if handle_visibility() in ("rejection", "debug"):
+			parts.append(f"session_handle={session_handle(key)} · corrige los ids y reintenta")
+	return [types.TextContent(type="text", text="\n".join(parts))]
 
 
 @registry.register_action(
@@ -1563,6 +1746,118 @@ async def handle_list_workspace_memory(arguments: Dict[str, Any]):
 
 	res = await asyncio.to_thread(_list)
 	return [types.TextContent(type="text", text=res)]
+
+
+_NAVIGATE_SCHEMA = {
+	"type": "object",
+	"properties": {
+		"workspace": {"type": "string", "description": "Registered workspace name or short alias (e.g. 'red-pill-sharing' or 'sharing')."},
+		"topic": {
+			"type": "string",
+			"description": "What the question is about (e.g. 'memento', 'olvido'). Used to pick the plan and the latest note.",
+		},
+		"plan": {"type": "string", "description": "Optional plan id or folder name when the topic is ambiguous (e.g. 'MEMENTO-CIERRE-OPERATIVO')."},
+		"format": {"type": "string", "enum": ["text", "json"], "default": "text", "description": "Human-readable receipt (default) or machine JSON."},
+	},
+	"required": ["workspace"],
+}
+
+
+def _resolve_navigate_workspace(workspace: str):
+	from red_pill.core import navigate as navigate_core
+	from red_pill.core import workspaces as ws_core
+
+	ws = ws_core.find_workspace(workspace)
+	if ws:
+		return ws
+	return navigate_core.resolve_workspace(workspace, ws_core.list_workspaces())
+
+
+async def _navigate_status(arguments: Dict[str, Any], *, with_diagnose: bool):
+	from red_pill.core import navigate as navigate_core
+	from red_pill.core import workspaces as ws_core
+
+	workspace = str(arguments.get("workspace") or "").strip()
+	if not workspace:
+		return [types.TextContent(type="text", text=_workspace_lookup_error(workspace))]
+	ws = _resolve_navigate_workspace(workspace)
+	if not ws:
+		return [types.TextContent(type="text", text=_workspace_lookup_error(workspace))]
+	memory_dir = ws.get_memory_path
+	if not memory_dir:
+		return [types.TextContent(type="text", text=f"[ERROR] Memory serving is disabled for workspace '{ws.name}'.")]
+
+	topic = str(arguments.get("topic") or "").strip()
+	plan_query = str(arguments.get("plan") or "").strip()
+	fmt = str(arguments.get("format") or "text").strip().lower()
+	agent_core = Path(ws_core.agent_core_dir())
+
+	diagnose = None
+	limbo = None
+	usage = None
+	if with_diagnose:
+		from red_pill.core import limbo as limbo_core
+		from red_pill.core import usage as usage_core
+
+		diagnose = await asyncio.to_thread(navigate_core.diagnose_bank, Path(PROJECT_ROOT), GET_PYTHON())
+		# Un solo MemoryManager para los dos barridos: limbo y uso leen la misma
+		# banca y no tiene sentido cargar dos veces motores y cliente Qdrant.
+		try:
+			bank = MemoryManager()
+		except Exception as exc:  # sin banca, los dos reportes fallan visiblemente
+			bank = None
+			memory_error = f"{type(exc).__name__}: {exc}"
+			limbo = {"error": memory_error}
+			usage = {"error": memory_error}
+		if bank is not None:
+			try:
+				limbo = await asyncio.to_thread(limbo_core.scan, bank)
+			except Exception as exc:  # el limbo no puede tumbar `status`
+				limbo = {"error": f"{type(exc).__name__}: {exc}"}
+			try:
+				usage = await asyncio.to_thread(usage_core.scan, bank)
+			except Exception as exc:  # el panel de uso tampoco
+				usage = {"error": f"{type(exc).__name__}: {exc}"}
+
+	data = await asyncio.to_thread(
+		navigate_core.build_status,
+		workspace=ws.name,
+		root=Path(ws.root),
+		memory_dir=Path(memory_dir),
+		agent_core=agent_core,
+		topic=topic,
+		plan_query=plan_query,
+		focus=navigate_core.STATUS_FOCUS if with_diagnose else (),
+		diagnose=diagnose,
+		limbo=limbo,
+		usage=usage,
+	)
+	if plan_query and not data.get("plan"):
+		hint = ", ".join(navigate_core.list_live_plans(agent_core)) or "(ninguno)"
+		return [types.TextContent(type="text", text=f"[ERROR] Plan '{plan_query}' not found among live plans. Live: {hint}.")]
+	if fmt == "json":
+		return [types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, indent=2))]
+	return [types.TextContent(type="text", text=navigate_core.render_status(data))]
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="navigate",
+	description="Symbolic navigation of a workspace: MEMORY.md map, active snapshot, live plan and latest dated note (pointers, no diagnosis). Read-only. Use it BEFORE grep/read when the question is WHERE something lives.",
+	schema=_NAVIGATE_SCHEMA,
+)
+async def handle_navigate(arguments: Dict[str, Any]):
+	return await _navigate_status(arguments, with_diagnose=False)
+
+
+@registry.register_action(
+	parent="bunker_memory_api",
+	action="status",
+	description="Reconcile current state in one call: navigation map + latest dated note + live plan + memento_diagnose --bank + limbo report + usage panel + source receipt. Read-only. Use it BEFORE grep/read when the question is HOW THINGS STAND.",
+	schema=_NAVIGATE_SCHEMA,
+)
+async def handle_navigate_status(arguments: Dict[str, Any]):
+	return await _navigate_status(arguments, with_diagnose=True)
 
 
 @registry.register_action(

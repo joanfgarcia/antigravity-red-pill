@@ -234,9 +234,14 @@ class SipInferenceProvider(BaseInferenceProvider):
 		try:
 			data = json.loads(raw_resp)
 			return str(data["choices"][0]["message"]["content"])
-		except (KeyError, IndexError, json.JSONDecodeError) as e:
-			print(f"[SIP DEBUG] KeyError or parse error: {e}. Raw response: {raw_resp[:1000]}")
-			raise e
+		except (KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
+			# El daemon responde 503/400 con {"error": ...} cuando no puede
+			# cargar el modelo (p.ej. VRAM). Antes se filtraba el KeyError
+			# 'choices' y el llamante no podía distinguir «no hubo respuesta»
+			# de «respuesta inservible». El tipo es la frontera (2026-12-05).
+			detail = raw_resp[:1000]
+			logger.error(f"[SIP] generate sin choices (HTTP {response.status}, {e}): {detail}")
+			raise SipInferenceError(f"SIP generate failed (HTTP {response.status}): {detail}") from e
 
 	def chat(self, messages, *, tools=None, tool_choice=None, temperature=0.3, max_tokens=1024, response_format=None, timeout=600):
 		"""Full chat call returning the assistant MESSAGE dict (incl. tool_calls).

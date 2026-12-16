@@ -39,8 +39,9 @@ decisiones abiertas + ítems `blocked`/`paused` con su `reason`. Es **generado**
 (no se mantiene a mano): regenéralo tras cambios relevantes.
 
 ```
-python3 planner/tools/state.py            # STATE.md a stdout
-python3 planner/tools/state.py -o STATE.md
+python3 planner/tools/state.py              # STATE.md a stdout
+python3 planner/tools/state.py -o STATE.md  # lo regenera
+python3 planner/tools/state.py --check      # exit 1 si STATE.md está desfasado (ignora la fecha)
 ```
 
 ## `families.py` — índice de familias de `design/`
@@ -73,11 +74,38 @@ python3 planner/tools/links.py --update-baseline    # acepta las refs rotas actu
 La **baseline** (`.links_baseline`) es **estado del puesto**, no germen: no se
 siembra; se genera con `--update-baseline`.
 
-## `hooks/pre-commit` — aviso de refs rotas nuevas
+## `desk.py` — mecánica determinista (RECIPE-001)
 
-Hook de git que corre `links.py --check` en cada commit. **Warn-only** por defecto
-(respeta el ethos "backup, no control estricto"); `LINKS_STRICT=1` o
-`git config redpill.linksStrict true` lo vuelve bloqueante.
+El CLI **no decide**: ejecuta lo que el agente ya decidió con su receta delante.
+Verbos idempotentes, con `--dry-run` y `--json`:
+
+```
+python3 planner/tools/desk.py new idea <ID> --title "..."   # plantilla + frontmatter
+python3 planner/tools/desk.py status <ruta|ID> <status> [--reason "..."] [--evidence "..."]
+python3 planner/tools/desk.py sync                          # regenera STATE.md y los INDEX
+python3 planner/tools/desk.py check                         # decisions + links + state + recipes-index
+```
+
+`new` crea `idea|research|design|pending|in_progress|recipe` sin colisión de ID.
+`status` aplica gates mecánicos (`ratified` exige 0 decisiones `open` ≥ medium
++ IC con sus campos; `paused`/`blocked` exigen `reason`; `archived` exige motivo
+y evidencia; `pending`→`in-progress` mueve la cola; archivar mueve a
+`archive/<project>/`). Actualiza `updated` y conserva el resto del frontmatter.
+
+## `recipes/` — hogar de recetas (RECIPE-001)
+
+Las recetas viven en `planner/recipes/<slug>.md`; el índice perezoso
+`planner/recipes/INDEX.md` (disparadores, anti-casos, status, verificación) lo
+regenera `desk.py sync`. Solo `active` se ofrece; `draft` espera evidencia y
+`deprecated`/`superseded` quedan como trazabilidad. El cuerpo de la receta se
+lee solo cuando el trigger aplica.
+
+## `hooks/pre-commit` — avisos de refs rotas y STATE.md desfasado
+
+Hook de git que corre `links.py --check` y `state.py --check` en cada commit.
+**Warn-only** por defecto (respeta el ethos "backup, no control estricto");
+`LINKS_STRICT=1` / `STATE_STRICT=1` (o `git config redpill.linksStrict true` /
+`redpill.stateStrict true`) los vuelven bloqueantes.
 
 Instalación (idempotente, fija `core.hooksPath=planner/tools/hooks`):
 

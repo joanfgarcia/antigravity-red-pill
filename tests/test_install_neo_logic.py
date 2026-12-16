@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 INSTALL_SCRIPT = Path(__file__).parent.parent / "scripts" / "install_neo.sh"
+UPGRADE_SCRIPT = Path(__file__).parent.parent / "scripts" / "upgrade.sh"
 
 
 class TestChangeSkinLogic:
@@ -114,3 +115,22 @@ class TestInstallScriptSyntax:
 		# If use_line is found before init_line, the variable is used before init
 		if use_line is not None:
 			assert init_line < use_line, f"SKIP_BOOTSTRAP used at line {use_line} before initialization at line {init_line}"
+
+	def test_install_runs_desk_scaffold(self):
+		"""Install must refresh the desk from seeds/desk."""
+		content = INSTALL_SCRIPT.read_text()
+		assert "scripts/scaffold_desk.sh" in content
+		assert "AGENT_CORE_DIR=" in content
+
+
+class TestUpgradeScript:
+	"""update path (upgrade.sh) must also refresh the desk scaffold."""
+
+	def test_upgrade_script_bash_syntax_check(self):
+		result = subprocess.run(["bash", "-n", str(UPGRADE_SCRIPT)], capture_output=True, text=True, timeout=10)
+		assert result.returncode == 0, f"Syntax errors in upgrade.sh: {result.stderr}"
+
+	def test_upgrade_runs_desk_scaffold(self):
+		content = UPGRADE_SCRIPT.read_text()
+		assert "scripts/scaffold_desk.sh" in content
+		assert "REPO_ROOT=\"$REPO_ROOT\" AGENT_CORE_DIR=" in content

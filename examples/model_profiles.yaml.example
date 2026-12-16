@@ -527,3 +527,4 @@ profiles:
     device_fallback: ["npu", "cpu"]
     temperature: 0.3
     capabilities: ["logic", "npu", "xdna-poc"]
+

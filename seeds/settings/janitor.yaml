@@ -1,5 +1,13 @@
 # Configuración global de tareas del Janitor Minion
 plugins:
+  # Refresco programado de modelos HF (única vía que habla con el Hub: el
+  # proceso normal corre con HF_OFFLINE=1). Cadencia propia, independiente del
+  # timer diario del Janitor. `auto` descarga; `notify` solo avisa (ver
+  # seeds/settings/hf_models.yaml).
+  hf_model_refresh:
+    enabled: true
+    interval_days: 7
+    timeout_s: 180
   events_db_purge:
     enabled: true
     days_to_keep: 7

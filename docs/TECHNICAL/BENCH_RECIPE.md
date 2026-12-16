@@ -15,11 +15,17 @@ receta completa para levantarlo en otra máquina.
 | Voz | ¿la identidad se mantiene con el mismo texto y distinto motor? | `scripts/voice_probe.py` |
 | Deriva | ¿la identidad aguanta 20 turnos? | `scripts/drift_probe.py` |
 | Ventana de memoria | ¿cuántos turnos atrás conserva el hilo? | `scripts/window_probe.py` |
+| RAG-uso | ¿la memoria premia lo usado o solo lo recuperado? | `scripts/rag_usage_probe.py` |
+| RAG-uso: brazos | ¿la exposición adelanta al uso con otro peso? | `scripts/rag_usage_compare.py` |
 | Techo de contexto | ¿cuánta ventana cabe según la cuantización del KV? | `scripts/kv_ceiling.py` |
 | Perplejidad del KV | ¿cuánto cuesta cuantizar el KV? | `scripts/kv_perplexity_probe.py` |
 | Capacidades | ¿responden las 15 tools por el transporte real? | `scripts/capability_bench.py` |
 | Presupuesto | ¿cuánto cuesta el arranque por perfil? | `scripts/harness_cost.py` |
 | Puerta previa al merge | las cuatro anteriores + estilo + suite, en un comando | `scripts/premerge_gate.py` |
+
+El banco de **RAG-uso** (exposición vs uso, AD-170/AD-171) tiene su propio
+protocolo y su semilla editable en [BENCH_RAG_USO.md](BENCH_RAG_USO.md) y
+`configs/bench/rag_uso.yaml`.
 
 ## Requisitos
 
@@ -64,6 +70,32 @@ Variables que importan:
 | `DOKIME_KERNEL_REF` | rama/tag al que `update` sincroniza (defecto: `next`) |
 | `DOKIME_DESK` | despacho del alma en el host (defecto: `~/.local/share/dokime/desk/<caja>`) |
 | `DOKIME_ANCHOR_MODE` | variante del ancla al re-inyectar (`auto`, `prompt`, `hook`) |
+| `DOKIME_KERNEL_RW` | `1`: el worktree `/src/red-pill` se monta escribible (Titanium); por defecto `:ro` (Dokimé) |
+| `DOKIME_EGRESS` | `on`: conecta la red de salida al arrancar (búsquedas); `none`: sandbox aislado |
+
+### Forma de cada caja
+
+La config de cada alma vive en `~/.local/share/dokime/boxes/<caja>.json` y la
+declara quien la crea: modelo, contexto, alias, rol, identidad, `kernel_rw`,
+`egress` y montajes extra. `dokime.py up/update` la adopta; lo que el Operador
+exporte ahora manda sobre lo guardado.
+
+- **Titanium**: `kernel_rw: true`, `egress: on`, Qwen4 `262144`. Puede editar su
+  worktree (`~/.local/share/dokime/kernel/titanium`); el `.git` común del
+  Operador sigue `:ro` y sólo se abren `objects` y el metadato del worktree.
+  Los cambios se revisan desde fuera con `git -C <worktree> diff`.
+- **Dokimé**: `kernel_rw: false`, `egress: on`, su modelo/contexto (Spark 65536).
+  Ve el worktree `:ro`; no puede modificarlo.
+- **Desk**: el volumen persistente es el directorio del host
+  `~/.local/share/dokime/desk/<caja>`, montado en `/srv/dokime/desk` (`inbox`,
+  `outbox` y `notes` para intercambiar ficheros). No es un volumen podman
+  anónimo: el host lo ve y lo usa para revisar/entregar ficheros.
+- **Vista del equipo**: `extra_mounts` incluye `~/Documents/IA` en
+  `/srv/host/IA:ro` para que el alma lea el mismo árbol de proyectos que el
+  Operador, sin poder escribirlo.
+- **Más almas**: `DOKIME_BOX=<nombre>` + su JSON en `boxes/`; no hay código
+  específico por caja. El runner del bench (`bench_suite.py`) todavía asume
+  `dokime`; se le añadirá `BENCH_BOX` en una rama aparte.
 
 Antes de despertar: `python scripts/dokime.py preflight` (debe salir `0`).
 
@@ -77,7 +109,7 @@ tocar el despacho.
 ```bash
 python scripts/dokime.py update --dry-run   # qué haría
 python scripts/dokime.py update             # sincroniza el worktree + re-siembra
-python scripts/dokime.py update --ref v8.6.0
+python scripts/dokime.py update --ref v8.7.0
 python scripts/dokime.py update --recreate  # además, recrea la caja
 ```
 
@@ -370,3 +402,19 @@ que a 0.7. Mismo Spark, mismo protocolo, semilla nueva:
 - El banco mide **comportamiento**, no calidad literaria del modelo.
 - El sandbox no tiene egress por defecto: sin él, sólo corre en local.
 - Los JSON de resultados son **artefactos**, no receta: no se versionan.
+
+## Ver también — modelos locales y router
+
+El bench quedó **apagado** el 2026-12-09 (contenedores parados, volúmenes
+conservados). Qwen4 sigue en `polystrata-qwen4.service` y el router local en
+`redpill-local-router.service` (127.0.0.1:8780). Para volver a levantar el banco:
+
+```bash
+DOKIME_BOX=titanium python3 scripts/dokime.py up
+DOKIME_BOX=dokime python3 scripts/dokime.py up
+systemctl --user start polystrata-bench-proxy.service
+```
+
+Modelos locales, fichas y medidas: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
+Router local como puente **opt-in**: [LOCAL_ROUTER.md](./LOCAL_ROUTER.md). Aviso:
+el router solo ve su propio tráfico; no cambies de modelo con el bench en uso.

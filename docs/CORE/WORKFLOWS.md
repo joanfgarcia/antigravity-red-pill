@@ -285,6 +285,8 @@ git status --short | grep -E "^[AM].*\.(json|log|md)" | grep -v docs/
 [ ] Tests: all pass (xfail documented, integration skips acceptable)
 [ ] Coverage: gate in pyproject.toml met
 [ ] CHANGELOG: entry present for this version
+[ ] Deprecations: docs/CORE/DEPRECATIONS.md sin filas con `Remove in` <= versión
+    (tests/test_deprecations.py lo bloquea); lo retirado movido a `Removed`
 [ ] No runtime artifacts committed (SOVEREIGNTY_PROOF.json, *.log, etc.)
 [ ] No hardcoded local paths (~/...) in src/
 [ ] docs/README.md updated if docs files were added/removed
@@ -328,6 +330,12 @@ git push origin --delete next
 # 8. Tag the release commit on main
 git tag vX.Y.Z -m "Release X.Y.Z"
 git push origin vX.Y.Z
+
+# 9. Refresh the PROTOCOL VERSION engram in the Bünker
+#    `bunker update` does this at step 3.5, but a dev host lives on the working
+#    tree and never runs it: without this step the engram keeps announcing the
+#    previous version and the awakening reports the mismatch on every wake.
+uv run python -m red_pill.bunker_lifecycle
 ```
 
 ### Release checklist
@@ -338,6 +346,7 @@ git push origin vX.Y.Z
 [ ] next deleted (local + remote) — next cycle recreates it from main
 [ ] Tag vX.Y.Z created and pushed
 [ ] GitHub release created (optional but recommended)
+[ ] PROTOCOL VERSION engram refreshed (python -m red_pill.bunker_lifecycle)
 ```
 
 > Never `git checkout main && git merge --no-ff && git push origin main`: the `pre-push` hook

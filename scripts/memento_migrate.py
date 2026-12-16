@@ -212,14 +212,38 @@ def _has_raw_file(session_dir: Path) -> bool:
 
 
 def _find_pending(
-	registry: Any, plugins: List[Any], force_all: bool, force_missing_raw: bool = False, root: Optional[Path] = None
+	registry: Any,
+	plugins: List[Any],
+	force_all: bool,
+	force_missing_raw: bool = False,
+	root: Optional[Path] = None,
+	since: Optional[str] = None,
+	record_ghosts: bool = True,
+	force_ids: Optional[List[str]] = None,
 ) -> List[Tuple[Any, str, str, int]]:
 	"""[(plugin, conversation_id, qualified_session_id, step_count)] pendientes de render.
 
 	`force_missing_raw`: re-renderiza las sesiones ya registradas que **no tienen
 	`raw/`**. Son las que se renderizaron antes de que existiera la copia verbatim:
 	sin raw no hay red, y el raw es la base para regenerarlo todo (2026-11-02).
+
+	`since` (YYYY-MM-DD): re-renderiza además las sesiones ya registradas creadas
+	desde esa fecha, aunque su `step_count` no haya cambiado. Es la ventana de
+	recuperación cuando el adaptador de una fuente se arregla a posteriori.
+
+	MEM-014: las sesiones marcadas `ingest: skip` no entran; `decide()` deja el
+	fantasma (provider, sesión, fingerprint) una vez por pase.
 	"""
+	from red_pill.chronicle_sources import policy as ingest_policy
+
+	_forced = {str(x).strip() for x in (force_ids or []) if str(x).strip()}
+
+	def _is_forced(cid: str, session_id: str) -> bool:
+		if not _forced:
+			return False
+		plain = session_id.split(":", 1)[1] if ":" in session_id else session_id
+		return session_id in _forced or cid in _forced or plain in _forced
+
 	pending = []
 	for plugin in plugins:
 		try:
@@ -230,11 +254,35 @@ def _find_pending(
 		known = registry.sessions_of(plugin.name)
 		for cid, step_count in discovered:
 			session_id = plugin.qualify(cid)
+			_policy_id = getattr(plugin, "policy_id", None)
+			pol = ingest_policy.decide(
+				plugin.name,
+				_policy_id(cid) if callable(_policy_id) else cid,
+				fingerprint=str(step_count),
+				ghost=record_ghosts,
+			)
+			if pol.ingest == "skip":
+				logger.info(f"[{plugin.name}] {cid}: skip declarado (session_kind={pol.kind}) — fantasma, sin render.")
+				continue
 			entry = known.get(session_id)
 			missing_raw = False
 			if force_missing_raw and root is not None and entry and entry.get("dir"):
 				missing_raw = not _has_raw_file(Path(root) / str(entry["dir"]))
-			if force_all or missing_raw or entry is None or step_count > int(entry.get("step_count") or -1):
+			in_window = bool(since) and entry is not None and str(entry.get("created_at") or "")[:10] >= since
+			# Cambio de política = re-render con el marco nuevo (p. ej. una sesión
+			# de banco que se renderizó como chat antes de marcarse). Sin esto, la
+			# marca no tendría efecto sobre lo ya ingestado.
+			recorded_ingest = (entry or {}).get("ingest") or "full"
+			policy_changed = entry is not None and recorded_ingest != pol.ingest
+			if (
+				force_all
+				or missing_raw
+				or in_window
+				or policy_changed
+				or _is_forced(cid, session_id)
+				or entry is None
+				or step_count > int(entry.get("step_count") or -1)
+			):
 				pending.append((plugin, cid, session_id, step_count))
 	return pending
 
@@ -334,7 +382,23 @@ def _regenerate_from_raw(root: Path, registry: Any, split_max_messages: int, spl
 			if plugin is None or raw_file is None:
 				failed += 1
 				continue
-			messages = plugin.load_raw(raw_file)
+			# MEM-014: la política también manda al re-sintetizar desde raw. Sin esto,
+			# un `--from-raw` resucitaría la conversación de una sesión `skip` y
+			# volvería a destilar un banco como diálogo.
+			from red_pill.chronicle_sources import policy as ingest_policy
+
+			_pid = getattr(plugin, "policy_id", None)
+			_cid = meta.get("conversation_id") or meta.get("session_id") or ""
+			_pol_sid = _pid(_cid) if callable(_pid) else _cid
+			pol = ingest_policy.get_policy(plugin.name, _pol_sid)
+			if pol.ingest == "skip":
+				logger.info(f"[{plugin.name}] {_pol_sid}: skip declarado — no se regenera desde raw.")
+				continue
+			messages = (
+				ingest_policy.artifact_messages(pol, provider=plugin.name, session_id=_pol_sid)
+				if pol.ingest == "artifacts"
+				else plugin.load_raw(raw_file)
+			)
 			if not messages:
 				failed += 1
 				continue
@@ -368,6 +432,8 @@ def _regenerate_from_raw(root: Path, registry: Any, split_max_messages: int, spl
 					"body_chars": rendered.body_chars,
 					"has_splits": rendered.has_splits,
 					"memento_hash": rendered.memento_hash,
+					"ingest": pol.ingest,
+					"policy_id": _pol_sid,
 					"reconstructed": False,
 				},
 			)
@@ -440,6 +506,18 @@ def main() -> None:
 		help="Solo comprueba: sale con 1 si alguna sesión registrada con dir no tiene copia de raw",
 	)
 	parser.add_argument("--source", action="append", default=[], help="Limit to a specific source (repeatable)")
+	parser.add_argument(
+		"--session",
+		action="append",
+		default=[],
+		metavar="SOURCE:ID",
+		help="Fuerza el render de UNA sesión concreta (SOURCE:ID, id o uuid; repetible)",
+	)
+	parser.add_argument(
+		"--since",
+		metavar="YYYY-MM-DD",
+		help="Re-renderiza también las sesiones ya registradas creadas desde esa fecha (ventana de recuperación)",
+	)
 	parser.add_argument("--cata", action="store_true", help="Print the Q8 calibration report (markdown) and exit")
 	parser.add_argument(
 		"--from-raw",
@@ -477,7 +555,16 @@ def main() -> None:
 		return
 
 	root = get_memento_root()
-	pending = _find_pending(registry, plugins, force_all=args.all, force_missing_raw=args.backfill_raw, root=root)
+	pending = _find_pending(
+		registry,
+		plugins,
+		force_all=args.all,
+		force_missing_raw=args.backfill_raw,
+		root=root,
+		since=args.since,
+		record_ghosts=not args.dry_run,
+		force_ids=args.session,
+	)
 	per_source = Counter(plugin.name for plugin, _cid, _sid, _steps in pending)
 	summary = ", ".join(f"{name}={count}" for name, count in sorted(per_source.items())) or "nada pendiente"
 	logger.info(f"Memento root: {root} — pending: {summary}")
@@ -519,15 +606,24 @@ def main() -> None:
 
 	for plugin, cid, session_id, step_count in pending:
 		reconstructed = False
-		try:
-			messages = plugin.load(cid)
-		except Exception as e:
-			# Prioridad §5.1: store vivo > raw/ (verbatim). Sin ambos, se omite.
-			messages = _load_from_raw(root, registry, plugin, session_id)
-			if messages is None:
-				logger.warning(f"[{plugin.name}] load({cid}) failed ({e}); sin store ni raw/ — se omite.")
-			else:
-				logger.info(f"[{plugin.name}] load({cid}) failed; re-rendered from raw/ backup.")
+		from red_pill.chronicle_sources import policy as ingest_policy
+
+		_policy_id = getattr(plugin, "policy_id", None)
+		_pol_sid = _policy_id(cid) if callable(_policy_id) else cid
+		pol = ingest_policy.get_policy(plugin.name, _pol_sid)
+		artifact_mode = pol.ingest == "artifacts"
+		if artifact_mode:
+			messages = ingest_policy.artifact_messages(pol, provider=plugin.name, session_id=_pol_sid)
+		else:
+			try:
+				messages = plugin.load(cid)
+			except Exception as e:
+				# Prioridad §5.1: store vivo > raw/ (verbatim). Sin ambos, se omite.
+				messages = _load_from_raw(root, registry, plugin, session_id)
+				if messages is None:
+					logger.warning(f"[{plugin.name}] load({cid}) failed ({e}); sin store ni raw/ — se omite.")
+				else:
+					logger.info(f"[{plugin.name}] load({cid}) failed; re-rendered from raw/ backup.")
 
 		if not messages:
 			# Sin mensajes útiles también se registra (sin dir): no reintentar cada noche
@@ -555,7 +651,7 @@ def main() -> None:
 		# Fuera de la cabecera de index.md a propósito: una línea más desplazaría los
 		# rangos `#lA-B` que las notas ascendidas usan para el recall híbrido.
 		models = plugin.models_of(cid)
-		if raw_enabled and not reconstructed:
+		if raw_enabled and not reconstructed and not artifact_mode:
 			_export_raw(plugin, cid, session_id, step_count, workspace, session_dir, now, models)
 		registry.upsert(
 			plugin.name,
@@ -570,6 +666,8 @@ def main() -> None:
 				"body_chars": rendered.body_chars,
 				"has_splits": rendered.has_splits,
 				"memento_hash": rendered.memento_hash,
+				"ingest": pol.ingest,
+				"policy_id": _pol_sid,
 				"reconstructed": reconstructed,
 				# Vacío = la fuente no lo sabe (o falló el store): no pisar lo que hubiera.
 				**({"models": models} if models else {}),

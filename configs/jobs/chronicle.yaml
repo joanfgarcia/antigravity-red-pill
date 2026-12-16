@@ -18,6 +18,7 @@
 source: dag_job
 priority: 7
 title: Chronicle diario (ingesta de trayectorias)
+description: "Crónica diaria de Memento: render delta, destilado, anotación por partes y títulos."
 mission_id: chronicle-daily
 nightly_exempt: true
 control:
@@ -26,6 +27,10 @@ control:
   # no los ~4,3 min del pipeline que truncaba: con 85 min solo cabían 5-6
   # sesiones. Con 180 caben ~11-12 y el nightly (cap 600) lo absorbe. Las hojas
   # que no entren siguen quedando `deferred` y vuelven por stale-first.
+  # OJO: el techo se lee por COMPUESTO; aquí aplica cuando `chronicle` va
+  # incrustado en `nightly` (DagRefStageType lo lleva al compound). Lanzado
+  # suelto no hay compound y esta clave no lo acota. Para drenar sin techo a
+  # propósito: `configs/jobs/memento_drain.yaml`.
   deadline_minutes: 180
 manifest:
   workdir: .

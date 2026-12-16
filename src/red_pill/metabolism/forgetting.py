@@ -182,6 +182,15 @@ def active_days_between(days: List[float], since: float, now: Optional[float] = 
 	return max(0, hi - lo)
 
 
+def read_active_day_clock() -> Optional[Dict[str, Any]]:
+	"""Lectura PURA del reloj: no lo siembra ni lo avanza.
+
+	`active_day_clock()` es la ruta de la escalera (puede escribir el estado).
+	Un diagnóstico read-only no debe mover el reloj por el hecho de mirar.
+	"""
+	return _read_state()
+
+
 def _window_start(days: List[float], window: int, now: float) -> float:
 	"""Instante de la ventana de `window` días activos hacia atrás."""
 	if not days:
@@ -244,6 +253,11 @@ def _since_days(payload: Dict[str, Any], clock: Dict[str, Any], now: float) -> i
 	grace = max(0, epoch - int(started if started is not None else epoch))
 	real_since = active_days_between(days, last, now) if days else grace
 	return min(real_since, grace)
+
+
+def since_active_days(payload: Dict[str, Any], clock: Dict[str, Any], now: Optional[float] = None) -> int:
+	"""Versión pública de la magnitud que decide: días activos sin usar."""
+	return _since_days(payload, clock, time.time() if now is None else now)
 
 
 def classify(

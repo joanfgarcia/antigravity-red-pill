@@ -88,6 +88,23 @@ def test_chat_aflora_el_error_del_daemon(tmp_path):
 	assert "HTTP 400" in str(exc.value) and "K1" in str(exc.value)
 
 
+def test_generate_aflora_el_503_del_daemon(tmp_path):
+	"""Regresión 2026-12-05: un 503 por VRAM se filtraba como KeyError 'choices'.
+
+	`generate` debe lanzar el error tipado con el status y el cuerpo, para que
+	el distiller lo clasifique como transitorio (`llm_unavailable`) y no como
+	una salida inválida del modelo.
+	"""
+	sock = str(tmp_path / "sip.sock")
+	_serve_once(
+		sock,
+		503,
+		'{"error":"No usable device in [\'gpu\']: VRAM insuficiente para \'k2_horizon_7b\'"}',
+	)
+	with pytest.raises(SipInferenceError, match="HTTP 503.*VRAM insuficiente"):
+		SipInferenceProvider(socket_path=sock).generate("hi", task="hub", timeout=5)
+
+
 def test_chat_respuesta_no_json_es_error_claro(tmp_path):
 	sock = str(tmp_path / "sip.sock")
 	_serve_once(sock, 502, "Bad Gateway")

@@ -17,6 +17,22 @@ This document catalogs the utility scripts found in the `scripts/` directory. Th
 ### `bitnet_sovereign_bench.py`
 **Purpose:** Experimental benchmarking suite for 1.58-bit ternary models.
 
+## 🧭 Inferencia local y routing
+
+### `local_router.py`
+**Purpose:** Router OpenAI-compatible **opt-in** (puente local) en `127.0.0.1:8780` delante de
+unidades systemd. El cliente elige modelo por `model`; si no
+está cargado, el router para el actual (solo en idle), arranca el pedido y
+espera a que responda. `GET /v1/models` publica el catálogo completo y
+`GET /status` el modelo activo, las peticiones en vuelo y `last_switch_ms`.
+Pasa SSE sin bufferizar; `409 model_busy` si hay una generación en curso y
+`502/504` si el arranque falla o tarda. **No** hiberna: cambiar de modelo mata
+la KV del anterior. Config en `~/.config/red-pill/local_router.json` (no se
+versiona), unidad `redpill-local-router.service`, tests `tests/test_local_router.py`.
+No ve el tráfico externo al puerto del modelo (bench): no conmutar con el bench
+en uso. Detalle operativo: [LOCAL_ROUTER.md](./LOCAL_ROUTER.md); fichas de los
+modelos: [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
+
 ## 🛠️ System Management & Installation
 
 ### `install_neo.sh`
@@ -24,6 +40,9 @@ This document catalogs the utility scripts found in the `scripts/` directory. Th
 
 ### `upgrade.sh`
 **Purpose:** Pulls the latest architectural changes and applies them securely.
+
+### `run_with_sleep_inhibit.sh`
+**Purpose:** Ejecuta un comando bajo `systemd-inhibit --what=sleep` si hay sesión activa; si polkit lo deniega (arranque en la pantalla de login, sin sesión de usuario), avisa por stderr y ejecuta el comando igual. Lo usa la unit `redpill-queue.service` que genera `schedule_pulse.py` para que la cola no muera en un boot sin login (AD-182). Tests: `tests/test_queue_sleep_inhibit.py`.
 
 ### `setup_torch.py`
 **Purpose:** Dynamically detects the host's CUDA/ROCm environment and installs the correct `torch` dependencies to maintain `BE_WATER` adaptability.
@@ -47,6 +66,9 @@ This document catalogs the utility scripts found in the `scripts/` directory. Th
 
 ### `chronicle_*.py`
 **Purpose:** (Histórico) `chronicle_daily.py`/`chronicle_distill.py` fueron **eliminados** en v8.0.0: la compresión/consolidación la hace el pase Memento + la ascensión. Ver `docs/TECHNICAL/OPERATIONS/SINGLE_WRITER_ROLLOUT.md`.
+
+### `memento_migrate.py` — render del delta del chronicle
+**Purpose:** Renderiza a `memento/` las sesiones nuevas de cada fuente (opencode, pi, claude_code, antigravity, memory_queue) y repara el raw (`--backfill-raw`). Idempotente por hash y reanudable. Palancas: `--since` (re-render de una ventana sin tocar el resto), `--source`, `--session` (una sesión, p. ej. tras marcarla) y `--from-raw`. Aplica `session_policy` en todas las fuentes: `skip` no entra (deja fantasma), `artifacts` sustituye el transcript por la nota de artefacto; el adaptador opencode v2 lee las partes de `session_part`. *AD-180*.
 
 ### `bank_janitor.py`
 **Purpose:** Mechanical hygiene of the per-workspace memory bank (`<ws>/.red-pill/memory/`, no LLM): archives `.md` files >90d unreferenced from `MEMORY.md` (canonical `@refs`), detects exact duplicates (sha256) and broken index refs, writes `bank_health.json` per workspace and emits a `memory_bank_bloat_<ws>` pain signal on threshold. Dry-run by default (`--apply` to archive; a bank without index only ever reports — `archive_suppressed_no_index`). Opt-in nightly timer via `schedule_pulse.py --with-bank-janitor` (03:30). Index convention: `@fichero.md` (see `skills/workspace-memory` §1b–§1d).

@@ -10,7 +10,9 @@ The system does not run 24/7. It breathes in cycles (Pulses) triggered by the OS
   - `journalctl --user -u redpill-wake.service -f`
   - `journalctl --user -u redpill-queue.service -f`
 
-> **⚠️ CRITICAL: Crontab & Virtual Environments**  
+> **Arranque sin login (AD-182):** `redpill-queue.service` usa `scripts/run_with_sleep_inhibit.sh`; si `systemd-inhibit` no puede inhibir el sueño (sin sesión activa de usuario), el worker ejecuta igual y lo avisa por stderr. Tras cambiar `schedule_pulse.py`, ejecutar `uv run python scripts/schedule_pulse.py` para regenerar la unit.
+
+> **⚠️ CRITICAL: Crontab & Virtual Environments**
 > If you are scheduling autonomous pulses via `cron`, remember that the cron daemon executes from the user's `$HOME` by default. Using `uv run python src/red_pill/swarm/autonomous_cron.py` directly will trigger `ModuleNotFoundError` (`dotenv`, `platformdirs`, etc.) because the virtual environment is not resolved.  
 > **Always** enforce the working directory in your crontab:  
 > `0 * * * * cd /path/to/project && /path/to/uv run src/red_pill/swarm/autonomous_cron.py`

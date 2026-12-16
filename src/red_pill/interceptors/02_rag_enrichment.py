@@ -1,6 +1,7 @@
 import logging
 
 import red_pill.config as cfg
+from red_pill.chronicle_sources.policy import recall_label
 from red_pill.interceptors.base import BaseInterceptorPlugin
 from red_pill.recall_abstention import passes_injection, similarity
 
@@ -45,7 +46,7 @@ class RagEnrichmentPlugin(BaseInterceptorPlugin):
 								continue
 							immune = bool(payload.get("immune")) or collection == "directive_memories"
 							if passes_injection(similarity(h), floor=floor, intent_threshold=intent, immune=immune):
-								results.append(str(content))
+								results.append(recall_label(payload) + str(content))
 					except Exception as e:
 						logger.warning(f"RAG search failed for {collection}: {e}")
 				return results

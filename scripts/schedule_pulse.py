@@ -50,6 +50,7 @@ TASK_NAME_QUEUE = "RedPill-Queue"
 # Scripts
 TRIGGER_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "trigger_pulse.py")
 TELEMETRY_SCRIPT = os.path.join(PROJECT_ROOT, "scripts", "bunker_telemetry.py")
+SLEEP_INHIBIT_WRAPPER = os.path.join(PROJECT_ROOT, "scripts", "run_with_sleep_inhibit.sh")
 
 # Recetas de los ciclos nocturnos: los timers de calendario ENCOLAN el job en la
 # cola central en vez de ejecutar el ciclo directamente — el runner serializa
@@ -123,11 +124,12 @@ def _install_linux(interval_hours: int, uv_path: str) -> None:
 	# 4. Queue (Worker) - 1m — memoria + driver jobs (Centralized Job Manager).
 	# systemd-inhibit: un step de GPU no debe morir por la suspensión automática
 	# del portátil (CUDA no la sobrevive); el lock se libera al terminar el run.
+	# El wrapper cae a ejecutar sin inhibidor si systemd-inhibit no puede (boot
+	# en la pantalla de login, sin sesión activa → antes la cola quedaba muerta).
 	# MemoryMax: OOM shield para steps pesados en el proceso del worker.
 	_write_systemd_unit(
 		"redpill-queue.service",
-		f"systemd-inhibit --what=sleep --who=red-pill --why='resumable job steps in flight' "
-		f"{uv_path} run python -m red_pill.core.queue_worker --oneshot",
+		f"/bin/bash {shlex.quote(SLEEP_INHIBIT_WRAPPER)} {shlex.quote(uv_path)} run python -m red_pill.core.queue_worker --oneshot",
 		"Red Pill Queue Worker (memory + resumable jobs)",
 		type="oneshot",
 		memory_max="10G",

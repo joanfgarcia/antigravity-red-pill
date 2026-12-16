@@ -17,9 +17,13 @@ These workspaces live in the **registry**: `~/.config/red-pill/workspaces.yaml`
 
 The **desk scaffold** (`seeds/desk/` → `AGENT_CORE_DIR`) is seeded on install —
 copy-if-absent: `FRONTMATTER_TEMPLATE.md`, `INDEX.md`, the `planner/` phase tree
-(ideas/research/design/pending/in_progress) and `planner/tools/panel.py`. It never
-overwrites what the operator already touched; convention updates travel in `seeds/desk/`
-and propagate on the next install.
+(ideas/research/design/pending/in_progress), `planner/recipes/` (hogar e índice) and
+`planner/tools/` (`panel.py`, `desk.py`, `decisions.py`, `state.py`, `links.py`).
+`desk.py` is the deterministic mechanics CLI for the desk (templates, status gates,
+queue/archive moves, sync and checks) and explains itself with no arguments or
+`--help`. It never overwrites what the operator already touched; convention updates
+travel in `seeds/desk/` and propagate on the next install or update (`red-pill bunker
+update`, `scripts/upgrade.sh`).
 
 ```yaml
 version: 1

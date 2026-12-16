@@ -88,6 +88,14 @@ class PiSourcePlugin(ChronicleSourcePlugin):
 		path = self._session_path(conversation_id)
 		return path.parent.name if path else None
 
+	def policy_id(self, conversation_id: str) -> str:
+		"""UUID del header: así vive la sesión en `session_registry` (MEM-014)."""
+		path = self._session_path(conversation_id)
+		if path is None:
+			return conversation_id
+		uuid = path.stem.rsplit("_", 1)[-1]
+		return uuid or conversation_id
+
 	def load(self, conversation_id: str) -> List[Dict[str, Any]]:
 		path = self._session_path(conversation_id)
 		if path is None:

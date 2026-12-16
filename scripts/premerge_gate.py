@@ -30,6 +30,7 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 SANDBOX = "dokime"
 GATEWAY_MIN_SAVING = 0.50
+MAX_FAILED_NAMES = 8
 
 
 def _run(cmd: List[str], env_prefix: List[str] | None = None, timeout: int = 2400) -> tuple[int, str]:
@@ -44,10 +45,27 @@ def gate_style() -> Dict[str, Any]:
 	return {"gate": "estilo", "ok": rc == 0, "detail": out.strip().splitlines()[-1] if out.strip() else ""}
 
 
+def _suite_detail(out: str) -> str:
+	"""Resumen de la suite; si es ROJO, nombra los tests que fallaron.
+
+	Sin el nombre, la puerta es ciega: el log del job solo guardaba la línea
+	`1 failed, 5433 passed…` y averiguar cuál era costaba reproducir la suite
+	entera (a5c7e39a, 8-dic).
+	"""
+	lines = out.strip().splitlines()
+	summary = [ln.strip() for ln in lines if re.search(r"\d+ (passed|failed)", ln)]
+	head = summary[-1] if summary else (lines[-1].strip() if lines else "")
+	failed = [ln.strip() for ln in lines if ln.startswith("FAILED ")]
+	if not failed:
+		return head
+	shown = failed[:MAX_FAILED_NAMES]
+	extra = f" (+{len(failed) - len(shown)} más)" if len(failed) > len(shown) else ""
+	return f"{head} · " + " ".join(shown) + extra
+
+
 def gate_suite() -> Dict[str, Any]:
 	rc, out = _run([sys.executable, "-m", "pytest", "tests/", "-q", "--timeout=300"], timeout=3600)
-	tail = [ln for ln in out.strip().splitlines() if re.search(r"\d+ (passed|failed)", ln)]
-	return {"gate": "suite", "ok": rc == 0, "detail": tail[-1] if tail else out.strip().splitlines()[-1:] or ""}
+	return {"gate": "suite", "ok": rc == 0, "detail": _suite_detail(out)}
 
 
 def gate_capabilities(allow_no_sandbox: bool, sandbox: str = SANDBOX) -> Dict[str, Any]:

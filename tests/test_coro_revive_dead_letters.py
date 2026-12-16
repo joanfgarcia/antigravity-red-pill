@@ -17,7 +17,8 @@ from red_pill.coro import mailbox
 
 _OUTBOX_DDL = (
 	"CREATE TABLE outbox (id INTEGER PRIMARY KEY, message_id TEXT, channel TEXT, channel_user_id TEXT, "
-	"cascade_id TEXT, payload TEXT, status TEXT, created_at TEXT, retries INTEGER, next_attempt_at REAL, deliver_after REAL)"
+	"cascade_id TEXT, payload TEXT, status TEXT, created_at TEXT, retries INTEGER, next_attempt_at REAL, deliver_after REAL, "
+	"sent_at TIMESTAMP, provider_message_id TEXT)"
 )
 _DEAD_DDL = (
 	"CREATE TABLE dead_letters (id INTEGER PRIMARY KEY, original_table TEXT, original_id INTEGER, channel TEXT, "

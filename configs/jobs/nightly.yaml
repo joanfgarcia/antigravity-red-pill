@@ -18,6 +18,7 @@
 source: dag_job
 priority: 8
 title: Ciclo nocturno (chronicle → sleep)
+description: "Ciclo nocturno unificado (03:00): chronicle y después sleep."
 mission_id: nightly-cycle
 nightly_exempt: true   # anti-deadlock: el ciclo no se auto-difiere entre unidades
 # Fase 0 del arbitraje de VRAM (2026-11-27): el desk (Dokimé) mantiene su propio

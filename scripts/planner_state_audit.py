@@ -37,6 +37,11 @@ from red_pill.core.awakening_channel import parse_frontmatter  # noqa: E402
 NEEDS_REASON = {"blocked", "paused"}
 IMPLEMENTATION_STATUSES = {"in-progress", "implemented", "closed", "archived"}
 NO_EVIDENCE_STATUSES = {"in-progress", "implemented", "closed"}
+# Documentos que son PRUEBA de trabajo, no trabajo pendiente: una cata `closed`
+# está terminada como documento, no como rama que haya que mergear. Sin este
+# filtro, cada artefacto del desk salía `unverified-closed` high y ahogaba lo
+# que sí pide revisión (10 fichas en la pasada del 2026-12-06).
+ARTIFACT_TYPES = {"audit", "note", "log", "index"}
 _ID_LIKE = re.compile(r"[A-Za-z].*[0-9]")
 _GENERIC_STEMS = {"readme", "index", "design", "descripcion", "notas", "notes"}
 # Prefijos de familia que no aportan identidad propia: `PLAN-CURATION-001` se
@@ -431,6 +436,8 @@ def audit(desk: Path, repos: list[Path], only: str | None = None, max_commits: i
 			continue
 		status = str(fm.get("status") or "").strip()
 		if not status:
+			continue
+		if str(fm.get("type") or "").strip().casefold() in ARTIFACT_TYPES:
 			continue
 		token = _token_for(doc, fm)
 		if only and token.casefold() != only.casefold():

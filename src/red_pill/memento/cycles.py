@@ -856,6 +856,38 @@ def part_done(
 		return False
 	if set(data.get("units") or []) != files or not data.get("input_hash"):
 		return False
+	# Un re-render puede cambiar el material sin cambiar las claves de unidad
+	# (mismo `index`, distinto contenido): la parte vieja hay que rehacerla. Sin
+	# esta comprobación `_ya_hecha` la daba por buena, nadie la re-anotaba y
+	# `close_from_parts` se bloqueaba por «unidad cambiada» para siempre
+	# (ventana abierta por el arreglo del adaptador opencode, 2026-12-14).
+	try:
+		from red_pill.memento.agentic.fragments import work_units
+
+		_ahora = {
+			u.key: "sha256:" + hashlib.sha256(str(u.content).encode("utf-8")).hexdigest()
+			for u in work_units(Path(root) / dir_rel)
+		}
+	except Exception:
+		_ahora = {}
+	_guardadas = {str(k): str(v) for k, v in (data.get("unit_hashes") or {}).items()}
+	_mapa_uh: Dict[str, str] = {}
+	if len(_guardadas) < len(files):
+		# Partes anteriores al contrato de `unit_hashes` (1-dic): la foto del
+		# render con el que se anotaron vive en `cycles.json`. Sin este respaldo
+		# una parte legacy se daba por hecha para siempre aunque el material
+		# hubiera cambiado, y `close_from_parts` la bloqueaba por «unidad
+		# cambiada» (ses_dd2a82, 1-dic → 2-dic). El contrato real es el hash de
+		# la parte; el mapa solo es respaldo para las unidades que no lo tienen.
+		try:
+			_mapa = json.loads((Path(root) / dir_rel / "cycles.json").read_text(encoding="utf-8"))
+			_mapa_uh = {str(k): str(v) for k, v in (_mapa.get("unit_hashes") or {}).items()}
+		except (OSError, json.JSONDecodeError):
+			_mapa_uh = {}
+	for unit in files:
+		ref = _guardadas.get(str(unit)) or _mapa_uh.get(str(unit))
+		if ref and _ahora and _ahora.get(str(unit)) != ref:
+			return False
 	if data.get("degraded") or data.get("failed_units"):
 		return False
 	# El motor y el prompt son PROCEDENCIA, no frescura: una parte anotada con

@@ -61,8 +61,14 @@ def _affect(chunks):
 	return ("gray", 0.5)
 
 
-def _over_limit(chunks, **kwargs):
-	return {"title": "T", "summary": "historia " * 300, "texture": ""}
+def _over_policy(chunks, **kwargs):
+	# 2.700 chars: supera la política (1.000) pero cabe en el esquema (4.096).
+	return {"title": "T", "summary": "historia " * 300, "texture": "", "lang": "es"}
+
+
+def _over_schema(chunks, **kwargs):
+	# 5.400 chars: no cabe en el esquema; debe bloquear o partir.
+	return {"title": "T", "summary": "historia " * 600, "texture": "", "lang": "es"}
 
 
 def _ok(chunks, **kwargs):
@@ -89,7 +95,7 @@ def test_entrada_rechazada_deja_de_pagar_tras_el_tope(monkeypatch):
 	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000, raising=False)
 	monkeypatch.setattr(cfgmod, "SW_HUB_SYNTH_MAX_REJECTIONS", 2, raising=False)
 	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 
 	for _ in range(2):
 		stats = _run(FakeMM(client), synth)
@@ -110,7 +116,7 @@ def test_entrada_nueva_reinicia_el_contador(monkeypatch):
 	monkeypatch.setattr(cfgmod, "SW_HUB_SYNTH_MAX_REJECTIONS", 2, raising=False)
 	members = [_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")]
 	client = MutableClient(list(members))
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 
 	for _ in range(2):
 		_run(FakeMM(client), synth)
@@ -147,13 +153,12 @@ def test_hub_escrito_limpia_el_marcador(monkeypatch):
 	monkeypatch.setattr(cfgmod, "SW_HUB_SYNTH_MAX_REJECTIONS", 2, raising=False)
 	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
 
-	_run(FakeMM(client), _over_limit)
+	_run(FakeMM(client), _fallback("invalid_output"))
 	assert client.points["m1"]["hub_synth_reject_count"] == 1
 
-	# La causa desaparece (compuerta ajustada): el hub se escribe y el marcador
+	# La causa desaparece (otro veredicto): el hub se escribe y el marcador
 	# se limpia en el mismo set_payload que marca a los miembros.
-	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 100000, raising=False)
-	stats = _run(FakeMM(client), _over_limit)
+	stats = _run(FakeMM(client), _ok)
 	assert stats["hubs_written"] == 1
 	assert client.points["m1"]["hubbed"] is True
 	assert client.points["m1"]["hub_synth_reject_count"] == 0
@@ -169,7 +174,7 @@ def test_force_salta_la_compuerta(monkeypatch):
 	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000, raising=False)
 	monkeypatch.setattr(cfgmod, "SW_HUB_SYNTH_MAX_REJECTIONS", 1, raising=False)
 	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
-	synth = _counting(_over_limit)
+	synth = _counting(_fallback("invalid_output"))
 
 	_run(FakeMM(client), synth)
 	stats = synthesize_session_hubs(
@@ -241,3 +246,70 @@ def test_fallback_transitorio_no_gasta_intentos(monkeypatch):
 		assert stats["hubs_failed"] == 1 and stats["hubs_waiting"] == 0
 	assert synth.calls == 4, "siempre reintenta: el fallo transitorio no se aparca"
 	assert "hub_synth_reject_count" not in client.points["m1"]
+
+
+def test_summary_sobre_politica_se_escribe_y_marca(monkeypatch):
+	"""El tope 1.000/3.000 es política, no esquema: si cabe en 4.096 se escribe.
+
+	Antes un summary de 2.700 se rechazaba y se reintentaba cada 7 días con el
+	mismo input. Ahora se escribe y queda marcado `hub_summary_over_policy`.
+	"""
+	import red_pill.config as cfgmod
+
+	monkeypatch.setattr(cfgmod, "SW_HUBS_ENABLED", True, raising=False)
+	monkeypatch.setattr(cfgmod, "SW_HUB_POLAROID_ENABLED", False, raising=False)
+	monkeypatch.setattr(cfgmod, "SLEEP_HUB_SUMMARY_HARD_LIMIT", 1000, raising=False)
+	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
+	stats = _run(FakeMM(client), _over_policy)
+
+	assert stats["hubs_written"] == 1 and stats["hubs_failed"] == 0
+	assert client.points["m1"]["hubbed"] is True
+	assert client.points["m1"].get("hub_synth_reject_count", 0) == 0
+	meta = client.written[hub_point_id("work_memories", "s")]
+	assert meta["hub_summary_over_policy"] is True
+	assert meta["hub_summary_policy_limit"] == 1000
+
+
+def test_summary_sobre_esquema_bloquea_sin_reintento(monkeypatch, tmp_path):
+	"""> 4.096 no cabe ni con política: se bloquea y NO se re-paga cada ciclo."""
+	import red_pill.config as cfgmod
+	import red_pill.metabolism.hub_parts as hp
+
+	monkeypatch.setattr(hp, "_blocked_path", lambda: tmp_path / "hub_blocked.json")
+	monkeypatch.setattr(cfgmod, "SW_HUBS_ENABLED", True, raising=False)
+	monkeypatch.setattr(cfgmod, "SW_HUB_POLAROID_ENABLED", False, raising=False)
+	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
+	synth = _counting(_over_schema)
+
+	stats = _run(FakeMM(client), synth)
+	assert stats["hubs_failed"] == 1
+	assert synth.calls == 1
+	assert client.points["m1"].get("hub_synth_reject_count", 0) == 0
+
+	stats = _run(FakeMM(client), synth)
+	assert stats["hubs_skipped"] >= 1
+	assert synth.calls == 1, "bloqueada: el ciclo siguiente no paga la misma síntesis"
+
+
+def test_parte_sobre_esquema_se_divide(monkeypatch):
+	"""Una parte > 4.096 se divide en mitades, no se reintenta entera."""
+	from red_pill.metabolism.distiller import HubBudgetError
+	from red_pill.metabolism.hub_parts import PartPlan, _split_part
+
+	client = MutableClient([_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")])
+	part = PartPlan(
+		index=0,
+		polaroid_keys=["p1"],
+		members=[_member("s", "idea 1", "m1"), _member("s", "idea 2", "m2")],
+		chars=12,
+	)
+
+	def synth(chunks, **kwargs):
+		if len(chunks) > 1:
+			raise HubBudgetError("hub body > 4096")
+		return {"title": "T", "summary": "S", "texture": "", "lang": "es"}
+
+	subs = _split_part(FakeMM(client), "work_memories", "s", part, synth, _affect, True, [])
+	assert subs is not None and len(subs) == 2
+	assert all(len(p.members) == 1 for p in subs)
+	assert all(p.part_key.startswith("p1~") for p in subs)

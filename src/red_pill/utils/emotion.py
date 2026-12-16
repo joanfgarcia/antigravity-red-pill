@@ -23,10 +23,31 @@ def get_emotions(text: str, top_k: int = 3, threshold: float = 0.2) -> List[Dict
 
 	try:
 		if _classifier is None:
-			from transformers import pipeline
+			from red_pill.core import hf_policy
 
-			logger.info("Loading BERT-Emotion model (boltuix/bert-emotion) on CPU...")  # pragma: no cover
-			_classifier = pipeline("text-classification", model="boltuix/bert-emotion", device="cpu", top_k=top_k)  # pragma: no cover
+			# La política se fija antes de importar transformers (hf_hub congela
+			# HF_HUB_OFFLINE al importarse). Con HF_OFFLINE=1 la carga es de
+			# caché: ni HEAD de frescura ni descarga en caliente.
+			hf_policy.apply_env()
+			model_name = "boltuix/bert-emotion"
+			pretrained_kwargs = hf_policy.pretrained_kwargs()
+
+			from transformers import AutoModelForSequenceClassification, AutoTokenizer, pipeline
+
+			logger.info(  # pragma: no cover
+				f"Loading BERT-Emotion model ({model_name}) on CPU"
+				+ (" [offline]" if pretrained_kwargs else "")
+				+ "..."
+			)
+			tokenizer = AutoTokenizer.from_pretrained(model_name, **pretrained_kwargs)  # pragma: no cover
+			model = AutoModelForSequenceClassification.from_pretrained(model_name, **pretrained_kwargs)  # pragma: no cover
+			_classifier = pipeline(  # pragma: no cover
+				"text-classification",
+				model=model,
+				tokenizer=tokenizer,
+				device="cpu",
+				top_k=top_k,
+			)
 
 		results = _classifier(text)
 		if isinstance(results, dict):

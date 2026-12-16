@@ -267,13 +267,20 @@ def _clear_pain_signal(signal_id_name: str) -> None:
 
 		cols = [c.name for c in client.get_collections().collections]
 		if "signal_memories" in cols:
+			# `wait=True`: el script muere justo después; sin esperar, el borrado
+			# queda en vuelo y un replay de WAL lo pierde (dolor resucitado).
 			client.delete(
 				collection_name="signal_memories",
 				points_selector=[point_id],
+				wait=True,
 			)
-			print(f"[setup_torch] Pain signal cleared: {signal_id_name}")
-	except Exception:
-		pass
+			left = client.retrieve(collection_name="signal_memories", ids=[point_id])
+			if left:
+				print(f"[setup_torch] Pain signal NOT cleared (still present): {signal_id_name}")
+			else:
+				print(f"[setup_torch] Pain signal cleared: {signal_id_name}")
+	except Exception as e:
+		print(f"[setup_torch] Could not clear pain signal '{signal_id_name}': {type(e).__name__}: {e}")
 
 
 # Main

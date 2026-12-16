@@ -1083,6 +1083,17 @@ def _salvage_hub_fields(raw: str) -> Optional[Dict[str, Any]]:
 	return salvaged
 
 
+def _json_looks_truncated(content: Any) -> bool:
+	"""True si hay un objeto abierto y no cerrado (el modelo cortó a mitad).
+
+	No basta con «no hay JSON»: una respuesta vacía o un texto sin `{` es otra
+	causa. El cierre puede venir tras espacios/saltos, así que se mira el
+	último carácter no blanco.
+	"""
+	raw = str(content or "")
+	return "{" in raw and not raw.rstrip().endswith("}")
+
+
 def _parse_hub_payload(content: str, fallback_lang: str = "") -> Optional[Dict[str, Any]]:
 	"""Parsea el JSON del LLM; None si no hay JSON o el summary es eco/plantilla."""
 	import re
@@ -1282,6 +1293,7 @@ def synthesize_hub_v2(
 	provider_alias = params.get("provider_alias", "sip")
 	temperature = float(params.get("temperature", 0.1))
 	forced_model = str(params.get("model") or "").strip()
+	fallback_models = [str(m).strip() for m in (params.get("fallback_models") or []) if str(m).strip()]
 	call_extra = {
 		key: params[key]
 		for key in ("max_tokens", "top_p", "top_k", "min_p", "thinking", "reasoning_effort", "chat_template_kwargs")
@@ -1296,62 +1308,118 @@ def synthesize_hub_v2(
 		logger.warning(f"[HUB-V2] No inference provider ({e}). Falling back to legacy concatenation.")
 		return _make_fallback("llm_unavailable")
 
+	# Estado de la cadena de modelos. `provider_choice` recuerda el respaldo que
+	# ya respondió (pegajoso dentro de la síntesis); `provider_unavailable`
+	# distingue «el proveedor no generó nada» (excepción: transitorio) de «generó
+	# una salida inservible» (determinista). Sin esta frontera, un 503 por VRAM
+	# se contaba como `invalid_output` y penalizaba a la sesión (2026-12-05).
+	provider_choice = {"model": ""}
+	provider_unavailable = {"flag": False, "error": ""}
+	# El JSON cortado no es «formato inválido»: el modelo agotó `max_tokens`.
+	# Se distingue para que una PARTE se divida (input la mitad) en vez de
+	# re-pagarse cada 7 días con el mismo input (2026-12-05: `e0ac5dc5`).
+	truncated_output = {"flag": False}
+
+	def _parse(content: str) -> Optional[Dict[str, Any]]:
+		parsed = _parse_hub_payload(content, dominant_lang)
+		if parsed is None and _json_looks_truncated(content):
+			truncated_output["flag"] = True
+		return parsed
+
 	def _call(system: str, user: str, *, master: bool = False) -> str:
+		# El motivo del fallback pertenece a ESTA llamada: un parcial que falló
+		# antes no debe etiquetar como transitorio un master que respondió mal.
+		provider_unavailable["flag"] = False
+		provider_unavailable["error"] = ""
+		truncated_output["flag"] = False
 		use_large = bool(large_enabled and len(user) >= large_threshold)
 		call_system = system
 		call_prompt_file = prompt_file
 		if use_large and master and large_system_prompt:
 			call_system = large_system_prompt
 			call_prompt_file = large_prompt_file
-		call_model = (
+		base_model = (
 			forced_model
 			or str(getattr(provider, "model", "") or "")
 			or (large_model if use_large and isinstance(provider, SipInferenceProvider) else "")
 		)
-		if master:
-			large_used.update({"flag": bool(call_model), "model": call_model, "prompt": call_prompt_file})
-		call_temperature = temperature
-		extra = dict(call_extra)
-		# Guardia de diagnóstico: un prompt de hub nunca debe acercarse al
-		# contexto del modelo. Si aparece uno gigante, el stack dice qué etapa
-		# lo construyó (map/reduce/master) en vez de esperar un HTTP 500.
-		if len(user) > 20000:
-			import traceback
+		# Cadena de modelos: el titular y, si falla, los respaldos declarados para
+		# la task. Es PEGAJOSA: el primer respaldo que responde sirve al resto de
+		# la síntesis, para no pagar el mismo 503 en cada llamada de la sesión.
+		sticky = provider_choice["model"]
+		candidates = [sticky or base_model]
+		if not sticky:
+			candidates += [m for m in fallback_models if m and m != base_model]
+		last_error: Optional[Exception] = None
+		for idx, call_model in enumerate(candidates):
+			call_temperature = temperature
+			extra = dict(call_extra)
+			# Guardia de diagnóstico: un prompt de hub nunca debe acercarse al
+			# contexto del modelo. Si aparece uno gigante, el stack dice qué etapa
+			# lo construyó (map/reduce/master) en vez de esperar un HTTP 500.
+			if len(user) > 20000:
+				import traceback
 
-			logger.error(f"[HUB-V2] prompt {len(user)} chars > 20000; stack:\n{''.join(traceback.format_stack())}")
-			raise RuntimeError(f"oversized hub prompt {len(user)} chars")
-		if call_model and bool(params.get("use_model_sampling")):
-			# La receta del perfil manda cuando el modelo se fija por llamada:
-			# es la diferencia entre Spark hub a temp 1.0/top_k 0 (993 chars)
-			# y el default 0.1 (4.418 chars, rechazado por el contrato).
-			from red_pill.core.model_registry import ModelRegistry
+				logger.error(f"[HUB-V2] prompt {len(user)} chars > 20000; stack:\n{''.join(traceback.format_stack())}")
+				raise RuntimeError(f"oversized hub prompt {len(user)} chars")
+			if call_model and bool(params.get("use_model_sampling")):
+				# La receta del perfil manda cuando el modelo se fija por llamada:
+				# es la diferencia entre Spark hub a temp 1.0/top_k 0 (993 chars)
+				# y el default 0.1 (4.418 chars, rechazado por el contrato).
+				from red_pill.core.model_registry import ModelRegistry
 
-			profile = ModelRegistry.get_profile(call_model) or {}
-			if profile.get("temperature") is not None:
-				call_temperature = float(profile["temperature"])
-			for key in ("top_p", "top_k", "min_p"):
-				value = (profile.get("sampling") or {}).get(key)
-				if value is not None:
-					extra[key] = value
-		try:
-			return str(
-				provider.generate(
-					prompt=user,
-					messages=[{"role": "system", "content": call_system}, {"role": "user", "content": user}],
-					temperature=call_temperature,
-					# AD-030: el proveedor SIP defaultea a `conversation`. El hub
-					# debe resolverse por SU task (modelo/thinking/max_tokens).
-					task="hub",
-					# AD-115: el híbrido fija el modelo por llamada; vacío = task.
-					**({"model": call_model} if call_model else {}),
-					# Tope de generación + conducta oficial (thinking/effort/
-					# samplers) por llamada, sin recorte de texto.
-					**extra,
+				profile = ModelRegistry.get_profile(call_model) or {}
+				if profile.get("temperature") is not None:
+					call_temperature = float(profile["temperature"])
+				for key in ("top_p", "top_k", "min_p"):
+					value = (profile.get("sampling") or {}).get(key)
+					if value is not None:
+						extra[key] = value
+			try:
+				content = str(
+					provider.generate(
+						prompt=user,
+						messages=[{"role": "system", "content": call_system}, {"role": "user", "content": user}],
+						temperature=call_temperature,
+						# AD-030: el proveedor SIP defaultea a `conversation`. El hub
+						# debe resolverse por SU task (modelo/thinking/max_tokens).
+						task="hub",
+						# AD-115: el híbrido fija el modelo por llamada; vacío = task.
+						**({"model": call_model} if call_model else {}),
+						# Tope de generación + conducta oficial (thinking/effort/
+						# samplers) por llamada, sin recorte de texto.
+						**extra,
+					)
 				)
-			)
-		except Exception as e:
-			logger.warning(f"[HUB-V2] LLM call failed ({e}).")
-			return ""
+			except Exception as e:
+				last_error = e
+				if idx + 1 < len(candidates):
+					logger.warning(
+						f"[HUB-V2] modelo '{call_model or 'task'}' no disponible ({e}); "
+						f"reintentando con '{candidates[idx + 1]}'."
+					)
+					continue
+				break
+			if call_model and call_model != base_model and not sticky:
+				provider_choice["model"] = call_model
+				logger.warning(f"[HUB-V2] síntesis de hub servida por el respaldo '{call_model}'.")
+			if master:
+				large_used.update({"flag": bool(call_model), "model": call_model, "prompt": call_prompt_file})
+			return content
+		# Fallo del PROVEEDOR: no hubo salida del modelo. Es transitorio, no una
+		# salida inservible; el motivo del fallback debe decirlo así.
+		provider_unavailable["flag"] = True
+		provider_unavailable["error"] = str(last_error or "unknown")
+		logger.warning(f"[HUB-V2] LLM call failed ({last_error}).")
+		return ""
+
+	def _fallback_reason() -> str:
+		"""Motivo honesto: proveedor caído ≠ salida inválida ≠ salida truncada."""
+		if provider_unavailable["flag"]:
+			return "llm_unavailable"
+		if truncated_output["flag"]:
+			return "invalid_output_truncated"
+		return "invalid_output"
 
 	# El total (`calls`) no dice QUÉ campo se compactó: summary, textura,
 	# partición de textura y reescritura de idioma comparten contador. Un
@@ -1511,6 +1579,7 @@ def synthesize_hub_v2(
 		original = str(hub.get("summary") or "")
 		current = original
 		summary_compacted = False
+		summary_target = _hub_summary_target_chars(original)
 		for _ in range(compact_attempts):
 			summary_target = _hub_summary_target_chars(current)
 			if len(current) <= summary_target:
@@ -1520,6 +1589,22 @@ def synthesize_hub_v2(
 				break
 			current = compacted
 			summary_compacted = True
+		# Un segundo intento MÁS DURO cuando el modelo no bajó del tope de
+		# política. No es un reintento del ciclo (mismo input, mismo veredicto):
+		# es un cambio de estrategia, UNA vez, y solo se acepta si acorta.
+		hard_compacted = False
+		policy_hard = _hub_summary_hard_limit(original)
+		if compact_system_prompt and len(current) > policy_hard:
+			hard_target = max(200, int(policy_hard * 0.8))
+			hard_prompt = compact_system_prompt + (
+				f"\nHARD LIMIT: the summary MUST be at most {hard_target} characters. "
+				"Preserve every idea; rewrite, do not omit content."
+			)
+			compacted = _compact_with(current, hard_prompt, hard_target, "summary")
+			if compacted and len(compacted) < len(current):
+				current = compacted
+				summary_compacted = True
+				hard_compacted = True
 		# Idioma: Granite a veces escribe el summary en inglés aunque la sesión
 		# sea española. Reescribir en español es síntesis/transcripción, no corte.
 		lang_rewritten = False
@@ -1536,6 +1621,7 @@ def synthesize_hub_v2(
 
 		hub["summary"] = current
 		hub["summary_compacted"] = summary_compacted
+		hub["summary_hard_compacted"] = hard_compacted
 		hub["summary_over_budget"] = len(current) > summary_target
 
 		body_len = len(title) + (1 if title else 0) + len(current)
@@ -1568,9 +1654,9 @@ def synthesize_hub_v2(
 
 	# Caso normal: cabe en una llamada (sin truncar; si no cupiera, map-reduce).
 	if len(full_prompt) <= budget:
-		parsed = _parse_hub_payload(_call(system_prompt, full_prompt, master=True), dominant_lang)
+		parsed = _parse(_call(system_prompt, full_prompt, master=True))
 		if parsed is None:
-			return _make_fallback("invalid_output")
+			return _make_fallback(_fallback_reason())
 		parsed["input_chars"] = len(full_prompt)
 		return _finalize(parsed)
 
@@ -1593,7 +1679,7 @@ def synthesize_hub_v2(
 			cache_hits += 1
 		else:
 			header = f"PART {idx + 1}/{len(batches)} of the chronological fragments of ONE interaction.\n\n"
-			parsed = _parse_hub_payload(_call(partial_system_prompt, header + render_hub_items(batch)), dominant_lang)
+			parsed = _parse(_call(partial_system_prompt, header + render_hub_items(batch)))
 			if parsed is None:
 				parsed = _mechanical_partial(batch, dominant_lang)
 		used_cache[key] = parsed
@@ -1610,9 +1696,9 @@ def synthesize_hub_v2(
 	while True:
 		prompt = render_hub_items(current)
 		if len(prompt) <= reduce_budget:
-			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
+			final = _parse(_call(system_prompt, prompt, master=True))
 			if final is None:
-				return _make_fallback("invalid_output")
+				return _make_fallback(_fallback_reason())
 			break
 		if len(current) == 1:
 			# Un único parcial que aún no cabe: partirlo lossless y seguir
@@ -1629,14 +1715,14 @@ def synthesize_hub_v2(
 					return _make_fallback("map_reduce_exhausted")
 				continue
 			# No se puede partir más: última llamada (prompt ya mínimo).
-			final = _parse_hub_payload(_call(system_prompt, prompt, master=True), dominant_lang)
+			final = _parse(_call(system_prompt, prompt, master=True))
 			if final is None:
-				return _make_fallback("invalid_output")
+				return _make_fallback(_fallback_reason())
 			break
 		groups = partition_hub_items(current, reduce_pack, max_chunks)
 		next_level: List[Dict[str, Any]] = []
 		for group in groups:
-			parsed = _parse_hub_payload(_call(system_prompt, render_hub_items(group)), dominant_lang)
+			parsed = _parse(_call(system_prompt, render_hub_items(group)))
 			if parsed is None:
 				parsed = _mechanical_partial(group, dominant_lang)
 			next_level.append(parsed)

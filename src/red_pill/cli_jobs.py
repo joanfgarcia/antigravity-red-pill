@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import red_pill.config as cfg
@@ -24,9 +25,84 @@ def _volatile_paths(payload: Dict[str, Any]) -> List[str]:
 	return sorted(set(_VOLATILE_RE.findall(json.dumps(payload, ensure_ascii=False))))
 
 
+def _handle_recipe_list(args: argparse.Namespace) -> None:
+	"""`job recipe-list`: catálogo de recetas con descripción/ayuda/parámetros."""
+	import json as _json
+
+	from red_pill.jobs.recipes import list_recipes
+
+	recipes = list_recipes(
+		include_seed=bool(getattr(args, "all", False)),
+		include_templates=bool(getattr(args, "all", False)),
+		source=getattr(args, "source", None),
+		pattern=getattr(args, "pattern", None),
+	)
+	if getattr(args, "json", False):
+		print(_json.dumps({"count": len(recipes), "recipes": recipes}, ensure_ascii=False, indent=1))
+		return
+	if not recipes:
+		print("No hay recetas que coincidan.")
+		return
+
+	if getattr(args, "long", False):
+		blocks: List[str] = []
+		for r in recipes:
+			kind = "seed" if r["seed"] else ("plantilla" if r["template"] else "activa")
+			head = f"{r['name']}  [{r['source']} · prio {r['priority']} · {kind}]"
+			lines = [head, f"  {r['description']}", f"  path: {r['path']}"]
+			params = r.get("params") or []
+			if params:
+				lines.append("  Parámetros propios:")
+				for p in params:
+					detail = f"    - {p['name']}"
+					if p.get("default") is not None:
+						detail += f" (default: {p['default']})"
+					if p.get("required"):
+						detail += " [requerido]"
+					if p.get("description"):
+						detail += f": {p['description']}"
+					lines.append(detail)
+			else:
+				lines.append("  Parámetros propios: —")
+			if r.get("help"):
+				lines.append("  Ayuda:")
+				for hl in str(r["help"]).splitlines():
+					lines.append(f"    {hl}" if hl.strip() else "")
+			blocks.append("\n".join(lines))
+		blocks.append(
+			"Parámetros comunes de submit (todas las recetas): "
+			"--priority N · --title TEXTO · --mission ID · --singleton · --kick · --paused · --continuity UUID · --allow-tmp"
+		)
+		print("\n\n".join(blocks))
+		return
+
+	headers = ["NAME", "SOURCE", "PRIO", "DESCRIPTION"]
+	rows: List[List[str]] = []
+	for r in recipes:
+		desc = r["description"]
+		if r["seed"]:
+			desc = f"[seed] {desc}"
+		elif r["template"]:
+			desc = f"[plantilla] {desc}"
+		rows.append([r["name"], r["source"] or "-", str(r["priority"]), desc])
+	widths = [max(len(h), max((len(row[i]) for row in rows), default=0)) for i, h in enumerate(headers[:-1])]
+
+	def render(cells: List[str]) -> str:
+		parts = [f"{cells[i]:<{widths[i]}}" if headers[i] != "PRIO" else f"{cells[i]:>{widths[i]}}" for i in range(len(widths))]
+		parts.append(cells[-1])
+		return "  ".join(parts)
+
+	print("\n".join([render(headers), *(render(row) for row in rows)]))
+	print(f"\n{len(recipes)} receta(s) · --long para ayuda/parámetros · --json para scripting · --all para seeds y plantillas")
+
+
 def handle_job(args: argparse.Namespace) -> None:
 	"""Centralized Job Manager: cola persistente compartida (bunker_queue.db)."""
 	import json as _json
+
+	if args.job_cmd == "recipe-list":
+		_handle_recipe_list(args)
+		return
 
 	from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
@@ -176,14 +252,7 @@ def handle_job(args: argparse.Namespace) -> None:
 		if not tasks:
 			print("Cola vacía.")
 			return
-		print(f"{'ID':<10} {'SOURCE':<20} {'STATUS':<12} {'PRIO':<5} {'ATT':<4} {'MISSION':<10} {'PROGRESS':<24} TITLE")
-		for t in tasks:
-			# El asterisco marca una interrupción dura previa (kill o timeout):
-			# reanudable con el mismo verbo, pero la limpieza no está garantizada.
-			status = f"{t['status']}*" if t.get("dirty_kill") else t["status"]
-			print(
-				f"{t['id'][:8]:<10} {t['source'][:19]:<20} {status:<12} {t['priority']:<5} {t['attempts']:<4} {(t.get('mission_id') or '-')[:9]:<10} {_format_progress(_progress_display(t)):<24} {t.get('title') or '-'}"
-			)
+		print(_format_job_list_table(tasks))
 
 	elif args.job_cmd == "status":
 		task = _find_job(queue, args.job_id)
@@ -309,7 +378,7 @@ def handle_job(args: argparse.Namespace) -> None:
 	elif args.job_cmd == "kick":
 		_kick_queue()
 	else:
-		print("Uso: red-pill job {submit|list|status|pause|resume|skip|kill|cancel|review|discard|logs|purge|process-queue|kick}")
+		print("Uso: red-pill job {submit|list|recipe-list|status|pause|resume|skip|kill|cancel|review|discard|logs|purge|process-queue|kick}")
 
 
 def _kick_queue() -> None:
@@ -420,6 +489,73 @@ def _format_progress(progress) -> str:
 	if progress.get("eta_seconds"):
 		text += f" ~{round(progress['eta_seconds'] / 60)}m"
 	return text or "-"
+
+
+def _format_local_timestamp(value: Any) -> str:
+	"""Timestamp SQLite de la cola (UTC) → hora local legible `YYYY-MM-DD HH:MM:SS`."""
+	if not value:
+		return "-"
+	raw = str(value).strip()
+	if not raw:
+		return "-"
+	try:
+		dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+	except ValueError:
+		return raw[:19]
+	if dt.tzinfo is None:
+		dt = dt.replace(tzinfo=timezone.utc)
+	return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_job_list_table(tasks: List[Dict[str, Any]]) -> str:
+	"""Tabla de `job list` con anchos dinámicos: PROGRESS nunca desalinea TITLE.
+
+	PROGRESS tiene un mínimo de 34 para que la etapa fina quepa con aire; si un
+	valor crece más, la columna se ensancha. PRIO/ATT se alinean a la derecha.
+	CREATED/UPDATED se pintan en hora local (`YYYY-MM-DD HH:MM:SS`): `created_at`
+	es el alta real en la cola, no una hora programada.
+	"""
+	headers = ["ID", "SOURCE", "STATUS", "PRIO", "ATT", "MISSION", "PROGRESS", "CREATED", "UPDATED", "TITLE"]
+	rows: List[List[str]] = []
+	for t in tasks:
+		# El asterisco marca una interrupción dura previa (kill o timeout):
+		# reanudable con el mismo verbo, pero la limpieza no está garantizada.
+		status = str(t.get("status") or "-")
+		if t.get("dirty_kill"):
+			status = f"{status}*"
+		priority = t.get("priority")
+		attempts = t.get("attempts")
+		rows.append(
+			[
+				str(t.get("id") or "-")[:8],
+				str(t.get("source") or "-")[:19],
+				status,
+				"-" if priority is None else str(priority),
+				"-" if attempts is None else str(attempts),
+				str(t.get("mission_id") or "-")[:20],
+				_format_progress(_progress_display(t)),
+				_format_local_timestamp(t.get("created_at")),
+				_format_local_timestamp(t.get("updated_at")),
+				str(t.get("title") or "-"),
+			]
+		)
+
+	widths: List[int] = []
+	for i, header in enumerate(headers[:-1]):
+		width = max(len(header), max((len(row[i]) for row in rows), default=0))
+		if header == "PROGRESS":
+			width = max(width, 34)
+		widths.append(width)
+
+	def render(cells: List[str]) -> str:
+		parts = []
+		for i, width in enumerate(widths):
+			align = ">" if headers[i] in ("PRIO", "ATT") else "<"
+			parts.append(f"{cells[i]:{align}{width}}")
+		parts.append(cells[-1])
+		return "  ".join(parts)
+
+	return "\n".join([render(headers), *(render(row) for row in rows)])
 
 
 def _kill_job(queue, task: dict, discard: bool = False) -> None:

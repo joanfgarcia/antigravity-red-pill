@@ -184,6 +184,55 @@ def test_refresh_map_no_toca_el_mapa_si_las_unidades_cuadran(tmp_path, monkeypat
 	assert not llamadas
 
 
+def test_refresh_map_reconstruye_sesion_whole_si_el_index_cambio(tmp_path, monkeypatch):
+	"""Sesión sin splits (`index` como única unidad): un index reescrito tras
+	anotar deja el mapa viejo sin foto. Antes el fallback whole se saltaba el
+	chequeo y la sesión no se re-anotaba (hueco 69-149, ses_d90e51fa)."""
+	mdir = tmp_path / _DIR / "memento"
+	mdir.mkdir(parents=True)
+	(mdir / "index.md").write_text(
+		"---\nsession_id: opencode:ses_x\n---\n\n# ses_x\n\n## 2026-01-01 — Usuario\nhola\n## 2026-01-01 — Asistente\nrespuesta\n",
+		encoding="utf-8",
+	)
+	monkeypatch.setattr(
+		cycles_pass,
+		"load_map",
+		lambda root, d: {
+			"cycles": [{"parts": [{"units": ["index"]}]}],
+			"unit_hashes": {"index": "sha256:viejo"},
+			"source": {"index_hash": "viejo", "turns_total": 1},
+		},
+	)
+	llamadas = []
+	monkeypatch.setattr(cycles_pass, "_rebuild_map", lambda *a, **k: llamadas.append(a) or True)
+	assert cycles_pass.refresh_map(tmp_path, "opencode", "ses_x", _DIR) is True
+	assert llamadas
+
+
+def test_refresh_map_respeta_sesion_whole_con_mapa_vigente(tmp_path, monkeypatch):
+	from red_pill.memento.agentic.annotate import session_input_hash
+
+	mdir = tmp_path / _DIR / "memento"
+	mdir.mkdir(parents=True)
+	(mdir / "index.md").write_text(
+		"---\nsession_id: opencode:ses_x\n---\n\n# ses_x\n\n## 2026-01-01 — Usuario\nhola\n",
+		encoding="utf-8",
+	)
+	index_hash, _ = session_input_hash(tmp_path, _DIR, [])
+	monkeypatch.setattr(
+		cycles_pass,
+		"load_map",
+		lambda root, d: {
+			"cycles": [{"parts": [{"units": ["index"]}]}],
+			"source": {"index_hash": index_hash, "turns_total": 1},
+		},
+	)
+	llamadas = []
+	monkeypatch.setattr(cycles_pass, "_rebuild_map", lambda *a, **k: llamadas.append(a) or True)
+	assert cycles_pass.refresh_map(tmp_path, "opencode", "ses_x", _DIR) is True
+	assert not llamadas
+
+
 def test_refresh_map_anade_el_delta_y_es_idempotente(tmp_path):
 	"""El mapa es una foto: si el detector ve un append, la unidad nueva entra
 	en el mapa ANTES del fan-out; una segunda pasada no duplica la parte."""

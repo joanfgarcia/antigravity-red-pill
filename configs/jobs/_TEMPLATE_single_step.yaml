@@ -62,6 +62,27 @@
 source: script_job
 priority: 5                    # entero, mayor = más urgente (default 5)
 title: <Descripción del trabajo>
+# Metadatos de catálogo para `red-pill job recipe-list` (no viajan al payload):
+description: "Job de un solo paso (script_job) para tareas largas por el Job Manager."
+help: |
+  Plantilla base del driver script_job. Copia el YAML a configs/jobs/<nombre>.yaml,
+  sustituye title/step_command y elige progress.mode (single si es corto; bounded
+  con checkpoint_file/current_key/total si es un lote). No se lanza desde el
+  repo: las recetas activas son las que no llevan prefijo `_TEMPLATE_`.
+params:
+  priority:
+    type: int
+    default: 5
+    description: "Prioridad de cola (mayor = antes). Se puede pisar con `job submit --priority`."
+  step_command:
+    description: "Comando del satélite; recibe RP_CHECKPOINT_FILE/RP_DEFER_EXIT_CODE."
+  progress.mode:
+    values: [single, bounded]
+    description: "single = un step; bounded = checkpoint por clave con total conocido."
+  control.max_step_minutes:
+    type: int
+    default: 60
+    description: "Cota del watchdog por step (minutos)."
 step_command: .venv/bin/python scripts/<tu_script>.py <args>
 progress:
   mode: single                 # sin total → muestra solo el contador de steps

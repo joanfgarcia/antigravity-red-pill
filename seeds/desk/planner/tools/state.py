@@ -56,7 +56,9 @@ def _blocked(docs: list) -> list[tuple[str, str, str]]:
 
 
 def build(root: Path = ROOT) -> str:
-	docs = panel.load_docs(root)
+	# STATE.md es el derivado: no puede listarse a sí mismo (si no, la primera
+	# generación no incluye la fila y la segunda sí -> --check miente).
+	docs = [d for d in panel.load_docs(root) if d.path != root / "STATE.md"]
 	body = panel.render(docs, {"root": root}).rstrip()
 	blocked = _blocked(docs)
 
@@ -88,6 +90,16 @@ def build(root: Path = ROOT) -> str:
 	return "\n".join(lines)
 
 
+def normalize(text: str) -> str:
+	"""Neutraliza las fechas volátiles para comparar contenido."""
+	text = re.sub(r"^created: .*$", "created: <date>", text, flags=re.MULTILINE)
+	return re.sub(
+		r"(_Generado por `planner/tools/panel\.py` · )\d{4}-\d{2}-\d{2}(_)",
+		r"\1<date>\2",
+		text,
+	)
+
+
 def main() -> int:
 	ap = argparse.ArgumentParser(
 		description="Genera STATE.md (entrada en frío del desk).",
@@ -96,12 +108,28 @@ def main() -> int:
 			"  state.py                imprime el estado (no escribe nada)\n"
 			"  state.py -o STATE.md    lo escribe en ese fichero\n"
 			"  state.py -o -           imprime, explícito\n"
+			"  state.py --check        exit 1 si STATE.md está desfasado (ignora la fecha)\n"
 		),
 		formatter_class=argparse.RawDescriptionHelpFormatter,
 	)
 	ap.add_argument("-o", "--output", metavar="FICHERO", help="Fichero destino; '-' = stdout. Sin -o sólo imprime.")
 	ap.add_argument("--root", type=Path, default=ROOT)
+	ap.add_argument(
+		"--check",
+		action="store_true",
+		help="Compara con el STATE.md existente (ignora la fecha); exit 1 si está desfasado.",
+	)
 	args = ap.parse_args()
+	if args.check:
+		target = Path(args.output) if args.output and args.output != "-" else args.root / "STATE.md"
+		if not target.exists():
+			print(f"[state] {target} no existe — regenéralo con state.py -o {target}", file=sys.stderr)
+			return 1
+		if normalize(build(args.root)) != normalize(target.read_text(encoding="utf-8")):
+			print(f"[state] {target} está desfasado — regenéralo: python3 planner/tools/state.py -o {target}", file=sys.stderr)
+			return 1
+		print(f"[state] {target} al día.")
+		return 0
 	report = build(args.root)
 	if args.output and args.output != "-":
 		Path(args.output).write_text(report, encoding="utf-8")

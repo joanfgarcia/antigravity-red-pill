@@ -1,0 +1,51 @@
+# Drenaje excepcional de Memento — SIN techo de pared.
+#
+# Misma cadena que `chronicle.yaml` (render → distill → annotate por partes →
+# close-parts → títulos → reconcile → backlog → invariantes), pero sin techo:
+# el compuesto `chronicle` pisa su `control.deadline_minutes: 180` con
+# `deadline_minutes: 0` (D-NB-12: 0 = sin techo). Para vaciar un backlog
+# acumulado de una tirada (p. ej. tras un re-render masivo), sin cortes por
+# presupuesto. No sustituye al `nightly` normal.
+#
+# Uso:
+#   red-pill job submit --recipe memento_drain --singleton --kick
+#
+# Prioridad 8 = la del nightly: `has_higher_priority_pending` es estricto, así
+# que el ciclo de las 03:00 (misma prioridad) no lo desaloja a mitad de
+# fan-out; espera y corre después. `nightly_exempt: true` evita además el
+# deferral por ciclo nocturno activo.
+#
+# `deadline_minutes: 0` en `control` queda como documentación y por si esta
+# receta se compone dentro de otra. El techo solo corta fan-out; las etapas
+# atómicas conservan su `timeout` propio en `chronicle.yaml`.
+source: dag_job
+priority: 8
+title: Drenaje Memento sin techo (excepcional)
+description: "Drena todo el backlog de Memento sin techo de pared (cadena chronicle completa)."
+help: |
+  Excepcional: procesa de una tirada todas las partes de annotate y títulos
+  pendientes, sin corte de 3 h. Reutiliza `chronicle.yaml` como compuesto y le
+  pisa el techo con deadline_minutes: 0. Prioridad 8 + nightly_exempt: el nightly
+  de las 03:00 espera a que termine en vez de desalojarlo. Lánzala con:
+    red-pill job submit --recipe memento_drain --singleton --kick
+params:
+  priority:
+    type: int
+    default: 8
+    description: "Prioridad de cola; 8 iguala al nightly para no cederle el paso (override con --priority)."
+  deadline_minutes:
+    type: int
+    default: 0
+    description: "Fijado en 0 (sin techo) en la etapa dag; pisa el 180 de chronicle.yaml."
+mission_id: memento-drain
+nightly_exempt: true
+control:
+  deadline_minutes: 0
+manifest:
+  workdir: .
+  stages:
+    - id: chronicle
+      type: dag
+      recipe: chronicle
+      deadline_minutes: 0
+      on_fail: warn

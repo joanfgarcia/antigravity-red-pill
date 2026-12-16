@@ -122,6 +122,77 @@ def test_ya_hecha_es_idempotente(tmp_path):
 	assert _ya_hecha(tmp_path, dir_rel, p2, "cycle-001/part-02") is False
 
 
+def test_ya_hecha_detecta_un_render_nuevo(tmp_path):
+	"""Un re-render cambia el material sin cambiar las claves: la parte NO está hecha.
+
+	Medido el 2026-12-14 al arreglar el adaptador opencode: `part_done` miraba
+	solo las claves de unidad, así que la parte vieja (anotada sobre un render
+	hueco) se daba por buena, nadie la re-anotaba y el cierre se bloqueaba por
+	«unidad cambiada» para siempre.
+	"""
+	dir_rel = _tree(tmp_path, 4)
+	mapa = _mapa(tmp_path, dir_rel)
+	p1 = _part_node(mapa, "cycle-001/part-01")
+	_run(tmp_path, dir_rel, _Transport(), unit_keys=p1["units"], part_id="cycle-001/part-01")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is True
+
+	split = tmp_path / dir_rel / "memento" / "001-mensajes-0001-0010.md"
+	split.write_text(split.read_text(encoding="utf-8") + "\nAsistente: turno nuevo del adaptador.\n", encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is False
+
+
+def test_ya_hecha_invalida_parte_legacy_sin_unit_hashes_si_cambio_el_material(tmp_path):
+	"""Parte anterior a `unit_hashes` (1-dic): la foto es el mapa `cycles.json`.
+
+	Sin el respaldo al mapa, una parte legacy se daba por hecha para siempre
+	aunque el material hubiera cambiado, y `close_from_parts` la bloqueaba por
+	«unidad cambiada» (ses_dd2a82, 1-dic → 2-dic).
+	"""
+	import hashlib
+
+	dir_rel = _tree(tmp_path, 4)
+	mapa = _mapa(tmp_path, dir_rel)
+	mapa["unit_hashes"] = {u.key: "sha256:" + hashlib.sha256(u.content.encode("utf-8")).hexdigest() for u in work_units(tmp_path / dir_rel)}
+	(tmp_path / dir_rel / "cycles.json").write_text(json.dumps(mapa), encoding="utf-8")
+	p1 = _part_node(mapa, "cycle-001/part-01")
+
+	_run(tmp_path, dir_rel, _Transport(), unit_keys=p1["units"], part_id="cycle-001/part-01")
+	ficha = tmp_path / dir_rel / "annotate" / "_parts" / "cycle-001__part-01.json"
+	data = json.loads(ficha.read_text(encoding="utf-8"))
+	data.pop("unit_hashes", None)
+	ficha.write_text(json.dumps(data), encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is True
+
+	split = tmp_path / dir_rel / "memento" / "001-mensajes-0001-0010.md"
+	split.write_text(split.read_text(encoding="utf-8") + "\nAsistente: turno nuevo del adaptador.\n", encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is False
+
+
+def test_el_cierre_no_se_fia_del_mapa_rancio(tmp_path):
+	"""El contrato es el hash guardado en la parte; el mapa puede quedar viejo.
+
+	Tras un re-render, `cycles.json` conserva los `unit_hashes` del render
+	anterior. Si el cierre prioriza el mapa, una parte ya re-anotada con el
+	material nuevo queda bloqueada por «unidad cambiada» (2026-12-14).
+	"""
+	from red_pill.memento.agentic.annotate import close_from_parts
+
+	dir_rel = _tree(tmp_path, 4)
+	mapa = _mapa(tmp_path, dir_rel)
+	for pid in ("cycle-001/part-01", "cycle-001/part-02"):
+		p = _part_node(mapa, pid)
+		_run(tmp_path, dir_rel, _Transport(), unit_keys=p["units"], part_id=pid)
+
+	cj = tmp_path / dir_rel / "cycles.json"
+	data = json.loads(cj.read_text(encoding="utf-8"))
+	data["unit_hashes"] = {k: "sha256:rancio" for k in (data.get("unit_hashes") or {"x": 0})}
+	cj.write_text(json.dumps(data), encoding="utf-8")
+
+	close_from_parts(tmp_path, dir_rel, "s1", "opencode")
+	meta = json.loads((tmp_path / dir_rel / "annotate" / "_meta.json").read_text(encoding="utf-8"))
+	assert meta["notas"] == 4
+
+
 def test_el_cierre_hereda_el_contrato_sin_task(tmp_path, monkeypatch):
 	"""Sin RP_LLM_TASK el engine del daemon no es fiable: el cierre NO resetea.
 

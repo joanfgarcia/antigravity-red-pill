@@ -1,0 +1,199 @@
+# Router local de modelos (opt-in)
+
+> **Puente opt-in, no vía canónica.** Este router sirve para que OpenCode/Pi
+> elijan un modelo local por `model` y el router cargue la unidad que toque. No
+> sustituye a llama.cpp ni a la NPU: es otro sabor. La **receta de modelos**
+> (parámetros, contextos, KV y medidas) está en
+> [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md); aquí solo está la
+> mecánica del puente.
+
+## Qué resuelve
+
+Un endpoint OpenAI-compatible estable (`127.0.0.1:8780` por defecto) delante de
+unidades que sirven un modelo cada una. El cliente elige por `model`; si no está
+cargado, el router para la unidad actual y arranca la pedida. Solo un modelo vive
+en la GPU a la vez.
+
+## Topología
+
+```
+OpenCode / Pi
+      │  http://127.0.0.1:<router-port>/v1
+      ▼
+ redpill-local-router
+      │  systemctl --user start/stop
+      ├── <unidad-modelo-A>  → 127.0.0.1:<puerto-A>
+      └── <unidad-modelo-B>  → 127.0.0.1:<puerto-B>
+```
+
+- Un modelo/flavor = una unidad + config + puerto.
+- El router no arranca nada al inicio: adopta el modelo que ya esté escuchando.
+- `GET /v1/models` publica el catálogo; `GET /status` el modelo activo.
+
+## Ficheros
+
+| Pieza | Ruta |
+|---|---|
+| Router | `scripts/local_router.py` |
+| Tests | `tests/test_local_router.py` (20) |
+| Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
+| Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
+
+La config real es del equipo: unidades, puertos, modelos instalados y flavors
+probados. En el repo solo vive el código y la unidad de ejemplo.
+
+## Configuración (forma, no valores)
+
+```json
+{
+  "listen": {"host": "127.0.0.1", "port": 8780},
+  "default_model": "<model-id>",
+  "idle_timeout_s": 30,
+  "load_timeout_s": 240,
+  "models": {
+    "<model-id>": {
+      "unit": "<unidad>.service",
+      "port": 9000,
+      "context": 131072,
+      "model_name": "<nombre-que-publica-el-servidor>",
+      "display_name": "<nombre legible>",
+      "card": {"capabilities": {"tools": true}, "flavor": {"kv": "dense"}},
+      "inject": {"reasoning_budget_tokens": 1536}
+    }
+  }
+}
+```
+
+- `model_name` es el id que devuelve el backend en `/v1/models`. Los **flavors**
+  y las variantes de un mismo modelo comparten `model_name`; el `id` del flavor
+  o de la variante es lo que elige el cliente.
+- `card` es la ficha que se publica en `/v1/models`; el router no la interpreta.
+- `inject` (opcional) son campos que el router añade al body **si el cliente no
+  los trae**; lo que manda el cliente siempre gana. Ver *Variantes por petición*.
+
+## Endpoints
+
+- `GET /healthz` — `{"ok": true}`.
+- `GET /v1/models` — catálogo con `context_length`, `status`, `active` y `card`.
+- `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`.
+- `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
+- `POST /admin/load` — arranca un modelo del catálogo sin generar:
+  `{"model": "<id>"}`. Para el resto, levanta la unidad y espera a que responda
+  (240 s); devuelve `model`, `port`, `context` y `switch_ms`. Sin este endpoint,
+  la única forma de calentar un modelo era pedirle una generación.
+- `POST /admin/unload` — descarga las unidades del catálogo (se van VRAM y RAM
+  del cgroup) y devuelve `unloaded`, `before`/`after` (VRAM MiB y RAM MB).
+  Body opcional `{"force": true}`: sin `force`, `409 model_busy` si hay una
+  generación en vuelo. El router sigue escuchando; el siguiente request recarga.
+
+## Cómo se usa
+
+En OpenCode, el provider apunta a `http://127.0.0.1:8780/v1` y los modelos son
+los ids del catálogo:
+
+```bash
+opencode run -m <provider>/<model-id> "…"
+red-pill local-model list          # ids, contexto y estado
+red-pill local-model status        # activo, unidades, VRAM/RAM
+red-pill local-model unload        # liberar la GPU
+```
+
+`red-pill local-model` (en el paquete) es el cliente del router; no hay un
+segundo script que hable con systemd salvo el *fallback* de `unload` cuando el
+router está caído.
+
+## Política de cambio
+
+1. Si el modelo pedido es el activo, proxy directo.
+2. Si no, lock global y espera a que el actual esté **idle**
+   (`active_requests == 0`) hasta `idle_timeout_s` (30 s).
+3. Si sigue ocupado, `409 model_busy` con `Retry-After`. **Nunca se corta una
+   generación en curso.**
+4. Si está idle: se paran **todas** las demás unidades del catálogo (no solo la
+   activa, salvo las que comparten unidad con la destino), se arranca el modelo
+   y se sondea `/v1/models` hasta `load_timeout_s` (240 s). Cambiar entre
+   variantes de la misma unidad no para nada: solo cambia el body.
+5. `502 backend_unavailable` si no arranca; `504 load_timeout` si no queda
+   listo; `400 unknown_model` si el id no está en el catálogo.
+
+### El límite duro
+
+Cambiar de modelo/flavor **mata la KV y el prompt cache** del anterior. Al volver
+a una conversación se repaga su prefill. Sin hibernación no hay cambio en
+caliente: el router solo cambia en idle y el retorno cuesta.
+
+### Clientes externos
+
+El router solo ve el tráfico que pasa por él. Un puente del bench, un cliente
+directo al puerto del modelo o un proceso que arranque la unidad por su cuenta
+**no** cuentan en `active_requests`; un switch los corta. Regla: no conmutar con
+un consumidor externo en uso. Futuro: lease por consumidor.
+
+## Variantes vs flavors
+
+| Cuándo se fija | Parámetros | Cómo se selecciona |
+|---|---|---|
+| Por petición | effort, temperatura, `max_tokens`, tools | **Variante** (`model#low`, `#off`…) |
+| Al arrancar | contexto, KV denso/BasinKV, cuantización del KV, índice, resident, `vram-pool` | **Flavor**: entrada de modelo + unidad + config + puerto |
+
+El contexto y el KV no se cambian por request. Cada combinación **medida** es una
+entrada de flavor; no se publican combinaciones teóricas. La convención y las
+fichas medidas están en [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md).
+
+## Variantes por petición (`inject`)
+
+Un parámetro de petición (p. ej. `reasoning_budget_tokens`) se puede exponer como
+**varias entradas del catálogo que comparten unidad y puerto**. No son flavors:
+no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
+
+```json
+"models": {
+  "gemma": {
+    "unit": "polystrata-gemma.service", "port": 8082, "context": 131072,
+    "model_name": "gemma-4-26b-a4b-qat-ud-q4_k_xl",
+    "inject": {"reasoning_budget_tokens": 1536}
+  },
+  "gemma-low": {
+    "unit": "polystrata-gemma.service", "port": 8082, "context": 131072,
+    "model_name": "gemma-4-26b-a4b-qat-ud-q4_k_xl",
+    "inject": {"reasoning_budget_tokens": 512}
+  }
+}
+```
+
+- El puerto repetido solo se rechaza si cambia la unidad.
+- El id de la variante se traduce a `model_name` antes de proxear.
+- `active_requests` se cuenta por **unidad**: una generación viva en cualquier
+  variante bloquea el cambio de modelo.
+- Se usa cuando el cliente no puede inyectar el campo (OpenCode ignora
+  `variants.settings` con claves que no conoce). Si el cliente puede mandarlo,
+  no hace falta la entrada extra.
+
+## Añadir un modelo
+
+1. Crea la unidad systemd y su config de motor (puerto propio).
+2. Añade la entrada en `~/.config/red-pill/local_router.json` (`unit`, `port`,
+   `context`, `model_name`, `display_name`, `card`).
+3. Añade el modelo al provider del IDE con su `limit.context`.
+4. `systemctl --user restart redpill-local-router.service`.
+5. `curl /v1/models` para confirmar que aparece como `available`.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest tests/test_local_router.py -q
+```
+
+Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
+config, ficha, flavors que comparten `model_name`, `inject` (con el cliente
+ganando), variantes que comparten unidad sin switch, stream contado hasta
+cerrarse, puerto compartido por la misma unidad, `unload` (todas las unidades,
+`409` si hay tráfico, `force` y el endpoint) y `load` (arranque por id y modelo
+desconocido).
+
+## Futuro
+
+- Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
+  catálogo con los jobs, en vez de un segundo router.
+- Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
+- Hibernación para cambiar de modelo/flavor sin perder la KV.

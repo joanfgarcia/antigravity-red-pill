@@ -117,7 +117,8 @@ Deferred, resumable jobs (`BACKGROUND_DEFERRED`) on the central queue — the su
 | Subcommand | Description |
 |------------|-------------|
 | `submit` | Enqueue a deferred job (recipe, or raw source + payload) |
-| `list [--all] [--mission M]` | List active, paused and queued jobs. `--all` includes COMPLETED; `--mission` filters by isolation group |
+| `list [--all] [--mission M]` | List active, paused and queued jobs. `--all` includes COMPLETED; `--mission` filters by isolation group. Human output aligns columns with dynamic widths (`PROGRESS` min 34, never truncates), and shows `CREATED`/`UPDATED` in local time (`YYYY-MM-DD HH:MM:SS`: `created_at` is the actual enqueue time in the queue, not a scheduled time) |
+| `recipe-list [pattern] [--source S] [--all] [--long] [--json]` | Catálogo de recetas YAML visibles desde el cwd (misma precedencia que `submit --recipe`): `NAME · SOURCE · PRIO · DESCRIPTION`. `--all` incluye seeds y plantillas `_TEMPLATE_*`; `--long` muestra ayuda, parámetros propios y ruta; `--json` da la misma información estructurada. La descripción/ayuda sale de `description`/`help` en el YAML, con fallback al título y al comentario de cabecera de la receta |
 | `status <job_id>` | Full detail of one job (checkpoint, progress) |
 | `pause <job_id>` | Pause a job (the runner won't execute the next step) |
 | `resume <job_id>` | Resume a paused job from its checkpoint |
@@ -144,6 +145,20 @@ Example — enqueue the sleep cycle from its recipe, guarded against duplicates:
 ```bash
 red-pill job submit --recipe sleep --singleton
 ```
+
+Discover the available recipes (description, source, priority; `--long` for help and params):
+
+```bash
+red-pill job recipe-list
+red-pill job recipe-list memento --long
+red-pill job recipe-list --source dag_job --json
+```
+
+Recipe metadata for `recipe-list` (top-level keys, never sent to the driver):
+
+- `description:` one-line summary (fallback: `title` or the leading comment paragraph).
+- `help:` long help text (fallback: the YAML header comments).
+- `params:` optional map/list of recipe-specific knobs (`name`, `description`, optional `default`/`type`/`required`/`values`). Common `job submit` flags (`--priority`, `--title`, `--mission`, `--singleton`, `--kick`, `--paused`, `--continuity`, `--allow-tmp`) apply to every recipe and are shown by `recipe-list --long`.
 
 Jobs can be referenced by full UUID or by the short prefix shown by `job list`.
 
@@ -357,6 +372,37 @@ red-pill identity <subcommand>
 | `bootstrap [--ai-name NAME] [--ai-role ROLE] [--user-name NAME] [--user-role ROLE] [--skin SKIN]` | Initialize sovereign identity from scratch |
 | `refresh` | Synthesize and refresh session context (`wake_up` protocol) |
 | `purge` | **⚠️ GDPR Art. 17 — Right to be Forgotten.** Destroys ALL memory collections and local identity. Irreversible. |
+
+---
+
+### `local-model` — Modelo local (router S-06)
+```bash
+red-pill local-model [list]
+red-pill local-model status
+red-pill local-model load <model-id>
+red-pill local-model unload [--force]
+```
+Cliente del router local (`127.0.0.1:8780`, o `--url` / `REDPILL_ROUTER_URL`).
+El catálogo manda: `list` publica los ids con su contexto y estado, y cualquier
+id se arranca por nombre sin tocar systemd.
+
+| Subcommand | Description |
+|------------|-------------|
+| `list` (default) | Modelos del catálogo con contexto y `loaded`/`available` |
+| `status` | Modelo activo, peticiones en vuelo, unidades y VRAM/RAM |
+| `load <id>` | Arranca (o adopta) ese modelo; para el resto y espera hasta 240 s |
+| `unload [--force]` | Descarga y libera GPU/RAM; `--force` corta una generación en curso. Con el router caído cae a `systemctl --user stop` de `polystrata-*` |
+
+---
+
+### `session` — Alma y Coro (política de ingesta)
+```bash
+red-pill session mark [--id last|<id>|provider:<id>] [--provider P] \
+  [--kind dialog|bench|ops|dry-run] [--ingest full|artifacts|skip] \
+  [--artifact <ruta>] [--title T] [--marked-by QUIÉN] [--json]
+red-pill session policy [--id <id>] [--json]
+```
+`mark` fija la política de ingesta de una sesión en `session.db → session_policy`; sin `--kind`, `--id last` resuelve la última sesión registrada. `artifacts` emite una nota de artefacto (informe + procedencia) en vez del transcript y **sí asciende**; `skip` no ingiere y deja huella fantasma. `policy` lista todas las marcas o la de una sesión. Marcar una sesión ya renderizada dispara su re-render. El resto de subcomandos (`mirror`, `rehydrate`, `compact`, `moderate`, `wake-policy`…) siguen disponibles en `red-pill session --help`.
 
 ---
 

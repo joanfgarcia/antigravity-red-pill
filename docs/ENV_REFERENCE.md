@@ -1,4 +1,4 @@
-# Red Pill Protocol: Environment Configuration Reference (v8.0.0)
+# Red Pill Protocol: Environment Configuration Reference (v8.7.0)
 
 This document provides a comprehensive list of all parameters available in the `.env` file, their purposes, default values, and what specific behaviors they activate or deactivate within the Bünker ecosystem.
 
@@ -28,6 +28,7 @@ This document provides a comprehensive list of all parameters available in the `
 | `VECTOR_SIZE` | `384` | Expected dimensional output from the embedding model. Must match the model exactly. |
 | `EXECUTION_PROVIDER`| `None` | Hardware acceleration strategy (e.g., `cpu`, `cuda`, `coreml`). |
 | `FASTEMBED_CACHE_PATH` | `<project>/storage/models` | Absolute path to the locally cached embedding model weights. |
+| `HF_OFFLINE` | `True` | Única política de Hugging Face: con `True` ningún proceso consulta el Hub (ni HEAD de frescura ni descargas): carga de caché. Se traduce a `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`. La única excepción es el refresco programado del Janitor (`hf_model_refresh`), que corre en un subproceso con `HF_OFFLINE=0`. |
 | `READ_PATH_PRUNING_ENABLED` | `False` | When `False`, `search_and_reinforce` hides eroded engrams from a result but never DELETES them — forgetting is the sleep cycle's job, not a lookup's. `True` restores the legacy destructive-read behavior. |
 | `SLEEP_CHUNK_SIZE` | `500` | Max characters per chunk the sleep cycle feeds the distiller. Large with a big-context distiller (qwen35_9b, 32k); keep `<=1000` with Samantha (4k ctx). The shipped `.env.example` overrides it to `6000`. |
 
@@ -59,6 +60,21 @@ This document provides a comprehensive list of all parameters available in the `
 | `EROSION_RATE` | `0.01` | How much reinforcement score is removed per cycle. At 0.01, standard memories last ~4 days without reinforcement. |
 | `IMMUNITY_THRESHOLD`| `10.0` | Any memory achieving this reinforcement score becomes un-erasable ("immune"). |
 | `REINFORCEMENT_INCREMENT`| `0.1` | Amount added to a memory's score every time it is actively recalled. |
+
+### RAG — señal de uso y guard de `mark_used` (RFC-RAG-001 §9, S-01)
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `RAG_USED_SIGNAL_ENABLED` | `False` | Master switch: `recall` writes exposure counters and `mark_used` is accepted. With `false`, the behavior is the pre-F3 one. |
+| `RAG_EXPOSURE_WEIGHT` | `0.1` | Fraction of `REINFORCEMENT_INCREMENT` applied per retrieval (exposure, not merit). `0.1` → 0.01 per recall; 20 exposures cross the 0.2 floor. |
+| `RAG_USED_GUARD` | `strict` | `strict` rejects unverifiable uses; `advisory` is **test/dev only** (marks anyway, reports violations as telemetry). |
+| `RAG_USED_SCOPE` | `session_ring` | Scope resolver: only ids recalled in this session are accepted. The strategy hook is parameterizable; `recall_handle`/other resolvers can be added without changing the `mark_used` contract. |
+| `RAG_USED_SCOPE_TTL_MIN` | `30` | Minutes a recall candidate stays valid for `mark_used`. |
+| `RAG_USED_SCOPE_MAX_RECALLS` | `20` | Max recall batches kept per session/collection (LRU eviction). |
+| `RAG_USED_CANDIDATE_LIMIT` | `12` | Max candidates printed in the recall block. The block shows the session set (not only the last recall); the cap keeps a 4B from drowning in UUIDs. |
+| `RAG_USED_HANDLE_VISIBILITY` | `rejection` | `rejection` (only on refusal), `always`, or `debug`. The handle is for audit; it is not a bypass. |
+| `RAG_USED_EVIDENCE_WINDOW` | `last_turn` | Window for the answer-level oracle (bench/interceptor): `last_turn` or `last_message`. The server-side guard validates the quote against the engram. |
+
+The guard is **provenance**, not utility: it checks that the id was in this session's recall candidates, that the literal quote exists in the engram, that the memory is not obsolete, and that the optional `target` filter matches. `operator_confirmed` is only honored when the identity channel has role `operator`; the model cannot self-confirm the 1.5×. In the tool the field is `target` (not `scope`: the consolidated API already uses `scope` for the recall enum). If the call includes `answer` (the plan/response text) and `target`, the server **completes** the cited vigente memories of the target that the model did not list: the answer is the citation; without `target` it does not complete.
 
 ### Emotional Seeding & Symbiosis
 | Parameter | Default | Description |
@@ -262,6 +278,7 @@ Plugins 05–10. Each is independently toggleable.
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `MEMENTO_ROOT` | `""` (→ `~/.local/share/red-pill/memento/`) | Root of the on-disk chronicle tree. Operator-overridable. |
+| `RED_PILL_SESSION_KIND` | _(unset)_ | Kind de **nacimiento** de la sesión: `dialog` (default), `bench`, `ops` o `dry-run`. Deriva `ingest` (`full`/`artifacts`/`skip`) y se guarda en `session.db` → `session_policy`; la marca explícita (`red-pill session mark`) siempre gana. Solo lo lee el proceso que abre la sesión: la ascensión del sueño lo ignora a propósito. Con `bench`/`ops` el render sustituye el transcript por una nota de artefacto (el informe sí asciende); `dry-run` no ingiere y deja huella fantasma. |
 | `MEMENTO_SOURCES` | `[]` (→ follows `CHRONICLE_ARCHIVE_SOURCES`) | Per-source enable/disable for the Memento render. |
 | `MEMENTO_RAW_ENABLED` | `True` | Write `raw/` provider-native backups + `meta.json` (the single backup point; unscrubbed — never in git). |
 | `MEMENTO_SPLIT_MAX_MESSAGES` | `200` | Split trigger + per-chunk cap (backstop; chars bind first). |
@@ -526,7 +543,6 @@ Code-default value shown; override by the field name via env.
 | `DEFAULT_COLOR` | `"gray"` |
 | `DEFAULT_EMOTION` | `"neutral"` |
 | `DUAL_BIND_PROXY_URL` | `"http://127.0.0.1:8760"  # Base URL of the dual-bind proxy (VRAM unload endpoint)` |
-| `EMBEDDING_LOCAL_FILES_ONLY` | `True` |
 | `EMERGENCY_CLOUD_OVERRIDE` | `False` |
 | `FLOW_REGISTRY_PATH` | `os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flow_registry.yaml")` |
 | `GRAPHIFY_RAG_ENABLED` | `True` |

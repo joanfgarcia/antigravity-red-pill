@@ -32,6 +32,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | [SIGNAL_LIFECYCLE.md](TECHNICAL/SIGNAL_LIFECYCLE.md) | Contrato de señales: el dolor nace con su entierro (estado vs instantánea, tablero vs buzón) y el guard que lo impone |
 | [PENDING_BRANCHES.md](TECHNICAL/PENDING_BRANCHES.md) | Ramas pendientes de aterrizar (HANDOFF-001 A+C): la medición de contenido alimenta `OPEN LOOPS` y una señal con entierro |
 | [BENCH_RECIPE.md](TECHNICAL/BENCH_RECIPE.md) | Receta del banco: levantar una caja (Dokimé/Titanium), qué mide cada instrumento y cómo leerlo |
+| [BENCH_RAG_USO.md](TECHNICAL/BENCH_RAG_USO.md) | Banco RAG-uso: exposición vs uso en una tarea multi-turno, con semilla YAML, probe determinista y checklist de reproducibilidad |
 | [BENCH_ADMISSION.md](TECHNICAL/BENCH_ADMISSION.md) | Puerta de admisión del banco: qué modelo local entra (español + tools + multiturn), ventanas medidas y techo de contexto |
 | [BITNET_FLAVORS.md](TECHNICAL/BITNET_FLAVORS.md) | Mapa de fuentes y receta para recrear llama.cpp/BitNet: pins, sabores, verificación |
 | [NEON_LINK_EDGE_HUB.md](TECHNICAL/NEON_LINK_EDGE_HUB.md) | Technical architecture of the Neon-Link Edge Hub middleware |
@@ -194,6 +195,7 @@ Project-level rules and standards. These govern how the project itself is built 
 |----------|-----------|
 | [PROTOCOL_OF_SILENCE.md](CORE/PROTOCOL_OF_SILENCE.md) | Universal coding standard for Human-AI co-authored systems (all languages) |
 | [CONVENTIONS.md](CORE/CONVENTIONS.md) | Naming and structure conventions — UPPERCASE docs, lowercase code, decision table |
+| [DEPRECATIONS.md](CORE/DEPRECATIONS.md) | Deprecations register — one release, then removal (enforced by `tests/test_deprecations.py`) |
 | [LANGUAGE_POLICY.md](CORE/LANGUAGE_POLICY.md) | Scaffold in English, interface in the agreed language, personal text never machine-translated |
 | [GLOSSARY.md](CORE/GLOSSARY.md) | The vocabulary bridge — the four mood registers, mood codes, and renames in flight |
 | [IDENTITY_AND_INSTANCE.md](CORE/IDENTITY_AND_INSTANCE.md) | Identity & instance policy — the repo is engine + novel; agent/operator identity is instance config |
