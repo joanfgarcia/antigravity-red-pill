@@ -386,3 +386,80 @@ def test_forma_invalida_por_debajo_del_minimo_se_propaga(monkeypatch):
 
 	with pytest.raises(runtime.MalformedResponseError):
 		annotation_phases.extract_resilient(None, "x" * 5000, min_chars=1200)
+
+
+def test_array_valido_con_corchete_dentro_de_una_nota_no_es_un_corte(monkeypatch):
+	"""15-dic (`ddf62`): el contador de corchetes no miraba las cadenas.
+
+	Una nota citaba el regex `` `[CORO]` `` y `` `[CORO` ``; `unclosed_json_array`
+	veía más `[` que `]` y convertía un array JSON válido en
+	`TruncatedResponseError`. Se parsea con `raw_decode` y el conteo ignora las
+	cadenas (también escapes y corchetes anidados).
+	"""
+	from red_pill.memento.agentic import annotation_phases
+
+	monkeypatch.setattr(runtime, "_LAST_TRUNCATED", False, raising=False)
+	raw = json.dumps(
+		[
+			{
+				"text": 'Joan corrigió el regex al sobre real `[CORO]`: ahora cuenta `[CORO`, `CORO notify` y "literal [ abierto"',
+				"significance": 0.5,
+			},
+			{"text": "otra idea limpia", "significance": 0.4},
+		],
+		ensure_ascii=False,
+	)
+	assert runtime._extract_json_array(raw) == json.loads(raw)
+	assert runtime.unclosed_json_array(raw) is False
+	ideas = annotation_phases._ideas_or_raise(raw, "p")
+	assert len(ideas) == 2
+	# Un corte real sigue detectándose.
+	assert runtime.unclosed_json_array('```json\n[{"text": "se cor') is True
+
+
+def test_detector_bucle_repeticion_reconoce_la_salida_repetida():
+	from red_pill.memento.agentic import runtime
+
+	idea = {"text": "Joan me pidió un inventario de bucles", "significance": 0.6}
+	raw = "```json\n[" + ",\n".join(json.dumps(idea, ensure_ascii=False) for _ in range(39))
+
+	assert runtime._looks_like_repetition_loop(raw) is True
+	variado = json.dumps([{"text": f"idea {i}", "significance": 0.5} for i in range(6)], ensure_ascii=False)
+	assert runtime._looks_like_repetition_loop(variado) is False
+
+
+def test_http_transport_reintenta_bucle_con_mas_temperatura(monkeypatch):
+	"""La salida repetida que no rompe el 0,3 se reintenta más caliente (`da48c786`)."""
+	from unittest.mock import MagicMock, patch
+
+	import red_pill.config as cfg
+	from red_pill.memento.agentic import runtime
+
+	monkeypatch.setenv("RP_LLM_TASK", "annotate")
+	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_REPEAT_PENALTY", 1.1)
+	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
+	repeticion = "```json\n[" + ",\n".join(
+		json.dumps({"text": "misma idea", "significance": 0.6}) for _ in range(39)
+	)
+	valido = '[{"text": "idea única", "significance": 0.6}]'
+
+	def resp(finish, text):
+		m = MagicMock()
+		m.status_code = 200
+		m.json.return_value = {"model": "k2", "choices": [{"finish_reason": finish, "message": {"content": text}}]}
+		return m
+
+	respuestas = [resp("length", repeticion), resp("length", repeticion), resp("stop", valido)]
+	payloads = []
+
+	def _post(_url, **kwargs):
+		payloads.append(json.loads(json.dumps(kwargs["json"])))
+		return respuestas.pop(0)
+
+	with patch("requests.post", side_effect=_post):
+		out = runtime.http_transport("sys", "user", 2048)
+
+	assert out == valido
+	assert runtime.last_truncated() is False
+	assert [p["temperature"] for p in payloads] == [0.1, 0.3, 0.5]
+	assert payloads[2]["repeat_penalty"] > 1.1

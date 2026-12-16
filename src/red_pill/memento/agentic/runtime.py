@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -770,6 +771,22 @@ class PromptTooLongError(RuntimeError):
 	"""
 
 
+_RE_TEXT_IDEA = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _looks_like_repetition_loop(text: str) -> bool:
+	"""¿La salida truncada es un bucle de repetición del modelo?
+
+	K2 repite la misma idea objeto a objeto hasta agotar `max_tokens` (herida
+	`da48c786`, 2026-12-16: 39 copias idénticas sobre 163 chars de material).
+	Devuelve True si al menos la mitad de las filas `"text"` son la misma cadena.
+	"""
+	textos = _RE_TEXT_IDEA.findall(text or "")
+	if len(textos) < 3:
+		return False
+	return len(set(textos)) * 2 <= len(textos)
+
+
 def http_transport(system: str, user: str, max_tokens: int, temperature: float = 0.1) -> str:
 	"""Envío al LLM local con recorte adaptativo ante 500 por exceso de contexto.
 
@@ -781,6 +798,10 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 	reintenta UNA vez con un 50 % más de margen antes de devolver. El pase de
 	annotate consulta `last_truncated()` y aborta sin tocar disco si aun así se
 	cortó: nunca se descartan ideas en silencio.
+
+	2026-12-16: si el corte es un bucle de repetición (la misma fila repetida),
+	el reintento con 0,3 puede seguir en bucle (caso `da48c786`); se permiten
+	hasta dos reintentos extra escalando temperatura y `repeat_penalty`.
 
 	Watchdog (2026-09-15): timeout por llamada `MEMENTO_LLM_TIMEOUT` (default
 	180s). Una generación de distill/refine no debe excederlo; si lo hace, la
@@ -882,6 +903,7 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 		# contaban como fallo).
 		global _LAST_TRUNCATED
 		_LAST_TRUNCATED = _choice.get("finish_reason") == "length"
+		content = str(_choice.get("message", {}).get("content") or "").strip()
 		if _LAST_TRUNCATED:
 			# 2026-10-30: K2 con 1024 tokens truncaba el array a medias → el parser
 			# no encontraba el cierre y la sesión salía con 0 notas. Parecía "no hay
@@ -902,11 +924,24 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 					payload["temperature"] = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
 					logger.warning(f"LLM truncado — reintento con temperatura {payload['temperature']} para romper el bucle")
 				continue
+			if llm["task"] == "annotate" and _attempt < 3 and _looks_like_repetition_loop(content):
+				# K2 puede seguir repitiendo la misma idea con el 0,3 del primer
+				# reintento: se escala la temperatura y la penalización de repetición.
+				base = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
+				hotter = min(max(float(payload.get("temperature", temperature) or temperature), base) + 0.2, 0.7)
+				payload["temperature"] = hotter
+				rp_now = float(payload.get("repeat_penalty", 0) or 0)
+				if rp_now > 0:
+					payload["repeat_penalty"] = min(rp_now + 0.1, 1.3)
+				extra = f" y repeat_penalty {payload['repeat_penalty']}" if rp_now > 0 else ""
+				logger.warning(
+					f"LLM truncado en bucle de repetición (modelo={_body.get('model')}) — reintento con temperatura {hotter}{extra}"
+				)
+				continue
 			logger.warning(
 				f"LLM truncado (finish_reason=length, max_tokens={budget}, modelo={_body.get('model')}) "
 				"— sin margen: el pase decidirá (annotate aborta sin tocar disco)"
 			)
-		content = str(_choice.get("message", {}).get("content") or "").strip()
 		_usage = _body.get("usage") or {}
 		_LAST_CALL_STATS.update(
 			{
@@ -994,14 +1029,36 @@ def unclosed_json_array(text: str) -> bool:
 	"""True si el texto abre un array JSON que no cierra (respuesta truncada).
 
 	Un `[]` válido cierra y no dispara: la lista vacía legítima sigue siendo un
-	resultado. Solo cuenta el desbalance de corchetes desde el primer `[`.
+	resultado. El conteo ignora los corchetes dentro de las cadenas JSON (con
+	escapes): una nota que cita `[CORO` no es un array abierto. El contador
+	ingenuo leía esa cita como corte y tiraba JSON válido (herida `ddf62`,
+	2026-12-16).
 	"""
 	stripped = _strip_code_fence(text or "")
 	start = stripped.find("[")
 	if start < 0:
 		return False
-	body = stripped[start:]
-	return body.count("]") < body.count("[")
+	depth = 0
+	in_string = False
+	escape = False
+	for ch in stripped[start:]:
+		if in_string:
+			if escape:
+				escape = False
+			elif ch == "\\":
+				escape = True
+			elif ch == '"':
+				in_string = False
+			continue
+		if ch == '"':
+			in_string = True
+		elif ch == "[":
+			depth += 1
+		elif ch == "]":
+			depth -= 1
+			if depth == 0:
+				return False
+	return depth > 0
 
 
 def _extract_json_array(text: str) -> Optional[List[Dict[str, Any]]]:
@@ -1009,21 +1066,17 @@ def _extract_json_array(text: str) -> Optional[List[Dict[str, Any]]]:
 
 	Tolera vallas markdown: varios modelos (K2 entre ellos) devuelven ```` ```json ````
 	alrededor del array aunque el prompt pida JSON puro (2026-10-30).
+
+	2026-12-16: parsea con `raw_decode` en vez de contar corchetes a mano. El
+	contador no miraba las cadenas y una nota con `` `[CORO` `` desbalanceaba el
+	array completo (`ddf62`, `cycle-001/part-10`).
 	"""
-	text = _strip_code_fence(text)
+	text = _strip_code_fence(text or "")
 	start = text.find("[")
 	if start < 0:
 		return None
-	depth = 0
-	for i in range(start, len(text)):
-		if text[i] == "[":
-			depth += 1
-		elif text[i] == "]":
-			depth -= 1
-			if depth == 0:
-				try:
-					parsed = json.loads(text[start : i + 1])
-					return parsed if isinstance(parsed, list) else None
-				except Exception:
-					return None
-	return None
+	try:
+		parsed, _end = json.JSONDecoder().raw_decode(text, start)
+	except Exception:
+		return None
+	return parsed if isinstance(parsed, list) else None
