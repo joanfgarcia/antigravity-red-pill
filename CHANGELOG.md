@@ -1,3 +1,14 @@
+## [Unreleased]
+
+### 📚 Lore
+
+- **[NEW] Capítulo 35 — El Gigante Repartido**: las grietas arregladas este otoño
+  (la ventana de OpenCode que estaba sin leer, la memoria que exige cita, la deuda
+  de dolor cobrada dos veces, la cola que esperaba a un testigo), el recibidor
+  vaciado antes de recibir al gigante y la llegada de Qwen4 con PolyStrata: un
+  gigante de 35B que solo despierta 3B por token, 100 t/s en 8 GB, y el vestíbulo
+  del router local que despierta la voz que cada petición pide.
+
 ## [8.7.0] - 2026-12-15 (La memoria deja de perder conversaciones, el banco se distingue del diálogo y el router local encuentra su sitio)
 
 > Sección cerrada sobre `next` para `8.7.0` (2026-12-15), cubriendo todo el
