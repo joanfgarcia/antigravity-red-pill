@@ -871,8 +871,21 @@ def part_done(
 	except Exception:
 		_ahora = {}
 	_guardadas = {str(k): str(v) for k, v in (data.get("unit_hashes") or {}).items()}
+	_mapa_uh: Dict[str, str] = {}
+	if len(_guardadas) < len(files):
+		# Partes anteriores al contrato de `unit_hashes` (1-dic): la foto del
+		# render con el que se anotaron vive en `cycles.json`. Sin este respaldo
+		# una parte legacy se daba por hecha para siempre aunque el material
+		# hubiera cambiado, y `close_from_parts` la bloqueaba por «unidad
+		# cambiada» (ses_dd2a82, 1-dic → 2-dic). El contrato real es el hash de
+		# la parte; el mapa solo es respaldo para las unidades que no lo tienen.
+		try:
+			_mapa = json.loads((Path(root) / dir_rel / "cycles.json").read_text(encoding="utf-8"))
+			_mapa_uh = {str(k): str(v) for k, v in (_mapa.get("unit_hashes") or {}).items()}
+		except (OSError, json.JSONDecodeError):
+			_mapa_uh = {}
 	for unit in files:
-		ref = _guardadas.get(str(unit))
+		ref = _guardadas.get(str(unit)) or _mapa_uh.get(str(unit))
 		if ref and _ahora and _ahora.get(str(unit)) != ref:
 			return False
 	if data.get("degraded") or data.get("failed_units"):

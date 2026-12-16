@@ -141,6 +141,33 @@ def test_ya_hecha_detecta_un_render_nuevo(tmp_path):
 	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is False
 
 
+def test_ya_hecha_invalida_parte_legacy_sin_unit_hashes_si_cambio_el_material(tmp_path):
+	"""Parte anterior a `unit_hashes` (1-dic): la foto es el mapa `cycles.json`.
+
+	Sin el respaldo al mapa, una parte legacy se daba por hecha para siempre
+	aunque el material hubiera cambiado, y `close_from_parts` la bloqueaba por
+	«unidad cambiada» (ses_dd2a82, 1-dic → 2-dic).
+	"""
+	import hashlib
+
+	dir_rel = _tree(tmp_path, 4)
+	mapa = _mapa(tmp_path, dir_rel)
+	mapa["unit_hashes"] = {u.key: "sha256:" + hashlib.sha256(u.content.encode("utf-8")).hexdigest() for u in work_units(tmp_path / dir_rel)}
+	(tmp_path / dir_rel / "cycles.json").write_text(json.dumps(mapa), encoding="utf-8")
+	p1 = _part_node(mapa, "cycle-001/part-01")
+
+	_run(tmp_path, dir_rel, _Transport(), unit_keys=p1["units"], part_id="cycle-001/part-01")
+	ficha = tmp_path / dir_rel / "annotate" / "_parts" / "cycle-001__part-01.json"
+	data = json.loads(ficha.read_text(encoding="utf-8"))
+	data.pop("unit_hashes", None)
+	ficha.write_text(json.dumps(data), encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is True
+
+	split = tmp_path / dir_rel / "memento" / "001-mensajes-0001-0010.md"
+	split.write_text(split.read_text(encoding="utf-8") + "\nAsistente: turno nuevo del adaptador.\n", encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is False
+
+
 def test_el_cierre_no_se_fia_del_mapa_rancio(tmp_path):
 	"""El contrato es el hash guardado en la parte; el mapa puede quedar viejo.
 
