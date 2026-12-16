@@ -36,6 +36,21 @@ Rule del kernel). Sin ceremonia: mensaje corto y ya.
 - Los agentes crean/editan su contenido libremente, respetando este archivo y el
   frontmatter YAML (`FRONTMATTER_TEMPLATE.md`).
 
+## Planner mecánico — `planner/tools/desk.py`
+
+Para cualquier trabajo mecánico del planner (crear idea/RFC/tarea/receta, cambiar
+estado, mover cola/archivo, regenerar derivados, comprobar) **llama al CLI**:
+
+```bash
+python3 planner/tools/desk.py              # guía de uso
+python3 planner/tools/desk.py --help       # o desk.py <verbo> --help
+```
+
+El CLI se explica solo y sus errores dicen qué falta; **no hace falta leer
+convenciones antes ni editar plantillas/frontmatter a mano**. El CLI no decide
+QUÉ: eso lo decides tú; él ejecuta la mecánica. Tras crear/mover/cerrar, termina
+con `desk.py sync` y `desk.py check`.
+
 ## Grafo de enlaces y tools del germen (RFC-ENLACES-001)
 
 - **Al añadir / mover / renombrar / actualizar docs del desk, mantén el grafo de

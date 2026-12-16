@@ -70,13 +70,19 @@ python3 planner/tools/panel.py --status implemented  # lo terminado
 python3 planner/tools/state.py -o STATE.md           # entrada en frío
 ```
 
-Los movimientos que sí existen, y son pocos:
+Los movimientos que sí existen, y son pocos — y para lo mecánico usa el CLI
+(`planner/tools/desk.py`, RECIPE-001), que además aplica los gates:
 
 ```bash
-git mv planner/pending/MI_TAREA planner/in_progress/        # arranca
-git mv planner/in_progress/MI_TAREA archive/<proyecto>/     # termina
-git mv planner/design/<familia> archive/<proyecto>/         # cierra la familia entera
+python3 planner/tools/desk.py new idea|research|design|pending|in_progress|recipe <ID> --title "..."
+python3 planner/tools/desk.py status <ruta|ID> <nuevo-status> [--reason "..."] [--evidence "..."]
+python3 planner/tools/desk.py sync                         # regenera STATE.md y INDEX
+python3 planner/tools/desk.py check                        # decisions + links + state + recipes-index
 ```
+
+Equivalencia manual (solo si sabes lo que haces): `pending`→`in_progress` y
+`in_progress`→`archive/<proyecto>/` los mueve `desk.py status`; la familia
+`design/<familia>/` entera se archiva al cerrar todas sus piezas.
 
 ## Flujo blando (no es un pipeline duro)
 
