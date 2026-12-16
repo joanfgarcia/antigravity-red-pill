@@ -27,19 +27,31 @@ inactivos; la cola de jobs está vacía.
 | 4,98 GB | `granite-4.2-8b-Q4_K_M.gguf` · `granite_4_2_8b` | Tareas **refine**, **validate**, **conversation**, **distill_low**; catálogo; `bench_local` roster | **Activo — se queda** |
 | 3,30 GB | `opt/k2-bench/models/Spark-X2.6-4B-Q4_K_M.gguf` · `spark_x2_6_4b` / `_hub` | Cascada `conversational` del catálogo; **bench** por defecto en `bench_memory`/`bench_hard`/`bench_compare`/`bench_minion_runner`, `bench_admission`, `rag_uso`, jobs de bake-off | **Banco/cascada — se queda** |
 | 1,86 GB | `Ternary-Bonsai-2-9B-PTQ1_0.gguf` · `bonsai_2_9b` / `_instruct` | Tarea **titles**; calibración de slots; `bonsai_eval` | **Activo — se queda** |
-| 2,00 GB | `tiny-aya-water-q4_k_m.gguf` · `tiny_aya_water_chat` | Sin tarea: `titles` pasó a `bonsai_2_9b`; catálogo lo da por retirado; sólo receta vieja `memento_rescore.yaml` y tests históricos | **Candidato a purgar (2,0 GB) + limpiar perfil** |
-| 5,80 GB | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | **Cero referencias** en perfiles/scripts/configs/jobs/bench; sólo una mención en la ficha como hermana MTP | **Huérfano — purgar (5,8 GB)** |
-| 0,86 GB | `mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf` | **Cero referencias**; la ficha de MiMo dice «visión descargado, sin probar» | **Huérfano — purgar (0,86 GB)** |
-| 0,59 GB | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | **Cero referencias** salvo nota de memoria «visión, opcional» | **Huérfano — purgar (0,59 GB)** |
-| 0,41 GB | `Ternary-Bonsai-2-2B-PTQ1_0.gguf` | **Cero referencias** en perfiles/scripts/configs/docs | **Huérfano — purgar (0,41 GB)** |
+| 2,00 GB | `tiny-aya-water-q4_k_m.gguf` · `tiny_aya_water_chat` | Sin tarea: `titles` pasó a `bonsai_2_9b`; catálogo lo da por retirado; sólo receta vieja y tests históricos | **PURGADO 2026-12-16** (pesos + perfil retirado) |
+| 5,80 GB | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | Cero referencias en perfiles/scripts/configs/jobs/bench | **PURGADO 2026-12-16** |
+| 0,86 GB | `mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf` | Cero referencias; visión sin probar | **PURGADO 2026-12-16** |
+| 0,59 GB | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | Cero referencias salvo nota «visión, opcional» | **PURGADO 2026-12-16** |
+| 0,41 GB | `Ternary-Bonsai-2-2B-PTQ1_0.gguf` | Cero referencias en perfiles/scripts/configs/docs | **PURGADO 2026-12-16** |
 
-**Purga clara (4 archivos huérfanos): 7,65 GB.** `tiny-aya-water` añade 2,0 GB
-si el Operador confirma que se retira también su perfil/receta legacy.
+**Purga ejecutada el 2026-12-16 (orden del Operador): 9,65 GB liberados** —
+4 huérfanos (7,65 GB) + `tiny-aya-water` (2,0 GB). Perfil
+`tiny_aya_water_chat` retirado de `model_profiles.yaml`; la receta legacy
+`memento_rescore.yaml` ya no lo referencia. El directorio de modelos queda en
+~24 GB.
 
 Otros elementos pequeños de `~/.local/share/red-pill/models/` que **se quedan**:
 embeddings de Qdrant (393 MB, usados por la memoria), tokenizer `Qwen3-1.7B`
 (16 MB, usado por `scripts/harness_cost.py`), licencias/readme/presets y
 `mimo_chat_template.jinja` (4 KB, sin referencias; inocuo).
+
+**Decisión del Operador (2026-12-16)**: los dos pesos de Qwen4 de
+`PolyStrata-data/models` se quedan por ahora (prueba en curso; si se queda uno
+será el abliterated), y `qwen-image-2.1` se queda porque es el generador de
+imágenes activo. En la caché de Hugging Face se liberaron ~2,5 GB de dataset
+duplicado/regenerable (`datasets/roneneldan___tiny_stories` y `datasets/json`);
+se mantienen `hub/models--convaiinnovations--laya` (sidecar Laya activo),
+`models--boltuix--bert-emotion` y `datasets--baartmar--nsm_dataset` (usado por
+scripts de Frankenswarm).
 
 ### Otros modelos fuera de `~/.local/share/red-pill/models/`
 
