@@ -51,7 +51,7 @@ PHASE_DIRS = {
 # Una bandeja que no aparece aquí no se revisa: puede tener cualquier estado.
 STRICT_PHASE_STATUSES = {
 	"planner/pending": {"pending", "blocked", "paused"},
-	"planner/in_progress": {"in-progress", "implemented", "blocked", "paused"},
+	"planner/in_progress": {"in-progress", "implemented", "in-observation", "blocked", "paused"},
 }
 
 # rutas que se consideran "activo" (se muestran por defecto)

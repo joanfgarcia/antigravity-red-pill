@@ -217,6 +217,19 @@ for seed in model_profiles model_catalog task_profiles runtimes media_profiles; 
 	fi
 done
 
+# 3.7 Desk scaffold/refresh (DESK-001 / RECIPE-001) — same contract as install_neo.sh.
+# Puesto content copy-if-absent; germen aligned with backup; prose blocks 3-way merged.
+if [ -d "$REPO_ROOT/seeds/desk" ] && [ -f "$REPO_ROOT/scripts/scaffold_desk.sh" ]; then
+	AGENT_CORE_DIR="${AGENT_CORE_DIR:-${WORKSPACE_ROOT:-$HOME/Documents/IA}/Agent_Core}"
+	if [[ "$AGENT_CORE_DIR" == "~"* ]]; then
+		AGENT_CORE_DIR="${AGENT_CORE_DIR/#\~/$HOME}"
+	fi
+	echo -e "${BLUE}Refrescando scaffold del desk (${AGENT_CORE_DIR})...${NC}"
+	if ! REPO_ROOT="$REPO_ROOT" AGENT_CORE_DIR="$AGENT_CORE_DIR" bash "$REPO_ROOT/scripts/scaffold_desk.sh"; then
+		echo -e "${YELLOW}[WARN] Desk scaffold falló; el upgrade continúa.${NC}" >&2
+	fi
+fi
+
 # 4. Dependency & Migration ignition
 if command -v uv &> /dev/null; then
 	echo -e "${BLUE}Igniciando migración de datos y timers...${NC}"

@@ -41,6 +41,7 @@ DESIGN = ROOT / "planner" / "design"
 STATUS_ORDER = (
 	"in-progress",
 	"implemented",
+	"in-observation",
 	"ratified",
 	"in-design",
 	"draft",

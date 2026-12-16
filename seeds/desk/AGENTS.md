@@ -63,4 +63,15 @@ con `desk.py sync` y `desk.py check`.
 - **Las tools generales nuevas nacen en el germen**: se construyen aquí pero su
   fuente canónica es `sharing/seeds/desk/` del repo red-pill (se siembran en cada
   instalación) — ver `planner/pending/DESK-001-tools-generales-al-seed/`.
+
+## Investigaciones aparcadas y ramas `parked/*`
+
+- Una **rama con prefijo `parked/`** = experimento **aparcado con veredicto** (no es
+  basura ni trabajo pendiente: es una decisión). El *porqué* y las condiciones de
+  reanimación viven en el desk: `planner/research/<ID>/README.md` (`status: parked`).
+- **Al cruzarte con una `parked/*` (o al listar ramas), consulta su ficha ANTES de
+  re-investigar.** No repetir el proceso; reanudar solo si se cumple su §"Cómo
+  reanudar". Las fichas salen solas en `planner/tools/panel.py` (fase research, status parked).
+- Caso origen (2026-10-15): `parked/memento-filter-quoted` → ficha
+  `planner/research/MEM-010-F7-procedencia/`.
 <!-- REDPILL:END desk -->

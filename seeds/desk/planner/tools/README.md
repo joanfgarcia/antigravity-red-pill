@@ -39,8 +39,9 @@ decisiones abiertas + ítems `blocked`/`paused` con su `reason`. Es **generado**
 (no se mantiene a mano): regenéralo tras cambios relevantes.
 
 ```
-python3 planner/tools/state.py            # STATE.md a stdout
-python3 planner/tools/state.py -o STATE.md
+python3 planner/tools/state.py              # STATE.md a stdout
+python3 planner/tools/state.py -o STATE.md  # lo regenera
+python3 planner/tools/state.py --check      # exit 1 si STATE.md está desfasado (ignora la fecha)
 ```
 
 ## `families.py` — índice de familias de `design/`
@@ -99,11 +100,12 @@ regenera `desk.py sync`. Solo `active` se ofrece; `draft` espera evidencia y
 `deprecated`/`superseded` quedan como trazabilidad. El cuerpo de la receta se
 lee solo cuando el trigger aplica.
 
-## `hooks/pre-commit` — aviso de refs rotas nuevas
+## `hooks/pre-commit` — avisos de refs rotas y STATE.md desfasado
 
-Hook de git que corre `links.py --check` en cada commit. **Warn-only** por defecto
-(respeta el ethos "backup, no control estricto"); `LINKS_STRICT=1` o
-`git config redpill.linksStrict true` lo vuelve bloqueante.
+Hook de git que corre `links.py --check` y `state.py --check` en cada commit.
+**Warn-only** por defecto (respeta el ethos "backup, no control estricto");
+`LINKS_STRICT=1` / `STATE_STRICT=1` (o `git config redpill.linksStrict true` /
+`redpill.stateStrict true`) los vuelven bloqueantes.
 
 Instalación (idempotente, fija `core.hooksPath=planner/tools/hooks`):
 

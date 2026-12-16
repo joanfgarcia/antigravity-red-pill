@@ -119,17 +119,29 @@ def test_bunker_install(tmp_path, monkeypatch):
 	scripts_dir.mkdir()
 	(scripts_dir / "schedule_pulse.py").write_text("pass")
 	(scripts_dir / "download_slm.py").write_text("pass")
+	(scripts_dir / "scaffold_desk.sh").write_text("#!/bin/bash\ntrue\n")
+	(tmp_path / "seeds" / "desk").mkdir(parents=True)
+	monkeypatch.setenv("AGENT_CORE_DIR", str(tmp_path / "desk"))
+
+	calls = []
 
 	mock_run = MagicMock()
 	mock_run.returncode = 0
 	mock_run.stdout = "OK"
-	monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: mock_run)
+	mock_run.stderr = ""
+
+	def fake_run(cmd, *args, **kwargs):
+		calls.append(cmd)
+		return mock_run
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
 
 	bl.bunker_install()
 
 	env_file = config_dir / ".env"
 	assert env_file.exists()
 	assert env_file.read_text() == "TEST_VAR=1"
+	assert any("scaffold_desk.sh" in " ".join(map(str, c)) for c in calls if isinstance(c, (list, tuple)))
 
 
 def test_seed_config_examples_copies_only_missing(tmp_path, monkeypatch, capsys):
@@ -206,6 +218,9 @@ def test_bunker_update_regenerates_daemon_and_skills(tmp_path, monkeypatch):
 	scripts_dir = tmp_path / "scripts"
 	scripts_dir.mkdir()
 	(scripts_dir / "setup_background_model.sh").write_text("#!/bin/bash\ntrue\n")
+	(scripts_dir / "scaffold_desk.sh").write_text("#!/bin/bash\ntrue\n")
+	(tmp_path / "seeds" / "desk").mkdir(parents=True)
+	monkeypatch.setenv("AGENT_CORE_DIR", str(tmp_path / "desk"))
 
 	skill = tmp_path / "skills" / "demo"
 	skill.mkdir(parents=True)
@@ -231,8 +246,46 @@ def test_bunker_update_regenerates_daemon_and_skills(tmp_path, monkeypatch):
 
 	# The generated daemon is regenerated via setup_background_model.sh
 	assert any("setup_background_model.sh" in " ".join(map(str, c)) for c in calls if isinstance(c, (list, tuple)))
+	# The desk scaffold is refreshed with the resolved desk root
+	assert any("scaffold_desk.sh" in " ".join(map(str, c)) for c in calls if isinstance(c, (list, tuple)))
 	# Skills are redeployed to the agent skills dir
 	assert (agent_dir / "skills" / "demo" / "SKILL.md").exists()
+
+
+def test_refresh_desk_scaffold_passes_repo_and_desk_env(tmp_path, monkeypatch):
+	import shutil
+	import subprocess
+	from types import SimpleNamespace
+
+	import red_pill.bunker_lifecycle as bl
+
+	scripts_dir = tmp_path / "scripts"
+	scripts_dir.mkdir()
+	(scripts_dir / "scaffold_desk.sh").write_text("#!/bin/bash\ntrue\n")
+	(tmp_path / "seeds" / "desk").mkdir(parents=True)
+	desk = tmp_path / "desk-custom"
+	monkeypatch.setenv("AGENT_CORE_DIR", str(desk))
+	monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+	seen = {}
+
+	def fake_run(cmd, *args, **kwargs):
+		seen["cmd"] = cmd
+		seen["env"] = kwargs.get("env") or {}
+		return SimpleNamespace(returncode=0, stdout="nuevos=1", stderr="")
+
+	monkeypatch.setattr(subprocess, "run", fake_run)
+	assert bl.refresh_desk_scaffold(tmp_path) is True
+	assert seen["cmd"][:2] == ["bash", str(scripts_dir / "scaffold_desk.sh")]
+	assert seen["env"]["REPO_ROOT"] == str(tmp_path)
+	assert seen["env"]["AGENT_CORE_DIR"] == str(desk)
+
+
+def test_refresh_desk_scaffold_skips_when_seed_missing(tmp_path, capsys):
+	import red_pill.bunker_lifecycle as bl
+
+	assert bl.refresh_desk_scaffold(tmp_path) is False
+	assert "SKIP" in capsys.readouterr().out
 
 
 def test_parse_changelog_release():
