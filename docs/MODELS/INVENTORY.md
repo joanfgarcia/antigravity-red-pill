@@ -1,12 +1,69 @@
-# Inventario de modelos — estado 2026-10-29
+# Inventario de modelos
 
 > Qué hay en disco, qué tiene ficha, qué tiene carril y qué se ha purgado.
 > Regla del Operador: **mantener lo que se usa, y lo que tenga ficha y carril.**
 > Distinción clave: **una cosa es la ficha y otra el modelo.** La ficha se queda
 > aunque los pesos se purguen; el `.gguf` que no se usa, se va.
 
-Ámbito: modelos LLM en `~/.local/share/red-pill/models/`. Los de media
-(`media_profiles.yaml`, ~21,5 GB) quedan **pendientes de revisión con el Operador**.
+---
+
+## Estado vigente — 2026-12-16
+
+Comprobado contra disco, `model_profiles.yaml` + `task_profiles.yaml`,
+`model_catalog.yaml`, `configs/jobs/`, `scripts/` (incluidos los bancos),
+systemd y procesos vivos. **No hay modelos cargados ahora mismo**: el daemon
+`redpill-llm` está activo pero con `loaded_profile=null`; `redpill-local-router`
+está activo (sólo enruta, no carga pesos); los `polystrata-qwen4*.service` están
+inactivos; la cola de jobs está vacía.
+
+### LLM — pesos y uso
+
+| Tamaño | Archivo / perfil | Uso verificado | Estado |
+|---:|---|---|---|
+| 6,02 GB | `opt/k2-bench/models/K2-Horizon-7B-Q5_K_M.gguf` · `k2_horizon_7b` | Tareas **annotate**, **minion_tool** y **hub**; catálogo; jobs/bench | **Activo — se queda** |
+| 5,58 GB | `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` · `bonsai_25_27b` + `_distill` + `_instruct` | Tarea **distill** (`bonsai_25_27b_distill`); bench | **Activo — se queda** |
+| 5,54 GB | `Ternary-Bonsai-2-27B-PTQ1_0.gguf` · `bonsai_2_27b` | Sin tarea de producción; **bench** (`bench_local` roster, `hub_bakeoff`, `bench_admission`, `bakeoff_bonsai_matrix`, `texture_probe`) y tests | **Sólo banco — revisar si se retira del banco** |
+| 5,44 GB | `MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf` · `mimo_v26_9b` | Candidato de catálogo (`local/mimo-v26-9b`), **bench** (`bench_local` roster, `bench_admission`, `minion_ladder`), `scripts/dokime.py`, `voice_probe`, `kv_perplexity_probe` | **Candidato/banco — se queda** |
+| 4,98 GB | `granite-4.2-8b-Q4_K_M.gguf` · `granite_4_2_8b` | Tareas **refine**, **validate**, **conversation**, **distill_low**; catálogo; `bench_local` roster | **Activo — se queda** |
+| 3,30 GB | `opt/k2-bench/models/Spark-X2.6-4B-Q4_K_M.gguf` · `spark_x2_6_4b` / `_hub` | Cascada `conversational` del catálogo; **bench** por defecto en `bench_memory`/`bench_hard`/`bench_compare`/`bench_minion_runner`, `bench_admission`, `rag_uso`, jobs de bake-off | **Banco/cascada — se queda** |
+| 1,86 GB | `Ternary-Bonsai-2-9B-PTQ1_0.gguf` · `bonsai_2_9b` / `_instruct` | Tarea **titles**; calibración de slots; `bonsai_eval` | **Activo — se queda** |
+| 2,00 GB | `tiny-aya-water-q4_k_m.gguf` · `tiny_aya_water_chat` | Sin tarea: `titles` pasó a `bonsai_2_9b`; catálogo lo da por retirado; sólo receta vieja `memento_rescore.yaml` y tests históricos | **Candidato a purgar (2,0 GB) + limpiar perfil** |
+| 5,80 GB | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | **Cero referencias** en perfiles/scripts/configs/jobs/bench; sólo una mención en la ficha como hermana MTP | **Huérfano — purgar (5,8 GB)** |
+| 0,86 GB | `mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf` | **Cero referencias**; la ficha de MiMo dice «visión descargado, sin probar» | **Huérfano — purgar (0,86 GB)** |
+| 0,59 GB | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | **Cero referencias** salvo nota de memoria «visión, opcional» | **Huérfano — purgar (0,59 GB)** |
+| 0,41 GB | `Ternary-Bonsai-2-2B-PTQ1_0.gguf` | **Cero referencias** en perfiles/scripts/configs/docs | **Huérfano — purgar (0,41 GB)** |
+
+**Purga clara (4 archivos huérfanos): 7,65 GB.** `tiny-aya-water` añade 2,0 GB
+si el Operador confirma que se retira también su perfil/receta legacy.
+
+Otros elementos pequeños de `~/.local/share/red-pill/models/` que **se quedan**:
+embeddings de Qdrant (393 MB, usados por la memoria), tokenizer `Qwen3-1.7B`
+(16 MB, usado por `scripts/harness_cost.py`), licencias/readme/presets y
+`mimo_chat_template.jinja` (4 KB, sin referencias; inocuo).
+
+### Otros modelos fuera de `~/.local/share/red-pill/models/`
+
+| Tamaño | Ubicación | Uso verificado | Estado |
+|---:|---|---|---|
+| 46 GB | `Documents/IA/PolyStrata-data/models/qwen4-UD-IQ2_XS` (23 GB) + `qwen4-abliterated-UD-IQ2_XS` (23 GB) | `redpill-local-router` activo (puerto 8780) sirve ambos sabores: el **normal es `default_model`**; el **abliterado** es flavor configurado (y tiene receta/resultados de A/B del 13-dic). `polystrata-qwen4*.service` están `disabled`/inactivos, se arrancan bajo demanda | **Normal: se queda.** Abliterado: **revisar con el Operador** — si el A/B ya está cerrado, libera 23 GB |
+| 15 GB | `opt/red-pill-custom-image-models/qwen-image-2.1/` (4 componentes) | Único modelo de imagen de `media_profiles.yaml` (`qwen_image_2_1_turbo`), rutas y `model_manifest.json` activos; sin proceso cargado ahora | **Configurado; se queda** salvo que se retire el stack de imagen |
+| 4,9 GB | `~/.cache/huggingface/` (hub 2,3 GB + datasets 2,6 GB) | Caché de descargas/entrenamiento (TinyStories/JSON de Frankenswarm y blobs antiguos); `storage_check.py` no ve duplicados reales | **Fuera del elenco Red Pill; no tocar sin revisar Frankenswarm** |
+| 45 GB | `Documents/IA/frankenswarm/storage/` | Checkpoints (25 GB), datasets (14 GB), experimentos (6 GB) de otro proyecto | **Fuera de este inventario** |
+
+No hay duplicados reales detectados por `scripts/storage_check.py` en sus raíces
+por defecto. Los servicios y procesos actuales no tienen ningún modelo LLM cargado
+en VRAM (`nvidia-smi`: sólo 148 MiB del daemon).
+
+---
+
+## Histórico — estado 2026-10-29
+
+> Lo que sigue es el inventario de octubre de 2026, conservado como histórico de
+> las purgas de entonces. Las cifras y perfiles de esta sección están
+> **desactualizados**; el estado vigente es el de arriba.
+
+Ámbito histórico: modelos LLM en `~/.local/share/red-pill/models/`. Los de media
+(`media_profiles.yaml`) quedaban pendientes de revisión.
 
 ---
 
