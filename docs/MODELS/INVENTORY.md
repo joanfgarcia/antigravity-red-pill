@@ -53,14 +53,22 @@ se mantienen `hub/models--convaiinnovations--laya` (sidecar Laya activo),
 `models--boltuix--bert-emotion` y `datasets--baartmar--nsm_dataset` (usado por
 scripts de Frankenswarm).
 
+**Limpieza ejecutada de Frankenswarm (2026-12-16)**: `storage/` pasó de 45 a
+26 GB. Purgados: cuarentena `.pt` (2,66 GB), backup pre-BF16, EXP_005/005b,
+optimizers/checkpoints duplicados de `nsm_lora` y `translator_lora`, modelos
+antiguos `sovereign_school*`/`scale_c*` y todos los `.pt` de
+`storage/experiments` (5,37 GB), conservando logs/métricas. Se mantienen intactos
+los checkpoints y datasets del frente activo BIT-003/K65P. Neto de la limpieza
+del día: **~31 GB** liberados entre modelos Red Pill, caché HF y Frankenswarm.
+
 ### Otros modelos fuera de `~/.local/share/red-pill/models/`
 
 | Tamaño | Ubicación | Uso verificado | Estado |
 |---:|---|---|---|
-| 46 GB | `Documents/IA/PolyStrata-data/models/qwen4-UD-IQ2_XS` (23 GB) + `qwen4-abliterated-UD-IQ2_XS` (23 GB) | `redpill-local-router` activo (puerto 8780) sirve ambos sabores: el **normal es `default_model`**; el **abliterado** es flavor configurado (y tiene receta/resultados de A/B del 13-dic). `polystrata-qwen4*.service` están `disabled`/inactivos, se arrancan bajo demanda | **Normal: se queda.** Abliterado: **revisar con el Operador** — si el A/B ya está cerrado, libera 23 GB |
-| 15 GB | `opt/red-pill-custom-image-models/qwen-image-2.1/` (4 componentes) | Único modelo de imagen de `media_profiles.yaml` (`qwen_image_2_1_turbo`), rutas y `model_manifest.json` activos; sin proceso cargado ahora | **Configurado; se queda** salvo que se retire el stack de imagen |
-| 4,9 GB | `~/.cache/huggingface/` (hub 2,3 GB + datasets 2,6 GB) | Caché de descargas/entrenamiento (TinyStories/JSON de Frankenswarm y blobs antiguos); `storage_check.py` no ve duplicados reales | **Fuera del elenco Red Pill; no tocar sin revisar Frankenswarm** |
-| 45 GB | `Documents/IA/frankenswarm/storage/` | Checkpoints (25 GB), datasets (14 GB), experimentos (6 GB) de otro proyecto | **Fuera de este inventario** |
+| 46 GB | `Documents/IA/PolyStrata-data/models/qwen4-UD-IQ2_XS` (23 GB) + `qwen4-abliterated-UD-IQ2_XS` (23 GB) | `redpill-local-router` activo (puerto 8780) sirve ambos sabores: el **normal es `default_model`**; el **abliterado** es flavor configurado (y tiene receta/resultados de A/B del 13-dic). `polystrata-qwen4*.service` están `disabled`/inactivos, se arrancan bajo demanda | **Ambos se quedan** (decisión del Operador 2026-12-16; si algún día se queda uno, será el abliterated) |
+| 15 GB | `opt/red-pill-custom-image-models/qwen-image-2.1/` (4 componentes) | Único modelo de imagen de `media_profiles.yaml` (`qwen_image_2_1_turbo`), rutas y `model_manifest.json` activos; sin proceso cargado ahora | **Configurado; se queda** (decisión del Operador 2026-12-16) |
+| 2,4 GB | `~/.cache/huggingface/` (hub 2,35 GB + 0,05 GB datasets) | Tras limpieza 2026-12-16: hub = `models--convaiinnovations--laya` (sidecar activo), `models--boltuix--bert-emotion` (Red Pill) y `datasets--baartmar--nsm_dataset` (scripts Frankenswarm); sin blobs huérfanos | **Se queda lo útil; datasets duplicados/regenerables purgados** |
+| 26 GB | `Documents/IA/frankenswarm/storage/` | Limpieza 2026-12-16: 45→26 GB. Conserva `bit003_*`, `cata*`/`cont`/`div`/`lex*`/`stage0*`, datasets canónicos y adapters LoRA finales | **Fuera del elenco Red Pill; auditoría de BIT realizada** |
 
 No hay duplicados reales detectados por `scripts/storage_check.py` en sus raíces
 por defecto. Los servicios y procesos actuales no tienen ningún modelo LLM cargado
