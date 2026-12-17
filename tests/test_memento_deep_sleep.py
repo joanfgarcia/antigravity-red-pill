@@ -207,3 +207,43 @@ def test_silence_when_no_ledgers_or_no_recurrence(tmp_path: Path) -> None:
 	stats2 = deep_sleep_pass(root, FakeRegistry(), memory_manager=FakeMemoryManager(), dry_run=False)
 	assert stats2["selected"] == 0
 	assert stats2["reascended"] == 0
+
+
+def test_sleep_phase_minion_runs_deep_sleep_at_index_zero(tmp_path: Path, monkeypatch) -> None:
+	"""Extremo a extremo del minion `sleep_phase`: `phase_index: 0` del DAG de
+	sueño ejecuta de verdad `deep_sleep` (no una fase falsa) y reasciende la
+	nota recurrente del ledger con su mismo point_id."""
+	import asyncio
+
+	import red_pill.core.paths as paths
+	import red_pill.memento as memento_pkg
+	import red_pill.memento.registry as registry_mod
+	import red_pill.memory as memory_mod
+	import red_pill.swarm.agents.sleep_minions as sleep_minions_mod
+	from red_pill.swarm.agents.sleep_minions import SleepPhaseMinion
+
+	root = tmp_path / "memento"
+	path, session_dir, pid = _write_note(root, "001-recurrent.md")
+	_ledger_entry(session_dir, "annotate/001-recurrent.md")
+	_ledger_entry(session_dir, "annotate/001-recurrent.md")
+	mm = FakeMemoryManager(points={"work_memories": set()})
+	registry = FakeRegistry()
+
+	monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+	monkeypatch.setattr(memento_pkg, "get_memento_root", lambda: root)
+	monkeypatch.setattr(registry_mod, "MementoRegistry", lambda: registry)
+	monkeypatch.setattr(memory_mod, "MemoryManager", lambda: mm)
+	monkeypatch.setattr(sleep_minions_mod, "_read_state", lambda: (0, {}))
+
+	result = asyncio.run(SleepPhaseMinion().execute("", phase_index=0))
+
+	assert result["status"] == "success"
+	assert result["phase"] == "deep_sleep"
+	assert result["phase_index"] == 0
+	assert result["total_processed"] == 1
+	assert result["metrics"]["deep_sleep"] == 1
+	assert mm.calls and mm.calls[0]["point_id"] == pid
+	fm, _body = parse_refine(path.read_text(encoding="utf-8"))
+	assert fm["ascended"] is True
+	assert fm["ascended_point_id"] == pid
+	assert not ledger_path(session_dir).exists()
