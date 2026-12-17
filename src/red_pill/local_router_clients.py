@@ -133,7 +133,10 @@ def discover_clients(paths: list[tuple[str, Path]] | None = None) -> list[Client
 				models = tuple(str(m.get("id")) for m in (prov.get("models") or []) if isinstance(m, dict) and m.get("id") is not None)
 				clients.append(ClientProvider(harness, str(path), str(name), _first_url(prov), models))
 		else:
-			providers = data.get("provider")
+			# OpenCode v2 usa `providers` (plural); versiones/ejemplos antiguos usaban `provider`.
+			providers = data.get("providers")
+			if not isinstance(providers, dict):
+				providers = data.get("provider")
 			if not isinstance(providers, dict):
 				continue
 			for name, prov in providers.items():

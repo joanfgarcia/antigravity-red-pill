@@ -101,7 +101,7 @@ def test_discover_clients_lee_pi_y_opencode(tmp_path):
 	opencode_text = (
 		"\t// comentario de jsonc con https://example.com\n"
 		"\t{\n"
-		'\t\t"provider": {\n'
+		'\t\t"providers": {\n'
 		'\t\t\t"local-router": {\n'
 		'\t\t\t\t"settings": {"baseURL": "http://127.0.0.1:8780/v1"},\n'
 		'\t\t\t\t"models": {"qwen4": {}}\n'
@@ -123,6 +123,25 @@ def test_discover_clients_lee_pi_y_opencode(tmp_path):
 	assert by_key[("pi", "polystrata")].models == ("qwen4",)
 	assert by_key[("opencode", "local-router")].base_url == "http://127.0.0.1:8780/v1"
 	assert by_key[("opencode", "local-router")].models == ("qwen4",)
+
+
+def test_discover_clients_acepta_provider_singular_legacy(tmp_path):
+	path = tmp_path / "opencode.jsonc"
+	path.write_text(
+		json.dumps(
+			{
+				"provider": {
+					"local-router": {
+						"settings": {"baseURL": "http://127.0.0.1:8780/v1"},
+						"models": {"qwen4": {}},
+					}
+				}
+			}
+		),
+		encoding="utf-8",
+	)
+	clients = discover_clients([("opencode", path)])
+	assert [c.provider for c in clients] == ["local-router"]
 
 
 def test_inspect_detecta_deriva_de_pi(tmp_path):
