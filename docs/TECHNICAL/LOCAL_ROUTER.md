@@ -74,7 +74,12 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
 ## Endpoints
 
 - `GET /healthz` — `{"ok": true}`.
-- `GET /v1/models` — catálogo con `context_length`, `status`, `active` y `card`.
+- `GET /v1/models` — catálogo OpenAI con `context_length`, `status`, `active` y `card`.
+- `GET /v1/model-catalog` — **catálogo estándar** (`redpill.local-catalog/v1`):
+  contexto efectivo, salida máxima, capabilities, efforts/thinking_levels,
+  coste, ficha técnica y estado en vivo. Es la base común que consumen los
+  plugins de OpenCode y Pi; esquema y mapeos en
+  [LOCAL_CATALOG.md](./LOCAL_CATALOG.md).
 - `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`.
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
 - `POST /admin/load` — arranca un modelo del catálogo sin generar:
@@ -121,6 +126,21 @@ El chequeo lee `~/.config/red-pill/local_router.json` (puerto del router y
 puertos/ids del catálogo) y marca dos derivas: un provider que anuncia un id del
 catálogo con URL que no es la del router, o una URL base al puerto de una unidad
 del catálogo. Los providers de nube y otros servicios locales ajenos se ignoran.
+
+### Plugins de catálogo (OpenCode y Pi)
+
+Los modelos locales ya **no** se escriben a mano en la config de cada IDE: el
+router publica `GET /v1/model-catalog` y cada arnés tiene un adaptador delgado
+que lo consume y registra el provider `local-router`.
+
+| Arnés | Adaptador sembrado | Config del Operador |
+|---|---|---|
+| OpenCode | `seeds/opencode/plugins/redpill-local-catalog.js` → `~/.config/opencode/plugins/` | solo el provider shell `local-router` (`name`/`package`/`settings.baseURL`) en `opencode.jsonc`, sin `models` |
+| Pi | `seeds/pi/extensions/redpill-local-catalog.ts` → `~/.pi/agent/extensions/` (lo siembra `inject_cli.py`) | `~/.pi/agent/models.json` sin providers locales manuales |
+
+Ambos usan la caché compartida `~/.cache/red-pill/local-catalog.json` y degradan
+a ella si el router no responde al arrancar. Esquema estándar, tablas de mapeo
+y overrides en [LOCAL_CATALOG.md](./LOCAL_CATALOG.md).
 
 ## Política de cambio
 

@@ -23,8 +23,10 @@ injectors la resuelven al sembrar.
 El adapter `scripts/inject/pi/` (autodetectado por `inject_cli.py`, igual que
 opencode/claude-code) hace:
 
-1. **Extension** → `~/.pi/agent/extensions/red-pill.ts` (con `${RED_PILL_DIR}` /
-   `${UV}` resueltos). Pi auto-descubre `~/.pi/agent/extensions/*.ts`.
+1. **Extensions** → `~/.pi/agent/extensions/`: `red-pill.ts` (captura/relay, con
+   `${RED_PILL_DIR}` / `${UV}` resueltos), `red-pill-context.ts` (identidad por
+   hook) y `redpill-local-catalog.ts` (provider `local-router` desde
+   `GET /v1/model-catalog`). Pi auto-descubre `~/.pi/agent/extensions/*.ts`.
 2. **Skills** → `~/.pi/agent/skills/` (dir único fusionado): copia `skills/`
    (genérico) y luego `seeds/pi/skills/` (override específico-IDE, gana). Los
    ficheros pisados por un override se saltan en la pasada genérica, así que el

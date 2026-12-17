@@ -36,6 +36,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from red_pill.core.paths import get_config_dir
+from red_pill.local_catalog import build_local_catalog
 
 LOG = logging.getLogger("redpill.local_router")
 DEFAULT_CONFIG = get_config_dir() / "local_router.json"
@@ -370,6 +371,19 @@ class LocalRouter:
 			)
 		return {"object": "list", "data": data}
 
+	async def model_catalog(self) -> dict[str, Any]:
+		"""Catálogo estándar (`redpill.local-catalog/v1`) con estado en vivo."""
+		statuses: dict[str, dict[str, Any]] = {}
+		for spec in self.cfg.models.values():
+			loaded = self.active_model == spec.id and await self._healthy(spec)
+			loading = self.loading == spec.id
+			statuses[spec.id] = {
+				"status": "loading" if loading else ("loaded" if loaded else "available"),
+				"active": loaded,
+				"loading": loading,
+			}
+		return build_local_catalog(self.cfg, statuses=statuses)
+
 	@property
 	def last_switch_ms(self) -> int | None:
 		return self._last_switch_ms
@@ -634,6 +648,9 @@ def build_app(
 	async def models(_request: Request) -> JSONResponse:
 		return JSONResponse(await router.catalog())
 
+	async def model_catalog(_request: Request) -> JSONResponse:
+		return JSONResponse(await router.model_catalog())
+
 	async def status(_request: Request) -> JSONResponse:
 		return JSONResponse(router.status())
 
@@ -711,6 +728,7 @@ def build_app(
 		routes=[
 			Route("/healthz", healthz, methods=["GET"]),
 			Route("/v1/models", models, methods=["GET"]),
+			Route("/v1/model-catalog", model_catalog, methods=["GET"]),
 			Route("/status", status, methods=["GET"]),
 			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/admin/load", admin_load, methods=["POST"]),
