@@ -35,7 +35,8 @@ OpenCode / Pi
 | Pieza | Ruta |
 |---|---|
 | Router | `scripts/local_router.py` |
-| Tests | `tests/test_local_router.py` (20) |
+| Adaptador KV | `src/red_pill/core/kv_freeze.py` |
+| Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py` |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
 
@@ -51,6 +52,11 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   "idle_timeout_s": 30,
   "load_timeout_s": 240,
   "lease_ttl_s": 60,
+  "freeze": {
+    "enabled": true,
+    "dir": "~/.local/share/red-pill/kv-freeze",
+    "min_free_disk_mib": 4096
+  },
   "models": {
     "<model-id>": {
       "unit": "<unidad>.service",
@@ -59,7 +65,8 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
       "model_name": "<nombre-que-publica-el-servidor>",
       "display_name": "<nombre legible>",
       "card": {"capabilities": {"tools": true}, "flavor": {"kv": "dense"}},
-      "inject": {"reasoning_budget_tokens": 1536}
+      "inject": {"reasoning_budget_tokens": 1536},
+      "engine": "strata-poly"
     }
   }
 }
@@ -71,6 +78,11 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
 - `card` es la ficha que se publica en `/v1/models`; el router no la interpreta.
 - `inject` (opcional) son campos que el router añade al body **si el cliente no
   los trae**; lo que manda el cliente siempre gana. Ver *Variantes por petición*.
+- `freeze` (opcional) activa la hibernación de KV del RFC-S04 F1: `dir` debe
+  coincidir con el `--slot-save-path` de la unidad del modelo (por defecto
+  `~/.local/share/red-pill/kv-freeze`); `min_free_disk_mib` exige margen libre
+  antes de SAVE (default 4096). `engine` (default `strata-poly`) elige el
+  adaptador; un motor no soportado degrada a replay con aviso.
 
 ## Endpoints
 
@@ -82,8 +94,9 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   plugins de OpenCode y Pi; esquema y mapeos en
   [LOCAL_CATALOG.md](./LOCAL_CATALOG.md).
 - `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`,
-  `lease` (o `null`), `swap` (`phase`/`restore_model`), `last_recovery`,
-  `paused_sessions` (reservado F2).
+  `lease` (o `null`), `swap` (`phase`/`restore_model`/`swap_id`/`last_freeze`/
+  `last_restore`), `last_recovery`, `paused_sessions` (manifiestos de KV
+  congelada en disco), `freeze` (`enabled`/`dir`/`min_free_disk_mib`).
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
   Con lease activo responde `409 lease_held` (`Retry-After`), nunca corta la
   generación del job.
@@ -107,6 +120,16 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   modelo previo en el journal `local_router_lease.json` junto a la config.
   Body opcional `{"force": true}`: sin `force`, `409 model_busy` si hay una
   generación en vuelo. El router sigue escuchando; el siguiente request recarga.
+- `POST /admin/freeze` — congela la conversación activa del modelo residente
+  (`{"lease_id"?: "<id>"}` si hay lease). Devuelve `{ok, freeze}` con resumen
+  (`status`, `session_id`, `tokens`, `bytes`, `sha256`, `save_ms`, `warning`,
+  `discarded_sessions`); `409 lease_held` sin el lease vigente y `503
+  session_refused` si falta margen de disco.
+- `POST /admin/restore` — restaura la KV congelada pendiente de un modelo
+  (`{"model": "<id>", "lease_id"?: "<id>"}`), verificando manifiesto+blob; si no
+  hay KV pendiente → `404 session_not_found`. Un fallo de verificación/motor se
+  devuelve como `{ok: false, restore: {status: "fallback_replay"}}` con el
+  modelo igualmente cargado.
 
 ## Cómo se usa
 
@@ -202,10 +225,46 @@ router es el **árbitro único**:
   `DUAL_BIND_PROXY_URL` (8760) para no romper jobs existentes.
 - `media-gen`/`gen_cli` en CLI interactivo también usa el router
   (lease → unload → release); en modo job (`RP_GPU_LEASE_ID`) no toca la VRAM.
-- F0 no congela KV: es un **swap en frío** (se repaga el prefill al volver). El
-  PoC F1 (2026-12-17) midió `SAVE`/`RESTORE` de PolyStrata en Qwen4 200K:
-  archivo 4,4 GiB, SAVE 1,9 s, RESTORE 9,6 s, load 20,8 s, continuación exacta
-  (≈30 s frente a 310 s de re-prefill); la hibernación nativa entra después.
+- F0 no congela KV: es un **swap en frío** (se repaga el prefill al volver).
+  Con F1 (`freeze.enabled`) el mismo swap congela/restaura la conversación
+  activa; el PoC F1 (2026-12-17) midió `SAVE`/`RESTORE` de PolyStrata en Qwen4
+  200K: archivo 4,4 GiB, SAVE 1,9 s, RESTORE 9,6 s, load 20,8 s, continuación
+  exacta (≈30 s frente a 310 s de re-prefill).
+
+### Freeze nativo de KV (RFC-S04 F1)
+
+Con `freeze.enabled` y la unidad arrancada con `--slot-save-path <freeze.dir>`
+(PolyStrata `strata-poly` con `disk_sessions`):
+
+- **Antes de cada `unload`** el router guarda la conversación activa de
+  PolyStrata (`POST /slots/0?action=save`) y escribe un manifiesto
+  `redpill.kv-freeze/v1` (`session_id`, `model_id`, `flavor`, `kv`, `n_ctx`,
+  `engine`/`engine_version`, `model_path`, `mtp`, `tokens`, `bytes`, `sha256`,
+  `owner`, timestamps). El blob y el manifiesto viven en `freeze.dir` con
+  permisos `0600` (dir `0700`).
+- **Clave de sesión**: los plugins de OpenCode (`session.hook("model.request")`)
+  y Pi (`before_provider_headers`) añaden la cabecera `X-RedPill-Session-Id`
+  (`opencode:<sessionID>` / `pi:<sessionID>`). Si no llega, el router usa
+  `prefix:<sha256 del prefijo system+primer user>`. La clave es
+  `(session_id, model_id, flavor)` y los nombres de fichero son su hash.
+- **Restore** tras `release`, watchdog, recuperación del journal, `/admin/restore`
+  o la primera petición tras un unload sin lease: relee `/props` del motor,
+  compara identidad/config KV/versión/modelo, tamaño y sha256; si todo cuadra
+  restaura (`POST /slots/0?action=restore`) y borra blob+manifiesto. Si no,
+  **fail-closed**: descarta el blob y cae a replay en frío (`fallback_replay`)
+  con aviso en `/status` y log, sin dejar el modelo caído.
+- **Límites F1**: motor sin `--slot-save-path`/sin `disk_sessions` (501) o sin
+  `/props` → fallback replay y el job sigue; falta de margen de disco (507 o
+  < `min_free_disk_mib`) → `503 session_refused` y no se descarga nada. D-19:
+  solo se congela la sesión activa; las conversaciones aparcadas en la
+  conversation cache RAM se re-prefillan al volver y se registran en
+  `last_freeze.discarded_sessions`/`warning` (nunca en silencio). Multi-sesión,
+  TTL/LRU y cifrado en reposo son F2.
+- **E2E real (2026-12-17)**: conversación con `opencode:ses_…` (68 tok) →
+  job de imagen con lease → `freeze frozen` (71 tok, 200 MiB, save 238 ms) →
+  unload/job/load (25,1 s) → `restore restored` (71 tok, 70,6 ms) → continuación
+  `cached_tokens=71`, respuesta correcta en 0,84 s; `lease: null`,
+  `paused_sessions: []`, `last_recovery.ok=true`.
 
 ### Clientes externos
 
@@ -270,7 +329,7 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest tests/test_local_router.py tests/test_local_router_lease.py tests/test_local_router_gpu_drivers.py -q
+.venv/bin/python -m pytest tests/test_local_router.py tests/test_local_router_lease.py tests/test_local_router_gpu_drivers.py tests/test_local_router_freeze.py -q
 ```
 
 Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
@@ -280,12 +339,17 @@ cerrarse, puerto compartido por la misma unidad, `unload` (todas las unidades,
 `409` si hay tráfico, `force` y el endpoint), `load` (arranque por id y modelo
 desconocido), y F0: lease exclusivo/renew/release/caducidad, journal y
 restauración (release/watchdog/arranque), protección de chat/unload bajo lease,
-admisión VRAM/RAM con y sin unload, `RP_GPU_LEASE_ID` y teardown del job.
+admisión VRAM/RAM con y sin unload, `RP_GPU_LEASE_ID` y teardown del job, y F1: manifiesto/checksum/flavor/versión
+fail-closed, roundtrip SAVE→unload→RESTORE, fallback replay (501/sin sesión),
+`SessionRefused` 503 por disco, aviso multi-sesión D-19, endpoints
+`/admin/freeze|restore`, watchdog/recuperación y fallback de prefijo sin
+cabecera.
 
 ## Futuro
 
 - Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
   catálogo con los jobs, en vez de un segundo router.
 - Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
-- **F1**: freeze nativo de KV (`SAVE`/`RESTORE`), multi-sesión/subagentes y
-  D-19 (cómo guardar conversaciones aparcadas) sobre este lease/journal.
+- **F2**: supervisor multi-sesión/subagentes con prioridades, LRU/TTL, cifrado
+  en reposo y presupuesto de disco sobre este lease/journal (F1 ya congela la
+  sesión activa y avisa de las aparcadas).

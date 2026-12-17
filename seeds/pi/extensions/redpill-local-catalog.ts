@@ -164,7 +164,23 @@ function registerFromCatalog(pi: ExtensionAPI, catalog: Catalog, url: string): v
 	log("provider '" + PROVIDER + "' registrado con " + models.length + " modelo(s) desde " + baseUrl);
 }
 
+function attachSessionHeader(pi: ExtensionAPI): void {
+	try {
+		pi.on("before_provider_headers", (event: any, ctx: any) => {
+			try {
+				const model = ctx?.model;
+				if (model?.provider && model.provider !== PROVIDER) return;
+				const sid = ctx?.sessionManager?.getSessionId?.();
+				if (sid && event?.headers && typeof event.headers === "object") {
+					event.headers["X-RedPill-Session-Id"] = "pi:" + sid;
+				}
+			} catch (_) {}
+		});
+	} catch (_) {}
+}
+
 export default async function (pi: ExtensionAPI) {
+	attachSessionHeader(pi);
 	const cache = loadCache();
 	let catalog: Catalog | null = cache?.catalog ?? null;
 	try {

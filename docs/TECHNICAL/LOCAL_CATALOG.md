@@ -78,6 +78,7 @@ curl -sS http://127.0.0.1:8780/v1/model-catalog | python -m json.tool
       "loading": false,
       "quantization": "UD-IQ2_XS",
       "role": "principal",
+      "hibernate": "native",
       "hardware": {"ram_gib": 16, "vram_gib": 8},
       "flavor": {"context": 262144, "kv": "basinkv", "index": "sphere", "kv_quant": "wht_int4"},
       "measured": {"prompt_tokens": 240026, "prefill_tps": 578.3, "decode_tps": 93.6, "vram_gib": 7.2},
@@ -106,6 +107,7 @@ curl -sS http://127.0.0.1:8780/v1/model-catalog | python -m json.tool
 | `cost` | Precios por millón de tokens (0 en local; el esquema es agnóstico de nube). |
 | `status` / `active` / `loading` | Estado en vivo: `loaded`/`available`/`loading`; `active` si está residente. |
 | `quantization` / `role` | Cuantización (`UD-IQ2_XS`) y rol (`principal`/`flavor`/`abliterado`). |
+| `hibernate` | `native` si el router tiene freeze de KV activo y adaptador para el motor del modelo; `replay` (swap en frío) en otro caso. |
 | `hardware` / `flavor` / `measured` | Ficha técnica y medidas reales del flavor. |
 | `license` / `notes` / `tags` | Metadatos opcionales de la ficha. |
 | `card` | Ficha cruda original del router, sin recortes, para consumidores que quieran detalles extra. |

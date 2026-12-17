@@ -209,3 +209,50 @@ def test_extension_sin_router_ni_cache_no_registra_nada():
 		out = _run(Path(tmp), _HARNESS_DOWN)
 
 	assert out["count"] == 0
+
+
+_HARNESS_SESSION = r"""
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+mkdirSync(dirname(process.env.REDPILL_LOCAL_CATALOG_CACHE), { recursive: true });
+process.env.REDPILL_LOCAL_CATALOG_URL = "http://127.0.0.1:1/v1/model-catalog";
+process.env.REDPILL_LOCAL_CATALOG_TIMEOUT_MS = "100";
+
+const mod = await import(process.env.EXT_PATH);
+const handlers = new Map();
+const pi = {
+	registerProvider() {},
+	on(name, handler) {
+		const list = handlers.get(name) ?? [];
+		list.push(handler);
+		handlers.set(name, list);
+	},
+};
+await mod.default(pi);
+const headers = {};
+const ctx = {
+	model: { provider: "local-router" },
+	sessionManager: { getSessionId: () => "sess_pi_1" },
+};
+for (const h of handlers.get("before_provider_headers") ?? []) {
+	await h({ type: "before_provider_headers", headers }, ctx);
+}
+const other = { "x-test": "1" };
+for (const h of handlers.get("before_provider_headers") ?? []) {
+	await h(
+		{ type: "before_provider_headers", headers: other },
+		{ model: { provider: "openrouter" }, sessionManager: { getSessionId: () => "sess_other" } },
+	);
+}
+console.log(JSON.stringify({ headers, other }));
+"""
+
+
+@_runtime
+def test_extension_propaga_session_id_por_cabecera():
+	with tempfile.TemporaryDirectory(prefix="pi-session-header-") as tmp:
+		out = _run(Path(tmp), _HARNESS_SESSION)
+
+	assert out["headers"]["X-RedPill-Session-Id"] == "pi:sess_pi_1"
+	assert "X-RedPill-Session-Id" not in out["other"]

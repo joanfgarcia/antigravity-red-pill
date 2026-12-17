@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from red_pill.core.kv_freeze import HIBERNATE_ENGINES
+
 SCHEMA_ID = "redpill.local-catalog/v1"
 SCHEMA_VERSION = 1
 PROVIDER_ID = "local-router"
@@ -34,6 +36,7 @@ class _ModelMeta:
 	context: int
 	card: dict[str, Any]
 	inject: dict[str, Any]
+	engine: str = "strata-poly"
 
 
 def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
@@ -48,6 +51,7 @@ def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
 			context=int(item.get("context") or item.get("context_length") or 0),
 			card=dict(card),
 			inject=dict(inject),
+			engine=str(item.get("engine") or "strata-poly"),
 		)
 	card = getattr(item, "card", None)
 	inject = getattr(item, "inject", None)
@@ -58,6 +62,7 @@ def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
 		context=int(getattr(item, "context", 0) or 0),
 		card=dict(card) if isinstance(card, dict) else {},
 		inject=dict(inject) if isinstance(inject, dict) else {},
+		engine=str(getattr(item, "engine", "") or "strata-poly"),
 	)
 
 
@@ -158,6 +163,7 @@ def standard_model(
 	status: str = "available",
 	active: bool = False,
 	loading: bool = False,
+	hibernate_enabled: bool = False,
 ) -> dict[str, Any]:
 	"""Convierte un modelo del router al descriptor estándar `v1`."""
 	card = dict(meta.card)
@@ -211,6 +217,7 @@ def standard_model(
 		"loading": bool(loading),
 		"quantization": card.get("quantization"),
 		"role": card.get("role"),
+		"hibernate": "native" if (hibernate_enabled and meta.engine in HIBERNATE_ENGINES) else "replay",
 		"hardware": hardware,
 		"flavor": flavor,
 		"measured": measured,
@@ -237,6 +244,11 @@ def build_local_catalog(
 	"""
 	host, port, default_model, idle, load, metas = _config_header(cfg)
 	base_url = _router_base_url(host, port)
+	if isinstance(cfg, dict):
+		freeze_raw = cfg.get("freeze") if isinstance(cfg.get("freeze"), dict) else {}
+		hibernate_enabled = bool(freeze_raw.get("enabled"))
+	else:
+		hibernate_enabled = bool(getattr(cfg, "freeze_enabled", False))
 	models: list[dict[str, Any]] = []
 	for meta in metas:
 		raw_status = (statuses or {}).get(meta.id)
@@ -257,6 +269,7 @@ def build_local_catalog(
 				status=status,
 				active=active,
 				loading=loading,
+				hibernate_enabled=hibernate_enabled,
 			)
 		)
 	return {

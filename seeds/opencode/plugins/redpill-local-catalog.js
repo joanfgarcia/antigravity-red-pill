@@ -231,6 +231,26 @@ export default {
 			log("API de plugin incompatible (sin model/catalog.transform): plugin inactivo");
 			return;
 		}
+		// Sesión por petición para el freeze de KV del router (RFC-S04 F1):
+		// `session.hook("model.request")` permite mutar las cabeceras antes de
+		// enviar la petición al provider. Solo afecta al provider local-router.
+		if (typeof ctx?.session?.hook === "function") {
+			try {
+				await ctx.session.hook(
+					"model.request",
+					(event) => {
+						try {
+							const sid = event?.sessionID;
+							if (!sid || !event?.headers || typeof event.headers !== "object") return;
+							event.headers["X-RedPill-Session-Id"] = "opencode:" + sid;
+						} catch (_) {}
+					},
+					{ providerID: PROVIDER },
+				);
+			} catch (e) {
+				log("no se pudo registrar la cabecera de sesión: " + String(e?.message ?? e));
+			}
+		}
 		const cache = loadCache();
 		let catalog = cache?.catalog ?? null;
 		const inflight = refresh({});

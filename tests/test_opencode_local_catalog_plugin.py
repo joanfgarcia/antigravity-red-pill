@@ -251,3 +251,55 @@ def test_plugin_sirve_cache_si_router_caido():
 		out = _run_cache(Path(tmp))
 
 	assert out["ids"] == ["qwen4", "qwen4-32k"]
+
+
+_HARNESS_SESSION = r"""
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+mkdirSync(dirname(process.env.REDPILL_LOCAL_CATALOG_CACHE), { recursive: true });
+process.env.REDPILL_LOCAL_CATALOG_URL = "http://127.0.0.1:1/v1/model-catalog";
+process.env.REDPILL_LOCAL_CATALOG_WAIT_MS = "50";
+
+const mod = await import(process.env.PLUGIN_PATH);
+const plugin = mod.default;
+const hooks = [];
+await plugin.setup({
+	model: { async transform(cb) { await cb({ list() { return []; }, update() {} }); } },
+	session: {
+		async hook(name, handler, opts) {
+			hooks.push({ name, opts, handler });
+		},
+	},
+});
+const header = {};
+const event = { sessionID: "ses_abc", headers: header, baseURL: "http://127.0.0.1:8780/v1" };
+for (const h of hooks) {
+	if (h.name === "model.request") await h.handler(event);
+}
+console.log(JSON.stringify({ names: hooks.map((h) => h.name), opts: hooks[0]?.opts, header }));
+"""
+
+
+@_runtime
+def test_plugin_propaga_session_id_por_cabecera():
+	with tempfile.TemporaryDirectory(prefix="opencode-session-header-") as tmp:
+		harness = Path(tmp) / "harness-session.mjs"
+		harness.write_text(_HARNESS_SESSION, encoding="utf-8")
+		res = _RT.run(
+			str(harness),
+			capture_output=True,
+			text=True,
+			env={
+				**os.environ,
+				"PLUGIN_PATH": str(PLUGIN),
+				"REDPILL_LOCAL_CATALOG_CACHE": str(Path(tmp) / "cache.json"),
+			},
+			timeout=60,
+		)
+		assert res.returncode == 0, f"{_RT.label} falló:\n{res.stdout}\n{res.stderr}"
+		out = json.loads(res.stdout.strip().splitlines()[-1])
+
+	assert out["names"] == ["model.request"]
+	assert out["opts"] == {"providerID": "local-router"}
+	assert out["header"]["X-RedPill-Session-Id"] == "opencode:ses_abc"

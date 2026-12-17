@@ -225,3 +225,21 @@ def test_router_adopta_modelo_y_lo_marca_loaded():
 	by_id = {m["id"]: m for m in doc["models"]}
 	assert by_id["qwen4"]["status"] == "loaded" and by_id["qwen4"]["active"] is True
 	assert by_id["qwen4-32k"]["status"] == "available"
+
+
+def test_hibernate_native_solo_con_freeze_y_motor_soportado():
+	import copy
+
+	raw = copy.deepcopy(RAW_CFG)
+	raw["freeze"] = {"enabled": True}
+	doc = build_local_catalog(raw)
+	assert all(m["hibernate"] == "native" for m in doc["models"])
+
+	raw["models"]["qwen4"]["engine"] = "llama.cpp"
+	doc2 = build_local_catalog(raw)
+	by_id = {m["id"]: m for m in doc2["models"]}
+	assert by_id["qwen4"]["hibernate"] == "replay"
+	assert by_id["qwen4-32k"]["hibernate"] == "native"
+
+	raw3 = copy.deepcopy(RAW_CFG)
+	assert all(m["hibernate"] == "replay" for m in build_local_catalog(raw3)["models"])
