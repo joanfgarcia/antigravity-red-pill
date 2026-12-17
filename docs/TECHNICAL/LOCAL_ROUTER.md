@@ -365,6 +365,20 @@ activa:
   (128K) / ~63 s (262K) frente a 187 s / 521 s de re-prefill; el presupuesto de
   20 GiB confirma ~3 sesiones de 262K. Evidencia en
   `Aleth_Core/planner/research/strata_polystrata/followup_20261217/`.
+- **E2E directo de los flavors 32K dense y abliterados (2026-12-17, job
+  `c97800a9`, router F2 con cifrado)**: los cuatro flavors restantes con
+  `--slot-save-path` pasaron turno 1 → unload+freeze cifrado (`0600`, magic
+  `RPKFC\x01`, `aes-256-gcm`/`vault`) → turno 2 con restore bajo demanda,
+  `cached_tokens` igual a los tokens congelados y needle exacto:
+  `32k-dense` (29.985 tok encodados, blob 1,04 GB, restore 678,7 ms,
+  `cached_tokens=30.010`, `DENSE-32K-4137`); `abliterated-32k-dense` (29.986 tok,
+  1,04 GB, restore 2.149,4 ms, `cached_tokens=30.011`, `ABLIT-32K-5820`);
+  `abliterated` 256K `wht_int4` (129.947 tok, 3,13 GB, restore 3.784,9 ms,
+  `cached_tokens=129.972`, `ABLIT-130K-7402`); `abliterated-128k` `quest/int8`
+  (119.987 tok, 2,90 GB, restore 3.400,9 ms, `cached_tokens=120.012`,
+  `ABLIT-128K-9615`). Blobs limpiados por caso, dir `0700` vacío, router sano
+  (`active=qwen4-35b-a3b-ud-iq2_xs`, `lease:null`, `paused_sessions:[]`).
+  Evidencia en `Aleth_Core/planner/research/strata_polystrata/e2e_flavors_20261217/`.
 
 ### Clientes externos
 
@@ -453,6 +467,6 @@ prioridad y presupuesto, cola prioridades/timeout, rehidratación tras reinicio,
 - Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
   catálogo con los jobs, en vez de un segundo router.
 - Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
-- **Post-F2**: adaptador `llama.cpp`; medir los flavors 32K dense y abliterados
-  (misma unidad ya con `--slot-save-path`, pendientes de E2E directo); estudiar
-  `--conversation-spill-persist` como tier auxiliar del motor y KMS externo.
+- **Post-F2**: adaptador `llama.cpp`; estudiar `--conversation-spill-persist`
+  como tier auxiliar del motor y KMS externo. Los 6 flavors PolyStrata del
+  catálogo tienen freeze nativo y E2E real verificado.
