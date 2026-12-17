@@ -339,7 +339,8 @@ activa:
   vuelo en la misma unidad (se evita tocar slot 0 mid-stream); `save_on_turn`
   puede escribir ~200 MiB por turno (off por defecto); solo adaptador
   PolyStrata (`strata-poly` con `--slot-save-path`); con 20 GiB caben ~3 sesiones
-  de 262K (≈5,6 GiB cada una). El motor `llama.cpp` degrada a replay con aviso.
+  de 262K (medido 5,66 GiB cifrado por sesión a 261K). El motor `llama.cpp`
+  degrada a replay con aviso.
 - **E2E F2 (2026-12-17)**: dos sesiones (`opencode:ses_f2_principal_…` 70 tok y
   `opencode:ses_f2_subagente_…` 62 tok) → job `3f3c859e` de Qwen Image 2.1 con
   lease (PNG 1,2 MB) → freeze cifrado de la subagente y checkpoint cifrado de la
@@ -351,6 +352,19 @@ activa:
   `PRINCIPAL-F2-7319` correcto en 1,2 s; `lease: null`, dir `0700`, blobs `0600`,
   sin temporales, `key_source=vault`. Evidencia en
   `Aleth_Core/planner/research/strata_polystrata/f2_e2e_20261217/`.
+- **Medición post-F2 en contexto grande (2026-12-17, job `fa5b43dd`, router F2
+  con cifrado; `--slot-save-path` ya en las 6 unidades PolyStrata)**: caso
+  `quest/int8` 128K (prompt 129.970 tok): turno 1 187,0 s → unload+freeze
+  18,3 s (`save_ms` 5.805,5; blob cifrado 2,91 GiB, `0600`, cabecera `RPKFC\x01`)
+  → turno 2 con recarga+restore 40,5 s (`restore_ms` 4.636,6),
+  `cached_tokens=129.972`, `QUESO-128K-7319`
+  correcto; caso Qwen4 256K `wht_int4` (prompt 261.010 tok): turno 1 521,5 s →
+  unload+freeze 17,2 s (blob cifrado 5,66 GiB, `plaintext_bytes` 6.079.696.584)
+  → turno 2 con recarga+restore 46,1 s (`restore_ms` 7.083,9, `restore_s` 20,2),
+  `cached_tokens=261.012`, `PLATINO-262K-4820` correcto. El swap cuesta ~59 s
+  (128K) / ~63 s (262K) frente a 187 s / 521 s de re-prefill; el presupuesto de
+  20 GiB confirma ~3 sesiones de 262K. Evidencia en
+  `Aleth_Core/planner/research/strata_polystrata/followup_20261217/`.
 
 ### Clientes externos
 
@@ -439,7 +453,6 @@ prioridad y presupuesto, cola prioridades/timeout, rehidratación tras reinicio,
 - Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
   catálogo con los jobs, en vez de un segundo router.
 - Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
-- **Post-F2**: medir `quest/int8` (128K) y 262K exacto con freeze nativo y
-  habilitar `--slot-save-path` en el resto de unidades PolyStrata si se quiere
-  freeze nativo en todos los flavors; adaptador `llama.cpp`; estudiar
-  `--conversation-spill-persist` como tier auxiliar del motor.
+- **Post-F2**: adaptador `llama.cpp`; medir los flavors 32K dense y abliterados
+  (misma unidad ya con `--slot-save-path`, pendientes de E2E directo); estudiar
+  `--conversation-spill-persist` como tier auxiliar del motor y KMS externo.
