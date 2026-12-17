@@ -265,7 +265,7 @@ Plugins 05–10. Each is independently toggleable.
 > - **macOS (launchd)**: set `PATH` under `EnvironmentVariables` in the plist.
 > - **Windows (Task Scheduler)**: put the install dir on the user/machine PATH, or set `OPENCODE_BIN`.
 >
-> Resolution order: `OPENCODE_BIN` env → `$PATH` → `~/.opencode/bin` (probed as last resort). If the binary is missing, bridge construction now fails **loudly** in the logs and the worker never falls back to the legacy Antigravity IDE path for non-IDE cascades — before v7.15.x this degraded silently and pulses crashed against a dead IDE.
+> Resolution order: `OPENCODE_BIN` env → CLI paths (`~/.opencode/bin/opencode`, `/usr/share/opencode/opencode-cli`, `opencode-cli` on PATH) → `$PATH` (`opencode`). Since the OpenCode 2.6.3 `.deb`, `/usr/bin/opencode` is the desktop GUI (`opencode-rune ...`) and does not speak `run --format json`: the resolver skips it while a CLI exists. `scripts/schedule_pulse.py` puts `~/.opencode/bin` in the systemd units' PATH. If the binary is missing, bridge construction now fails **loudly** in the logs and the worker never falls back to the legacy Antigravity IDE path for non-IDE cascades — before v7.15.x this degraded silently and pulses crashed against a dead IDE.
 
 > **⚠️ pi + service managers (PATH requirement)**
 >

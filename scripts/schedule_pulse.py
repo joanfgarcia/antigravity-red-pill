@@ -14,7 +14,7 @@ import subprocess
 import sys
 import textwrap
 
-from red_pill.core.paths import get_launchd_dir, get_systemd_user_dir, get_uv_bin
+from red_pill.core.paths import get_launchd_dir, get_opencode_bin_dir, get_systemd_user_dir, get_uv_bin
 
 # Config
 DEFAULT_INTERVAL_HOURS = 1
@@ -188,7 +188,20 @@ def _write_systemd_unit(
 		nice_line += f"\nTimeoutStartSec={int(timeout_start_sec)}"
 	# Minimal, stable PATH — do NOT freeze the installer session's PATH, which can carry
 	# ephemeral per-session dirs (e.g. Claude local-agent-mode plugin bins) ahead of the venv.
-	unit_path = f"{PROJECT_ROOT}/.venv/bin:{os.path.dirname(get_uv_bin())}:/usr/local/bin:/usr/bin:/bin"
+	# `~/.opencode/bin` goes before /usr/bin: the OpenCode 2.6.3 .deb puts the desktop GUI
+	# at /usr/bin/opencode, and the bridge/shell tools need the CLI (`run --format json`).
+	path_parts = []
+	for part in (
+		f"{PROJECT_ROOT}/.venv/bin",
+		str(get_opencode_bin_dir()),
+		os.path.dirname(get_uv_bin()),
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+	):
+		if part and part not in path_parts:
+			path_parts.append(part)
+	unit_path = ":".join(path_parts)
 	content = textwrap.dedent(f"""\
 		[Unit]
 		Description={desc}

@@ -168,3 +168,38 @@ def test_nada_instalado(no_probes, monkeypatch) -> None:
 	info = no_probes.detect_info()
 	assert info.installed is False and info.major is None
 	assert no_probes.support_error(info) is None
+
+
+def test_probe_cli_prefiere_cli_sobre_gui_rune(ov, tmp_path, monkeypatch) -> None:
+	"""El .deb 2.6.3 deja la GUI en /usr/bin/opencode; la sonda prefiere el CLI."""
+	home = tmp_path / "home"
+	cli = home / ".opencode" / "bin" / "opencode"
+	cli.parent.mkdir(parents=True, exist_ok=True)
+	cli.write_text("#!/bin/sh\n", encoding="utf-8")
+	cli.chmod(0o755)
+	monkeypatch.setenv("HOME", str(home))
+	monkeypatch.setattr(ov.shutil, "which", lambda name: "/usr/bin/opencode" if name == "opencode" else None)
+
+	seen: list[list[str]] = []
+
+	def fake_run(cmd):
+		seen.append(cmd)
+		if cmd[0] == str(cli):
+			return "opencode v2.6.3\n"
+		if cmd[0] == "/usr/bin/opencode":
+			return "opencode-rune 2.6.3 (stable)\n"
+		return None
+
+	monkeypatch.setattr(ov, "_run", fake_run)
+	assert ov._probe_cli() == ((2, 6, 3), "opencode v2.6.3")
+	assert seen[0][0] == str(cli)
+
+
+def test_probe_cli_acepta_version_de_gui_si_es_lo_unico(ov, tmp_path, monkeypatch) -> None:
+	"""Sin CLI disponible, la GUI igualmente identifica la versión mayor (v2)."""
+	home = tmp_path / "home"
+	home.mkdir()
+	monkeypatch.setenv("HOME", str(home))
+	monkeypatch.setattr(ov.shutil, "which", lambda name: "/usr/bin/opencode" if name == "opencode" else None)
+	monkeypatch.setattr(ov, "_run", lambda cmd: "opencode-rune 2.6.3 (stable)\n" if cmd[0] == "/usr/bin/opencode" else None)
+	assert ov._probe_cli() == ((2, 6, 3), "opencode-rune 2.6.3 (stable)")

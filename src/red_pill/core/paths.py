@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -736,6 +737,27 @@ def get_harness_config_path(harness: str, *parts: str) -> Path:
 	return root.joinpath(*parts)
 
 
+def get_opencode_bin_dir() -> Path:
+	"""Directorio del CLI/TUI de OpenCode instalado en el HOME (`~/.opencode/bin`)."""
+	return Path.home() / ".opencode" / "bin"
+
+
+def _is_opencode_gui(binary: str) -> bool:
+	"""True si *binary* es la GUI de escritorio (`opencode-rune`), no el CLI.
+
+	El paquete `.deb` de OpenCode 2.6.3 puso la app de escritorio en
+	`/usr/bin/opencode` y movió el CLI a `/usr/share/opencode/opencode-cli`.
+	Ambos responden `--version`, pero sólo el CLI entiende
+	`run --format json ...`; la GUI se reconoce porque imprime `opencode-rune`.
+	"""
+	try:
+		proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=3)
+	except (OSError, subprocess.SubprocessError):
+		return False
+	out = f"{proc.stdout or ''}{proc.stderr or ''}".lower()
+	return "opencode-rune" in out
+
+
 def find_harness_binary(name: str) -> str:
 	"""Ruta del binario de un arnés (`opencode`, …), sin depender del PATH.
 
@@ -744,18 +766,41 @@ def find_harness_binary(name: str) -> str:
 	`shutil.which` devolvía None y la entrega moría en silencio (incidente
 	2026-10-30). Resolver aquí es lo que manda CONVENTIONS §7: ninguna otra pieza
 	cablea rutas del HOME.
+
+	Para `opencode` se prefiere el CLI sobre la GUI del `.deb` 2.6.3: si el PATH
+	resuelve `/usr/bin/opencode` (ventana de escritorio, no entiende
+	`run --format json`) se busca primero el CLI empaquetado o el TUI del HOME.
 	"""
-	found = shutil.which(name)
-	if found:
-		return found
 	home = Path.home()
-	relatives = (Path(".opencode") / "bin" / name, Path(".local") / "bin" / name)
+	exe = "opencode.exe" if os.name == "nt" else name
+	if name == "opencode":
+		if env_path := os.environ.get("OPENCODE_BIN"):
+			return env_path
+		cli_candidates = (
+			get_opencode_bin_dir() / exe,
+			Path("/usr/share/opencode/opencode-cli"),
+			Path("/usr/local/bin/opencode-cli"),
+		)
+		for candidate in cli_candidates:
+			if candidate.is_file() and os.access(candidate, os.X_OK):
+				return str(candidate)
+		if found_cli := shutil.which("opencode-cli"):
+			return found_cli
+		found = shutil.which(name)
+		if found and not _is_opencode_gui(found):
+			return found
+		relatives: tuple[Path, ...] = (Path(".local") / "bin" / exe,)
+	else:
+		if found := shutil.which(name):
+			return found
+		relatives = (Path(".opencode") / "bin" / exe, Path(".local") / "bin" / exe)
+		found = ""
 	for rel in relatives:
 		candidate = home / rel
-		if candidate.is_file() and os.access(candidate, os.X_OK):
+		if candidate.is_file() and os.access(candidate, os.X_OK) and (name != "opencode" or not _is_opencode_gui(str(candidate))):
 			return str(candidate)
-	for absolute in (Path("/usr/local/bin") / name, Path("/opt") / name / "bin" / name, Path("/snap/bin") / name):
-		if absolute.is_file() and os.access(absolute, os.X_OK):
+	for absolute in (Path("/usr/local/bin") / exe, Path("/opt") / name / "bin" / exe, Path("/snap/bin") / exe):
+		if absolute.is_file() and os.access(absolute, os.X_OK) and (name != "opencode" or not _is_opencode_gui(str(absolute))):
 			return str(absolute)
 	return ""
 
