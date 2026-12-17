@@ -36,7 +36,7 @@ OpenCode / Pi
 |---|---|
 | Router | `scripts/local_router.py` |
 | Adaptador KV | `src/red_pill/core/kv_freeze.py` |
-| Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py` |
+| Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py`, `tests/test_local_router_freeze_f2.py` |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
 
@@ -55,7 +55,13 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   "freeze": {
     "enabled": true,
     "dir": "~/.local/share/red-pill/kv-freeze",
-    "min_free_disk_mib": 4096
+    "min_free_disk_mib": 4096,
+    "max_disk_mib": 20480,
+    "ttl_hours": 24,
+    "encryption": true,
+    "multi_session": true,
+    "save_on_turn": false,
+    "queue_timeout_s": 5
   },
   "models": {
     "<model-id>": {
@@ -78,11 +84,20 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
 - `card` es la ficha que se publica en `/v1/models`; el router no la interpreta.
 - `inject` (opcional) son campos que el router añade al body **si el cliente no
   los trae**; lo que manda el cliente siempre gana. Ver *Variantes por petición*.
-- `freeze` (opcional) activa la hibernación de KV del RFC-S04 F1: `dir` debe
+- `freeze` (opcional) activa la hibernación de KV del RFC-S04 F1/F2: `dir` debe
   coincidir con el `--slot-save-path` de la unidad del modelo (por defecto
   `~/.local/share/red-pill/kv-freeze`); `min_free_disk_mib` exige margen libre
-  antes de SAVE (default 4096). `engine` (default `strata-poly`) elige el
-  adaptador; un motor no soportado degrada a replay con aviso.
+  antes de SAVE (default 4096); `max_disk_mib` es el techo global de blobs
+  (default 20480 = 20 GiB; `0` desactiva el techo); `ttl_hours` caduca
+  checkpoints sin uso (default 24); `encryption` (default `true`) exige AES-256-GCM
+  en reposo; `key_file` opcional fuerza la clave maestra (si no, se deriva del
+  `vault.seed` del Búnker con HKDF o se crea una clave efímera 0600 en
+  `~/.config/red-pill/kv_freeze.key`); `multi_session` (default `true`) guarda
+  checkpoints por sesión al cambiar de conversación/modelo y restaura bajo
+  demanda; `save_on_turn` (default `false`, opt-in) hace checkpoint al terminar
+  cada turno; `queue_timeout_s` (default `0`) da una cola acotada con prioridad
+  a las peticiones de chat mientras hay lease. `engine` (default `strata-poly`)
+  elige el adaptador; un motor no soportado degrada a replay con aviso.
 
 ## Endpoints
 
@@ -94,9 +109,13 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   plugins de OpenCode y Pi; esquema y mapeos en
   [LOCAL_CATALOG.md](./LOCAL_CATALOG.md).
 - `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`,
-  `lease` (o `null`), `swap` (`phase`/`restore_model`/`swap_id`/`last_freeze`/
-  `last_restore`), `last_recovery`, `paused_sessions` (manifiestos de KV
-  congelada en disco), `freeze` (`enabled`/`dir`/`min_free_disk_mib`).
+  `lease` (o `null`, con `priority`), `swap` (`phase`/`restore_model`/`swap_id`/
+  `last_freeze`/`last_restore`), `last_recovery`, `paused_sessions`
+  (checkpoints en disco con `session_id`, `priority`, `encrypted`, `generation`,
+  `last_used_at`, `expires_at`, `active`…), `freeze` (`enabled`/`dir`/
+  `min_free_disk_mib`/`max_disk_mib`/`ttl_hours`/`encryption`/`key_source`/
+  `multi_session`/`save_on_turn`/`paused_bytes`/`last_gc`) y `scheduler`
+  (`queue_timeout_s`, `queue`, `last_admission`).
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
   Con lease activo responde `409 lease_held` (`Retry-After`), nunca corta la
   generación del job.
@@ -126,10 +145,13 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   `discarded_sessions`); `409 lease_held` sin el lease vigente y `503
   session_refused` si falta margen de disco.
 - `POST /admin/restore` — restaura la KV congelada pendiente de un modelo
-  (`{"model": "<id>", "lease_id"?: "<id>"}`), verificando manifiesto+blob; si no
-  hay KV pendiente → `404 session_not_found`. Un fallo de verificación/motor se
-  devuelve como `{ok: false, restore: {status: "fallback_replay"}}` con el
-  modelo igualmente cargado.
+  (`{"model": "<id>", "lease_id"?: "<id>", "session_id"?: "<texto>"}`),
+  verificando manifiesto+blob; con `session_id` elige el checkpoint más reciente
+  de esa sesión. Si no hay KV pendiente/sesión → `404 session_not_found`. Un
+  fallo de verificación/motor se devuelve como `{ok: false, restore: {status:
+  "fallback_replay"}}` con el modelo igualmente cargado.
+- `POST /admin/freeze/gc` — ejecuta limpieza de temporales/TTL/LRU/presupuesto
+  y devuelve `{ok, gc, paused_sessions, freeze}`.
 
 ## Cómo se usa
 
@@ -227,11 +249,14 @@ router es el **árbitro único**:
   (lease → unload → release); en modo job (`RP_GPU_LEASE_ID`) no toca la VRAM.
 - F0 no congela KV: es un **swap en frío** (se repaga el prefill al volver).
   Con F1 (`freeze.enabled`) el mismo swap congela/restaura la conversación
-  activa; el PoC F1 (2026-12-17) midió `SAVE`/`RESTORE` de PolyStrata en Qwen4
-  200K: archivo 4,4 GiB, SAVE 1,9 s, RESTORE 9,6 s, load 20,8 s, continuación
-  exacta (≈30 s frente a 310 s de re-prefill).
+  activa; con F2 (`multi_session`, `encryption`) cada conversación (principal y
+  subagentes) tiene su checkpoint cifrado en disco y se rehidrata bajo demanda.
+  El PoC F1 (2026-12-17) midió `SAVE`/`RESTORE` de PolyStrata en Qwen4 200K:
+  archivo 4,4 GiB, SAVE 1,9 s, RESTORE 9,6 s, load 20,8 s, continuación exacta
+  (≈30 s frente a 310 s de re-prefill). A 262K se extrapolan ~5,6 GiB por
+  sesión: el presupuesto de 20 GiB retiene ~3 sesiones largas.
 
-### Freeze nativo de KV (RFC-S04 F1)
+### Freeze nativo de KV (RFC-S04 F1/F2)
 
 Con `freeze.enabled` y la unidad arrancada con `--slot-save-path <freeze.dir>`
 (PolyStrata `strata-poly` con `disk_sessions`):
@@ -253,18 +278,79 @@ Con `freeze.enabled` y la unidad arrancada con `--slot-save-path <freeze.dir>`
   restaura (`POST /slots/0?action=restore`) y borra blob+manifiesto. Si no,
   **fail-closed**: descarta el blob y cae a replay en frío (`fallback_replay`)
   con aviso en `/status` y log, sin dejar el modelo caído.
-- **Límites F1**: motor sin `--slot-save-path`/sin `disk_sessions` (501) o sin
+- **Guardas**: motor sin `--slot-save-path`/sin `disk_sessions` (501) o sin
   `/props` → fallback replay y el job sigue; falta de margen de disco (507 o
-  < `min_free_disk_mib`) → `503 session_refused` y no se descarga nada. D-19:
-  solo se congela la sesión activa; las conversaciones aparcadas en la
-  conversation cache RAM se re-prefillan al volver y se registran en
-  `last_freeze.discarded_sessions`/`warning` (nunca en silencio). Multi-sesión,
-  TTL/LRU y cifrado en reposo son F2.
-- **E2E real (2026-12-17)**: conversación con `opencode:ses_…` (68 tok) →
+  < `min_free_disk_mib`) o sesión que no cabe en `max_disk_mib` →
+  `503 session_refused` y no se descarga nada. Cualquier fallo de verificación,
+  descifrado o del motor descarta blob+manifiesto y cae a `fallback_replay` con
+  aviso en `/status` y log.
+- **E2E F1 (2026-12-17)**: conversación con `opencode:ses_…` (68 tok) →
   job de imagen con lease → `freeze frozen` (71 tok, 200 MiB, save 238 ms) →
   unload/job/load (25,1 s) → `restore restored` (71 tok, 70,6 ms) → continuación
   `cached_tokens=71`, respuesta correcta en 0,84 s; `lease: null`,
   `paused_sessions: []`, `last_recovery.ok=true`.
+
+### Supervisor multisesión y cifrado (RFC-S04 F2)
+
+Con `freeze.multi_session` y `freeze.enabled` el router va más allá de la sesión
+activa:
+
+- **Checkpoints por sesión (D-18/D-19)**: `POST /slots/0?action=save` solo guarda
+  la conversación activa; por eso el router guarda un checkpoint de la sesión
+  anterior al cambiar de conversación o modelo (`reason=session_switch`/
+  `model_switch`) si está *dirty*, y otro antes de cada `unload` (sesión activa).
+  Con `save_on_turn: true` además guarda al terminar cada turno (non-stream y
+  stream); por defecto está off porque el archivo ronda ~200 MiB por turno.
+  `--conversation-spill-persist` del motor es un tier auxiliar opcional, no
+  requerido.
+- **Rehidratación bajo demanda**: la generación del modelo sube al parar/arrancar
+  una unidad; al volver una sesión cuyo manifiesto es de una generación anterior
+  (tras unload/load, cambio de modelo o reinicio del router), el router
+  verifica/descifra su blob y lo restaura en slot 0 antes de la petición. Mientras
+  el modelo sigue residente, la alternancia entre sesiones usa la cache RAM del
+  motor (no se restaura de disco si la generación no cambió).
+- **Cifrado en reposo (D-10/G9)**: AES-256-GCM por chunks de 4 MiB con cabecera
+  `RPKFC\x01` + nonce (AAD = nombre del blob + índice de chunk), clave de 32 B
+  vía HKDF-SHA256 del `vault.seed` del Búnker (o `key_file` o clave efímera
+  `~/.config/red-pill/kv_freeze.key` 0600). El manifiesto declara
+  `encryption {alg, chunk_mib, key_source}` más `plaintext_bytes`, `generation`,
+  `priority`, `updated_at`/`last_used_at`. Al restaurar se descifra a un temporal
+  `rp-restore-<hex>.bin` que se borra siempre; si falta clave o falla el tag /
+  sha256 → fail-closed y replay. Logs solo con sesión/métricas, nunca contenido.
+- **TTL/LRU y presupuesto (D-11/G6)**: `min_free_disk_mib` (margen antes de SAVE),
+  `max_disk_mib` (techo global), `ttl_hours` (caducidad desde `last_used_at`) y
+  evicción LRU respetando prioridad (`batch` se evicta antes que `foreground`
+  antes que `interactive`), protegiendo el blob que se acaba de escribir. Limpia
+  huérfanos, manifiestos inválidos y temporales en arranque/watchdog/cada
+  checkpoint y en `POST /admin/freeze/gc`. Un blob individual mayor que el techo →
+  `503 session_refused` sin tocar modelo/lease.
+- **Cola con prioridades (D-12/G7)**: `freeze.queue_timeout_s > 0` hace que las
+  peticiones de chat esperen en una cola acotada mientras hay lease; clases
+  `interactive` (default chat) > `foreground` (default lease) > `batch`, con
+  orden estable por llegada dentro de la clase y cabecera `X-RedPill-Priority`.
+  Al liberarse el lease se admite primero la de mayor prioridad; si vence el
+  timeout → `409 lease_held` con `Retry-After: 5` y `X-RedPill-State: paused`
+  (el cliente reintenta). `/status.scheduler` publica cola y última admisión.
+- **Restart (D-14)**: `recover_frozen_manifests` carga todos los manifiestos
+  válidos (no solo uno por modelo), aplica GC, sube la generación y deja la
+  sesión más reciente del modelo como pendiente y el resto para restore bajo
+  demanda; `/admin/restore` acepta `session_id`.
+- **Límites**: un `SAVE`/`RESTORE` en caliente no se hace si hay otra petición en
+  vuelo en la misma unidad (se evita tocar slot 0 mid-stream); `save_on_turn`
+  puede escribir ~200 MiB por turno (off por defecto); solo adaptador
+  PolyStrata (`strata-poly` con `--slot-save-path`); con 20 GiB caben ~3 sesiones
+  de 262K (≈5,6 GiB cada una). El motor `llama.cpp` degrada a replay con aviso.
+- **E2E F2 (2026-12-17)**: dos sesiones (`opencode:ses_f2_principal_…` 70 tok y
+  `opencode:ses_f2_subagente_…` 62 tok) → job `3f3c859e` de Qwen Image 2.1 con
+  lease (PNG 1,2 MB) → freeze cifrado de la subagente y checkpoint cifrado de la
+  principal en disco (200 MiB cada uno, `0600`, cabecera `RPKFC\x01`, sin KV en
+  claro) → `release` restaura la subagente (`encrypted`, 64 tok, 114,7 ms) →
+  subagente turno 2 `cached_tokens=64` y `SUBAGENTE-F2-4820` correcto en 0,71 s →
+  al volver la principal se re-checkpointea la subagente y se restaura la
+  principal (`reason=request`, 72 tok, 116 ms) → turno 2 `cached_tokens=72` y
+  `PRINCIPAL-F2-7319` correcto en 1,2 s; `lease: null`, dir `0700`, blobs `0600`,
+  sin temporales, `key_source=vault`. Evidencia en
+  `Aleth_Core/planner/research/strata_polystrata/f2_e2e_20261217/`.
 
 ### Clientes externos
 
@@ -329,7 +415,7 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest tests/test_local_router.py tests/test_local_router_lease.py tests/test_local_router_gpu_drivers.py tests/test_local_router_freeze.py -q
+.venv/bin/python -m pytest tests/test_local_router.py tests/test_local_router_lease.py tests/test_local_router_gpu_drivers.py tests/test_local_router_freeze.py tests/test_local_router_freeze_f2.py -q
 ```
 
 Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
@@ -343,13 +429,17 @@ admisión VRAM/RAM con y sin unload, `RP_GPU_LEASE_ID` y teardown del job, y F1:
 fail-closed, roundtrip SAVE→unload→RESTORE, fallback replay (501/sin sesión),
 `SessionRefused` 503 por disco, aviso multi-sesión D-19, endpoints
 `/admin/freeze|restore`, watchdog/recuperación y fallback de prefijo sin
-cabecera.
+cabecera; y F2: cifrado AES-GCM/tamper/clave mala, multi-sesión principal +
+subagente a través de swap, save_on_turn (non-stream/stream), TTL/LRU por
+prioridad y presupuesto, cola prioridades/timeout, rehidratación tras reinicio,
+`/admin/restore` por sesión y `/admin/freeze/gc`, y config.
 
 ## Futuro
 
 - Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
   catálogo con los jobs, en vez de un segundo router.
 - Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
-- **F2**: supervisor multi-sesión/subagentes con prioridades, LRU/TTL, cifrado
-  en reposo y presupuesto de disco sobre este lease/journal (F1 ya congela la
-  sesión activa y avisa de las aparcadas).
+- **Post-F2**: medir `quest/int8` (128K) y 262K exacto con freeze nativo y
+  habilitar `--slot-save-path` en el resto de unidades PolyStrata si se quiere
+  freeze nativo en todos los flavors; adaptador `llama.cpp`; estudiar
+  `--conversation-spill-persist` como tier auxiliar del motor.

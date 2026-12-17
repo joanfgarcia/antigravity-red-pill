@@ -123,6 +123,10 @@ def make_cfg(tmp_path: Path, *, freeze: bool = True, engine: str = "strata-poly"
 		freeze_enabled=freeze,
 		freeze_dir=str(tmp_path / "kv-freeze") if freeze else "",
 		freeze_min_free_disk_mib=min_free,
+		# Los tests F1 son el contrato histórico (plano y una sola sesión);
+		# cifrado y multi-sesión tienen suite propia en test_local_router_freeze_f2.py.
+		freeze_encryption=False,
+		freeze_multi_session=False,
 	)
 
 

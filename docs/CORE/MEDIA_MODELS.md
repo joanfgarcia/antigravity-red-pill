@@ -214,7 +214,9 @@ not evict a resident LLM). Con RFC-S04 F0 la receta declara `gpu_lease: true`,
 descarga Qwen4 con lease exclusivo y lo restaura al liberar el lease; si cabe,
 no toca nada. Con RFC-S04 F1 el swap además congela la KV de la conversación
 activa (`SAVE` antes del unload, `RESTORE` tras el load, fallback replay con
-aviso si no cuadra el manifiesto).
+aviso si no cuadra el manifiesto); F2 la extiende a varias sesiones/subagentes
+con checkpoints cifrados AES-256-GCM, TTL/LRU y presupuesto de disco, restore
+bajo demanda y cola de chat con prioridades mientras dura el lease.
 
 **Composición multi-referencia y `ref_image_args`** — el bloque `sd_cpp:` admite
 `ref_image_args` (cadena o dict `k=v`), que el harness añade como `--ref-image-args`

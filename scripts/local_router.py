@@ -41,8 +41,17 @@ from red_pill.core.kv_freeze import (
 	FreezeError,
 	FreezeRefused,
 	PolyStrataHibernateAdapter,
+	decrypt_file,
 	discard_frozen,
+	encrypt_file,
+	manifest_summary,
+	manifest_timestamp,
+	normalize_priority,
+	priority_rank,
+	prune_freeze_dir,
 	read_manifest,
+	resolve_freeze_key,
+	session_key_from_manifest,
 	utc_now_iso,
 	verify_manifest,
 	write_manifest,
@@ -91,7 +100,7 @@ class ModelBusy(RouterError):
 	type = "server_error"
 
 	def __init__(self, message: str):
-		super().__init__(message, headers={"Retry-After": "5"})
+		super().__init__(message, headers={"Retry-After": "5", "X-RedPill-State": "paused"})
 
 
 class BackendUnavailable(RouterError):
@@ -112,7 +121,7 @@ class LeaseHeld(RouterError):
 	type = "server_error"
 
 	def __init__(self, message: str):
-		super().__init__(message, headers={"Retry-After": "5"})
+		super().__init__(message, headers={"Retry-After": "5", "X-RedPill-State": "paused"})
 
 
 class LeaseInvalid(RouterError):
@@ -190,6 +199,13 @@ class RouterConfig:
 	freeze_enabled: bool = False
 	freeze_dir: str = ""
 	freeze_min_free_disk_mib: float = 4096.0
+	freeze_max_disk_mib: float = 20480.0
+	freeze_ttl_hours: float = 24.0
+	freeze_encryption: bool = True
+	freeze_key_file: str = ""
+	freeze_multi_session: bool = True
+	freeze_save_on_turn: bool = False
+	freeze_queue_timeout_s: float = 0.0
 
 
 def load_config(path: Path) -> RouterConfig:
@@ -256,6 +272,25 @@ def load_config(path: Path) -> RouterConfig:
 		freeze_min_free_disk_mib = float(freeze_raw.get("min_free_disk_mib") or 4096)
 	except (TypeError, ValueError):
 		raise SystemExit(f"{path}: freeze.min_free_disk_mib debe ser numérico") from None
+	try:
+		freeze_max_disk_mib = float(freeze_raw.get("max_disk_mib", 20480) if freeze_raw.get("max_disk_mib") is not None else 20480)
+		freeze_ttl_hours = float(freeze_raw.get("ttl_hours", 24) if freeze_raw.get("ttl_hours") is not None else 24)
+		freeze_queue_timeout_s = float(
+			freeze_raw.get("queue_timeout_s", 0.0) if freeze_raw.get("queue_timeout_s") is not None else 0.0
+		)
+	except (TypeError, ValueError):
+		raise SystemExit(f"{path}: freeze.max_disk_mib/ttl_hours/queue_timeout_s deben ser numéricos") from None
+	if freeze_max_disk_mib < 0 or freeze_ttl_hours < 0 or freeze_queue_timeout_s < 0:
+		raise SystemExit(f"{path}: freeze.max_disk_mib/ttl_hours/queue_timeout_s no pueden ser negativos")
+	freeze_encryption = freeze_raw.get("encryption", True)
+	if not isinstance(freeze_encryption, bool):
+		raise SystemExit(f"{path}: freeze.encryption debe ser true|false")
+	freeze_multi_session = freeze_raw.get("multi_session", True)
+	if not isinstance(freeze_multi_session, bool):
+		raise SystemExit(f"{path}: freeze.multi_session debe ser true|false")
+	freeze_save_on_turn = bool(freeze_raw.get("save_on_turn", False))
+	freeze_key_file_raw = freeze_raw.get("key_file")
+	freeze_key_file = str(Path(os.path.expanduser(str(freeze_key_file_raw)))) if freeze_key_file_raw else ""
 
 	return RouterConfig(
 		host=host,
@@ -269,6 +304,13 @@ def load_config(path: Path) -> RouterConfig:
 		freeze_enabled=freeze_enabled,
 		freeze_dir=freeze_dir,
 		freeze_min_free_disk_mib=freeze_min_free_disk_mib,
+		freeze_max_disk_mib=freeze_max_disk_mib,
+		freeze_ttl_hours=freeze_ttl_hours,
+		freeze_encryption=bool(freeze_encryption),
+		freeze_key_file=freeze_key_file,
+		freeze_multi_session=bool(freeze_multi_session),
+		freeze_save_on_turn=freeze_save_on_turn,
+		freeze_queue_timeout_s=freeze_queue_timeout_s,
 	)
 
 
@@ -407,13 +449,31 @@ class LocalRouter:
 		self._freeze_dir = Path(cfg.freeze_dir) if cfg.freeze_dir else None
 		self._freeze_enabled = bool(cfg.freeze_enabled and self._freeze_dir is not None)
 		self._freeze_min_free_disk_mib = float(cfg.freeze_min_free_disk_mib)
+		self._freeze_max_disk_mib = float(cfg.freeze_max_disk_mib)
+		self._freeze_ttl_hours = float(cfg.freeze_ttl_hours)
+		self._freeze_encryption = bool(cfg.freeze_encryption)
+		self._freeze_key_file = cfg.freeze_key_file
+		self._freeze_multi_session = bool(cfg.freeze_multi_session)
+		self._freeze_save_on_turn = bool(cfg.freeze_save_on_turn)
+		self._freeze_queue_timeout_s = float(cfg.freeze_queue_timeout_s)
 		self._freeze_lock = asyncio.Lock()
 		self._active_session: dict[str, dict[str, Any]] = {}
 		self._session_history: dict[str, dict[str, dict[str, Any]]] = {}
+		self._loaded_session: dict[str, dict[str, Any]] = {}
+		self._session_dirty: dict[str, bool] = {}
+		self._generation = 1
+		self._freeze_key: bytes | None = None
+		self._freeze_key_source: str | None = None
 		self._pending_restore: dict[str, dict[str, Any]] = {}
 		self._last_freeze: dict[str, Any] | None = None
 		self._last_restore: dict[str, Any] | None = None
+		self._last_gc: dict[str, Any] | None = None
+		self._gc_at: float | None = None
 		self._swap_id: str | None = None
+		self._queue: list[dict[str, Any]] = []
+		self._queue_seq = 0
+		self._last_admission: dict[str, Any] | None = None
+		self._admission_history: list[dict[str, Any]] = []
 
 	# ── lease y journal ─────────────────────────────────────────────────
 
@@ -523,13 +583,23 @@ class LocalRouter:
 		self._swap_phase = "idle"
 		self._clear_journal()
 
-	async def acquire_lease(self, owner: str, purpose: str = "", ttl_s: float | None = None) -> dict[str, Any]:
+	async def acquire_lease(
+		self,
+		owner: str,
+		purpose: str = "",
+		ttl_s: float | None = None,
+		priority: str = "foreground",
+	) -> dict[str, Any]:
 		await self._expire_lease_if_needed()
 		if self.lease is not None:
 			raise LeaseHeld(
 				f"lease activo de {self.lease.get('owner') or '?'} "
 				f"({self.lease.get('purpose') or 'gpu'}) hasta {self.lease.get('expires_at')}"
 			)
+		try:
+			lease_priority = normalize_priority(priority, default="foreground")
+		except ValueError as exc:
+			raise InvalidRequest(str(exc)) from exc
 		ttl = float(ttl_s) if ttl_s is not None else float(self.cfg.lease_ttl_s)
 		if ttl <= 0:
 			raise InvalidRequest("ttl_s debe ser > 0")
@@ -545,6 +615,7 @@ class LocalRouter:
 			"acquired_at": now,
 			"expires_at": now + ttl,
 			"previous_model": self.active_model,
+			"priority": lease_priority,
 		}
 		self.lease = lease
 		self._restore_model = None
@@ -608,6 +679,15 @@ class LocalRouter:
 
 	async def watchdog(self) -> None:
 		await self._expire_lease_if_needed()
+		if self._freeze_enabled and self._freeze_dir is not None:
+			now = self._now()
+			if self._gc_at is None or now - self._gc_at >= 60.0 or now < self._gc_at:
+				protect = {
+					str(item.get("blob_id"))
+					for item in self._pending_restore.values()
+					if item.get("blob_id")
+				}
+				self._prune_freeze(protect_blob_ids=protect or None, reason="watchdog")
 
 	async def recover_journal(self) -> None:
 		"""Tras reiniciar el router, completa un swap que dejó el modelo descargado."""
@@ -654,7 +734,51 @@ class LocalRouter:
 		self._swap_phase = "idle"
 		self._clear_journal()
 
-	# ── freeze nativo de KV (RFC-S04 F1) ────────────────────────────────
+	# ── freeze nativo de KV (RFC-S04 F1/F2) ────────────────────────────
+
+	def _bump_generation(self, spec: ModelSpec) -> None:
+		"""Invalida la generación de los blobs del motor que acaba de parar/arrancar."""
+		self._generation += 1
+		for mid, mspec in self.cfg.models.items():
+			if mspec.unit == spec.unit:
+				self._loaded_session.pop(mid, None)
+				self._session_dirty.pop(mid, None)
+
+	def _freeze_max_bytes(self) -> int:
+		if self._freeze_max_disk_mib <= 0:
+			return 0
+		return int(self._freeze_max_disk_mib * 1024 * 1024)
+
+	def _freeze_key_material(self) -> tuple[bytes, str]:
+		if self._freeze_key is None:
+			key, source = resolve_freeze_key(self._freeze_key_file or None)
+			self._freeze_key = key
+			self._freeze_key_source = source
+		return self._freeze_key, str(self._freeze_key_source or "unknown")
+
+	def _prune_freeze(self, *, protect_blob_ids: set[str] | None = None, reason: str = "gc") -> dict[str, Any]:
+		if not self._freeze_dir or not self._freeze_dir.is_dir():
+			return {"removed": [], "invalid": [], "bytes_freed": 0, "remaining_bytes": 0, "remaining_sessions": 0}
+		report = prune_freeze_dir(
+			self._freeze_dir,
+			ttl_hours=self._freeze_ttl_hours,
+			max_disk_mib=self._freeze_max_disk_mib,
+			protect_blob_ids=protect_blob_ids,
+			now=self._now(),
+		)
+		self._last_gc = {**report, "at": self._now(), "reason": reason, "generation": self._generation}
+		self._gc_at = self._now()
+		if report.get("removed") or report.get("invalid"):
+			LOG.info(
+				"freeze gc (%s): %d evictados, %d inválidos, %.1f MiB liberados; quedan %d sesión(es) %.1f MiB",
+				reason,
+				len(report.get("removed") or []),
+				len(report.get("invalid") or []),
+				float(report.get("bytes_freed") or 0) / (1024 * 1024),
+				int(report.get("remaining_sessions") or 0),
+				float(report.get("remaining_bytes") or 0) / (1024 * 1024),
+			)
+		return report
 
 	def _freeze_fallback(self, *, reason: str, detail: str = "", **extra: Any) -> dict[str, Any]:
 		summary = {
@@ -675,13 +799,19 @@ class LocalRouter:
 		LOG.warning("freeze fallback replay: %s %s", reason, detail)
 		return summary
 
-	def _record_session(self, model_id: str, body: dict[str, Any], session_id: str | None) -> dict[str, Any] | None:
+	def _record_session(
+		self,
+		model_id: str,
+		body: dict[str, Any],
+		session_id: str | None,
+		priority: str = "interactive",
+	) -> dict[str, Any] | None:
 		spec = self.cfg.models.get(model_id)
 		if spec is None:
 			return None
 		messages = body.get("messages") if isinstance(body, dict) else None
 		ref = kv_session_ref(spec, session_id=session_id, messages=messages)
-		ref = {**ref, "last_seen": self._now()}
+		ref = {**ref, "last_seen": self._now(), "priority": priority}
 		self._active_session[model_id] = ref
 		hist = self._session_history.setdefault(model_id, {})
 		hist[ref["key"]] = ref
@@ -711,10 +841,12 @@ class LocalRouter:
 		owner: str = "unload",
 		lease_id: str | None = None,
 		reason: str = "unload",
+		set_pending: bool = True,
+		ref_override: dict[str, Any] | None = None,
 	) -> dict[str, Any] | None:
-		"""Congela la conversación activa del modelo cargado antes de unload.
+		"""Congela la conversación activa del modelo cargado (slot 0) a disco.
 
-		`FreezeRefused` (disco insuficiente) se propaga como `SessionRefused`
+		`FreezeRefused` (disco/presupuesto) se propaga como `SessionRefused`
 		desde los endpoints; el resto de fallos degradan a replay con aviso.
 		"""
 		if not self._freeze_enabled or self._freeze_dir is None:
@@ -733,13 +865,17 @@ class LocalRouter:
 					detail=f"engine={spec.engine}",
 					model_id=model_id,
 				)
-			ref = self._active_session.get(model_id)
+			ref = ref_override or self._loaded_session.get(model_id) or self._active_session.get(model_id)
 			if not ref:
 				return self._freeze_fallback(
 					reason="no_active_session",
 					detail="sin petición de chat previa en el router",
 					model_id=model_id,
 				)
+			try:
+				priority = normalize_priority(ref.get("priority"), default="interactive")
+			except ValueError:
+				priority = "interactive"
 			started = time.monotonic()
 			try:
 				adapter.ensure_disk_room()
@@ -806,11 +942,32 @@ class LocalRouter:
 					model_id=model_id,
 					session_id=ref.get("session_id"),
 				)
+			encryption: dict[str, Any] | None = None
+			plaintext_bytes: int | None = None
 			try:
+				if self._freeze_encryption:
+					key, key_source = self._freeze_key_material()
+					enc_info = encrypt_file(blob_path, key, blob_file=ref["blob_file"])
+					plaintext_bytes = int(enc_info["plaintext_bytes"])
+					encryption = {
+						"alg": enc_info["alg"],
+						"chunk_mib": enc_info["chunk_mib"],
+						"key_source": key_source,
+					}
 				size = blob_path.stat().st_size
 				sha = adapter.hash_fn(blob_path)
 				with contextlib.suppress(OSError):
 					os.chmod(blob_path, 0o600)
+				if plaintext_bytes is None:
+					plaintext_bytes = int(size)
+			except FreezeError as exc:
+				discard_frozen(manifest_path, blob_path)
+				return self._freeze_fallback(
+					reason=exc.reason,
+					detail=exc.message,
+					model_id=model_id,
+					session_id=ref.get("session_id"),
+				)
 			except OSError as exc:
 				discard_frozen(manifest_path, blob_path)
 				return self._freeze_fallback(
@@ -819,19 +976,25 @@ class LocalRouter:
 					model_id=model_id,
 					session_id=ref.get("session_id"),
 				)
-			history = self._session_history.get(model_id, {})
-			discarded = [
-				str(entry.get("session_id") or "")
-				for key, entry in history.items()
-				if key != ref["key"] and entry.get("session_id")
-			]
-			warning = None
-			if discarded:
-				warning = (
-					f"solo se congela la sesión activa; {len(discarded)} conversación(es) "
-					"aparcada(s) en RAM se re-prefillarán al volver (D-19)"
+			max_bytes = self._freeze_max_bytes()
+			if max_bytes > 0 and (int(size) + 4096) > max_bytes:
+				discard_frozen(manifest_path, blob_path)
+				exc = FreezeRefused(
+					f"la sesión no cabe en el presupuesto de freeze ({size} B > {max_bytes} B)",
+					reason="budget_exceeded",
 				)
-				LOG.warning("freeze sesión %s: %s", ref["session_id"], warning)
+				self._last_freeze = {
+					"ok": False,
+					"status": "refused",
+					"fallback": None,
+					"reason": exc.reason,
+					"detail": exc.message,
+					"session_id": ref.get("session_id"),
+					"model_id": model_id,
+					"at": self._now(),
+					"swap_id": self._swap_id,
+				}
+				raise exc
 			created_at = utc_now_iso()
 			manifest = {
 				"schema": MANIFEST_SCHEMA,
@@ -850,10 +1013,16 @@ class LocalRouter:
 				"mtp": fingerprint.get("mtp"),
 				"tokens": int(saved["tokens"]),
 				"bytes": int(size),
+				"plaintext_bytes": int(plaintext_bytes),
 				"sha256": sha,
 				"save_ms": float(saved.get("save_ms") or 0.0),
 				"blob_file": ref["blob_file"],
 				"created_at": created_at,
+				"updated_at": created_at,
+				"last_used_at": created_at,
+				"priority": priority,
+				"generation": self._generation,
+				"encryption": encryption,
 				"owner": owner,
 				"lease_id": lease_id,
 				"swap_id": self._swap_id,
@@ -868,6 +1037,53 @@ class LocalRouter:
 					model_id=model_id,
 					session_id=ref.get("session_id"),
 				)
+			gc = self._prune_freeze(protect_blob_ids={ref["blob_id"]}, reason=reason)
+			if max_bytes > 0 and int(gc.get("remaining_bytes") or 0) > max_bytes:
+				discard_frozen(manifest_path, blob_path)
+				exc = FreezeRefused(
+					f"presupuesto de freeze desbordado ({gc.get('remaining_bytes')} B > {max_bytes} B)",
+					reason="budget_exceeded",
+				)
+				self._last_freeze = {
+					"ok": False,
+					"status": "refused",
+					"fallback": None,
+					"reason": exc.reason,
+					"detail": exc.message,
+					"session_id": ref.get("session_id"),
+					"model_id": model_id,
+					"at": self._now(),
+					"swap_id": self._swap_id,
+				}
+				raise exc
+			history = self._session_history.get(model_id, {})
+			active_now = self._active_session.get(model_id)
+			discarded: list[str] = []
+			for key, entry in history.items():
+				if key == ref["key"]:
+					continue
+				if active_now is not None and key == active_now.get("key"):
+					continue
+				sid = entry.get("session_id")
+				if not sid:
+					continue
+				if self._freeze_multi_session:
+					other_manifest = self._freeze_dir / str(entry.get("manifest_file") or "")
+					if entry.get("manifest_file") and other_manifest.is_file():
+						continue
+				discarded.append(str(sid))
+			warning = None
+			if discarded:
+				if self._freeze_multi_session:
+					warning = (
+						f"{len(discarded)} conversación(es) sin checkpoint en disco se re-prefillarán al volver (D-19)"
+					)
+				else:
+					warning = (
+						f"solo se congela la sesión activa; {len(discarded)} conversación(es) "
+						"aparcada(s) en RAM se re-prefillarán al volver (D-19)"
+					)
+				LOG.warning("freeze sesión %s: %s", ref["session_id"], warning)
 			elapsed_ms = int((time.monotonic() - started) * 1000)
 			summary = {
 				"ok": True,
@@ -883,6 +1099,7 @@ class LocalRouter:
 				"manifest_file": ref["manifest_file"],
 				"tokens": int(saved["tokens"]),
 				"bytes": int(size),
+				"plaintext_bytes": int(plaintext_bytes),
 				"sha256": sha,
 				"save_ms": float(saved.get("save_ms") or 0.0),
 				"freeze_ms": elapsed_ms,
@@ -890,22 +1107,163 @@ class LocalRouter:
 				"lease_id": lease_id,
 				"swap_id": self._swap_id,
 				"created_at": created_at,
+				"priority": priority,
+				"generation": self._generation,
+				"encrypted": bool(encryption),
 				"warning": warning,
 				"discarded_sessions": discarded,
 			}
 			self._last_freeze = summary
-			self._pending_restore[model_id] = summary
+			self._active_session[model_id] = ref
+			self._session_history.setdefault(model_id, {})[ref["key"]] = ref
+			if set_pending:
+				self._pending_restore[model_id] = summary
+			if self._loaded_session.get(model_id, {}).get("key") == ref["key"]:
+				self._session_dirty[model_id] = False
 			if self.lease is not None:
 				self._persist_journal()
 			LOG.info(
-				"freeze sesión %s (%s): %d tokens, %.1f MiB, save=%.0f ms",
+				"freeze sesión %s (%s, %s): %d tokens, %.1f MiB, save=%.0f ms, encrypted=%s",
 				ref["session_id"],
 				model_id,
+				reason,
 				summary["tokens"],
 				summary["bytes"] / (1024 * 1024),
 				summary["save_ms"],
+				summary["encrypted"],
 			)
 			return summary
+
+	async def _checkpoint_loaded(self, model_id: str, *, reason: str = "session_switch") -> dict[str, Any] | None:
+		"""Checkpoint del slot 0 actual antes de cambiar de sesión/modelo (multi-sesión)."""
+		if not self._freeze_enabled or not self._freeze_multi_session or self._freeze_dir is None:
+			return None
+		ref = self._loaded_session.get(model_id)
+		if not ref or not self._session_dirty.get(model_id, False):
+			return None
+		if self.active_model != model_id or model_id not in self.cfg.models:
+			return None
+		try:
+			return await self._freeze_active(
+				owner=reason,
+				reason=reason,
+				set_pending=False,
+				ref_override=ref,
+			)
+		except FreezeRefused as exc:
+			LOG.warning("checkpoint %s (%s) rechazado: %s", ref.get("session_id"), reason, exc.message)
+			return None
+		except Exception as exc:  # noqa: BLE001 — un checkpoint nunca tumba la petición
+			LOG.warning("checkpoint %s (%s) falló: %s", ref.get("session_id"), reason, exc)
+			return None
+
+	async def _restore_locked(
+		self,
+		model_id: str,
+		spec: ModelSpec,
+		adapter: PolyStrataHibernateAdapter,
+		summary: dict[str, Any],
+		*,
+		reason: str,
+		manifest_path: Path,
+		blob_path: Path,
+		validate_summary: bool = True,
+	) -> dict[str, Any]:
+		started = time.monotonic()
+		temp_path: Path | None = None
+		manifest: dict[str, Any] | None = None
+		try:
+			manifest = read_manifest(manifest_path)
+			mb = manifest.get("blob_file")
+			if not isinstance(mb, str) or not mb or Path(mb).name != mb:
+				raise FreezeError("blob_file inválido", reason="manifest_invalid")
+			blob_path = self._freeze_dir / mb  # type: ignore[operator]
+			if validate_summary:
+				if manifest.get("session_id") != summary.get("session_id") or manifest.get("model_id") != model_id:
+					raise FreezeError("sesión/modelo del manifiesto no cuadran con el pendiente", reason="manifest_mismatch")
+				if manifest.get("flavor") != summary.get("flavor"):
+					raise FreezeError("flavor del manifiesto no cuadra", reason="manifest_mismatch")
+			fingerprint = await adapter.fingerprint()
+			verify_manifest(
+				manifest,
+				fingerprint,
+				blob_path,
+				hash_fn=adapter.hash_fn,
+				require_encryption=self._freeze_encryption,
+			)
+		except FreezeError as exc:
+			return self._restore_failure(summary, model_id, exc.reason, exc.message, manifest_path, blob_path)
+		except Exception as exc:  # noqa: BLE001 — fail-closed, jamás restaurar raro
+			return self._restore_failure(summary, model_id, "verify_error", str(exc), manifest_path, blob_path)
+		try:
+			engine_filename = blob_path.name
+			if manifest.get("encryption"):
+				key, _ = self._freeze_key_material()
+				temp_name = f"rp-restore-{uuid.uuid4().hex[:16]}.bin"
+				temp_path = self._freeze_dir / temp_name  # type: ignore[operator]
+				decrypt_file(blob_path, key, temp_path, blob_file=blob_path.name)
+				engine_filename = temp_name
+			restored = await adapter.restore_state(engine_filename)
+		except FreezeError as exc:
+			return self._restore_failure(summary, model_id, exc.reason, exc.message, manifest_path, blob_path)
+		except Exception as exc:  # noqa: BLE001
+			return self._restore_failure(summary, model_id, "restore_error", str(exc), manifest_path, blob_path)
+		finally:
+			if temp_path is not None:
+				with contextlib.suppress(OSError):
+					temp_path.unlink()
+		discard_frozen(manifest_path, blob_path)
+		elapsed = time.monotonic() - started
+		blob_id = manifest_path.stem[3:] if manifest_path.stem.startswith("kv_") else manifest_path.stem
+		out = {
+			"ok": True,
+			"status": "restored",
+			"fallback": None,
+			"reason": None,
+			"model_id": model_id,
+			"flavor": manifest.get("flavor"),
+			"session_id": manifest.get("session_id"),
+			"priority": manifest.get("priority") or "interactive",
+			"encrypted": bool(manifest.get("encryption")),
+			"tokens": int(restored.get("tokens") or 0),
+			"bytes": int(restored.get("bytes") or 0),
+			"restore_ms": float(restored.get("restore_ms") or 0.0),
+			"restore_s": round(elapsed, 3),
+			"reason_called": reason,
+			"at": self._now(),
+			"swap_id": self._swap_id,
+		}
+		self._last_restore = out
+		loaded = {
+			"key": session_key_from_manifest(manifest),
+			"session_id": manifest.get("session_id"),
+			"source": manifest.get("session_source"),
+			"prefix_hash": manifest.get("prefix_hash"),
+			"model_id": model_id,
+			"flavor": manifest.get("flavor"),
+			"blob_id": blob_id,
+			"blob_file": manifest.get("blob_file"),
+			"manifest_file": manifest_path.name,
+			"priority": manifest.get("priority") or "interactive",
+			"last_seen": self._now(),
+		}
+		self._loaded_session[model_id] = loaded
+		self._session_dirty[model_id] = True
+		self._active_session[model_id] = loaded
+		self._session_history.setdefault(model_id, {})[loaded["key"]] = loaded
+		if self.lease is not None:
+			self._persist_journal()
+		LOG.info(
+			"restore sesión %s (%s, %s): %d tokens, %.1f MiB, restore=%.0f ms, encrypted=%s",
+			out["session_id"],
+			model_id,
+			reason,
+			out["tokens"],
+			out["bytes"] / (1024 * 1024),
+			out["restore_ms"],
+			out["encrypted"],
+		)
+		return out
 
 	async def _restore_pending_for(self, model_id: str, *, reason: str = "release") -> dict[str, Any] | None:
 		"""Restaura el blob pendiente del modelo; fallo → descarte + replay."""
@@ -920,7 +1278,7 @@ class LocalRouter:
 			manifest_name = Path(str(summary.get("manifest_file") or "")).name
 			blob_name = Path(str(summary.get("blob_file") or "")).name
 			if not manifest_name or not blob_name:
-				out = self._restore_failure(
+				return self._restore_failure(
 					summary,
 					model_id,
 					"manifest_invalid",
@@ -928,7 +1286,6 @@ class LocalRouter:
 					None,
 					None,
 				)
-				return out
 			manifest_path = self._freeze_dir / manifest_name
 			blob_path = self._freeze_dir / blob_name
 			spec = self.cfg.models.get(model_id)
@@ -937,60 +1294,121 @@ class LocalRouter:
 			if self._client is None:
 				return self._restore_failure(summary, model_id, "client_unavailable", "", manifest_path, blob_path)
 			adapter = self._adapter_for(spec)
-			started = time.monotonic()
+			return await self._restore_locked(
+				model_id,
+				spec,
+				adapter,
+				summary,
+				reason=reason,
+				manifest_path=manifest_path,
+				blob_path=blob_path,
+			)
+
+	async def _restore_session_for_request(
+		self,
+		model_id: str,
+		ref: dict[str, Any],
+		*,
+		reason: str = "request",
+	) -> dict[str, Any] | None:
+		"""Restaura bajo demanda el blob de una sesión aparcada (multi-sesión)."""
+		if not self._freeze_enabled or not self._freeze_dir or self._client is None:
+			return None
+		manifest_path = self._freeze_dir / ref["manifest_file"]
+		blob_path = self._freeze_dir / ref["blob_file"]
+		if not manifest_path.is_file():
+			return None
+		spec = self.cfg.models.get(model_id)
+		if spec is None:
+			return None
+		async with self._freeze_lock:
+			if not manifest_path.is_file():
+				return None
 			try:
 				manifest = read_manifest(manifest_path)
-				mb = manifest.get("blob_file")
-				if not isinstance(mb, str) or not mb or Path(mb).name != mb:
-					raise FreezeError("blob_file inválido", reason="manifest_invalid")
+			except FreezeError as exc:
+				return self._restore_failure(ref, model_id, exc.reason, exc.message, manifest_path, blob_path)
+			if (
+				manifest.get("session_id") != ref.get("session_id")
+				or manifest.get("model_id") != model_id
+				or manifest.get("flavor") != ref.get("flavor")
+			):
+				return self._restore_failure(
+					ref,
+					model_id,
+					"manifest_mismatch",
+					"el manifiesto no corresponde a la sesión",
+					manifest_path,
+					blob_path,
+				)
+			mb = manifest.get("blob_file")
+			if isinstance(mb, str) and mb and Path(mb).name == mb:
 				blob_path = self._freeze_dir / mb
-				if manifest.get("session_id") != summary.get("session_id") or manifest.get("model_id") != model_id:
-					raise FreezeError("sesión/modelo del manifiesto no cuadran con el pendiente", reason="manifest_mismatch")
-				if manifest.get("flavor") != summary.get("flavor"):
-					raise FreezeError("flavor del manifiesto no cuadra", reason="manifest_mismatch")
-				fingerprint = await adapter.fingerprint()
-				verify_manifest(manifest, fingerprint, blob_path, hash_fn=adapter.hash_fn)
-			except FreezeError as exc:
-				return self._restore_failure(summary, model_id, exc.reason, exc.message, manifest_path, blob_path)
-			except Exception as exc:  # noqa: BLE001 — fail-closed, jamás restaurar raro
-				return self._restore_failure(summary, model_id, "verify_error", str(exc), manifest_path, blob_path)
-			try:
-				restored = await adapter.restore_state(blob_path.name)
-			except FreezeError as exc:
-				return self._restore_failure(summary, model_id, exc.reason, exc.message, manifest_path, blob_path)
-			except Exception as exc:  # noqa: BLE001
-				return self._restore_failure(summary, model_id, "restore_error", str(exc), manifest_path, blob_path)
-			discard_frozen(manifest_path, blob_path)
-			elapsed = time.monotonic() - started
-			out = {
-				"ok": True,
-				"status": "restored",
-				"fallback": None,
-				"reason": None,
-				"model_id": model_id,
-				"flavor": manifest.get("flavor"),
-				"session_id": manifest.get("session_id"),
-				"tokens": int(restored.get("tokens") or 0),
-				"bytes": int(restored.get("bytes") or 0),
-				"restore_ms": float(restored.get("restore_ms") or 0.0),
-				"restore_s": round(elapsed, 3),
-				"reason_called": reason,
-				"at": self._now(),
-				"swap_id": self._swap_id,
-			}
-			self._last_restore = out
-			if self.lease is not None:
-				self._persist_journal()
-			LOG.info(
-				"restore sesión %s (%s, %s): %d tokens, %.1f MiB, restore=%.0f ms",
-				out["session_id"],
+			summary = manifest_summary(manifest, manifest_file=manifest_path.name)
+			summary["ok"] = True
+			summary["status"] = "frozen"
+			adapter = self._adapter_for(spec)
+			return await self._restore_locked(
 				model_id,
-				reason,
-				out["tokens"],
-				out["bytes"] / (1024 * 1024),
-				out["restore_ms"],
+				spec,
+				adapter,
+				summary,
+				reason=reason,
+				manifest_path=manifest_path,
+				blob_path=blob_path,
+				validate_summary=False,
 			)
-			return out
+
+	async def _restore_parked_session(
+		self,
+		model_id: str,
+		session_id: str,
+		*,
+		reason: str = "admin",
+	) -> dict[str, Any] | None:
+		"""Restaura el checkpoint más reciente de una sesión concreta (admin)."""
+		if not self._freeze_enabled or not self._freeze_dir or self._client is None:
+			return None
+		matches: list[tuple[float, Path, dict[str, Any]]] = []
+		for path in sorted(self._freeze_dir.glob("kv_*.json")):
+			try:
+				manifest = read_manifest(path)
+			except FreezeError:
+				continue
+			if manifest.get("model_id") == model_id and manifest.get("session_id") == session_id:
+				matches.append((manifest_timestamp(manifest), path, manifest))
+		if not matches:
+			return None
+		matches.sort(key=lambda item: item[0], reverse=True)
+		_, manifest_path, manifest = matches[0]
+		mb = manifest.get("blob_file")
+		if not isinstance(mb, str) or not mb or Path(mb).name != mb:
+			return None
+		blob_path = self._freeze_dir / mb
+		summary = manifest_summary(manifest, manifest_file=manifest_path.name)
+		summary["ok"] = True
+		summary["status"] = "frozen"
+		spec = self.cfg.models.get(model_id)
+		if spec is None:
+			return None
+		await self._checkpoint_loaded(model_id, reason="admin_restore")
+		async with self._freeze_lock:
+			pending = self._pending_restore.get(model_id)
+			if pending and (
+				pending.get("session_id") == session_id or pending.get("manifest_file") == manifest_path.name
+			):
+				self._pending_restore.pop(model_id, None)
+			adapter = self._adapter_for(spec)
+			return await self._restore_locked(
+				model_id,
+				spec,
+				adapter,
+				summary,
+				reason=reason,
+				manifest_path=manifest_path,
+				blob_path=blob_path,
+				validate_summary=False,
+			)
 
 	def _restore_failure(
 		self,
@@ -1019,16 +1437,84 @@ class LocalRouter:
 		LOG.warning("restore fallback replay (%s): %s", reason, detail)
 		return out
 
-	def recover_frozen_manifests(self) -> int:
-		"""Carga manifiestos de disco sin journal (unload sin lease + reinicio).
+	async def _activate_session(self, model_id: str, ref: dict[str, Any]) -> None:
+		"""Activa una sesión en el modelo residente: checkpoint de la anterior y restore bajo demanda."""
+		if not self._freeze_enabled:
+			return
+		if not self._freeze_multi_session:
+			self._loaded_session[model_id] = ref
+			self._session_dirty[model_id] = True
+			return
+		if model_id not in self.cfg.models:
+			return
+		unit = self.cfg.models[model_id].unit
+		busy_ids = [mid for mid, spec in self.cfg.models.items() if spec.unit == unit]
+		if sum(self.active_requests.get(mid, 0) for mid in busy_ids) > 0:
+			LOG.info(
+				"sesión %s: hay peticiones en vuelo en %s; sin checkpoint/restore en caliente",
+				ref.get("session_id"),
+				model_id,
+			)
+			self._loaded_session[model_id] = ref
+			self._session_dirty[model_id] = True
+			return
+		prev = self._loaded_session.get(model_id)
+		if prev and prev.get("key") != ref.get("key") and self._session_dirty.get(model_id, False):
+			await self._checkpoint_loaded(model_id, reason="session_switch")
+		should_restore = False
+		if self._freeze_dir is not None:
+			manifest_path = self._freeze_dir / ref["manifest_file"]
+			if manifest_path.is_file():
+				try:
+					manifest = read_manifest(manifest_path)
+					gen = int(manifest.get("generation") or 0)
+				except FreezeError:
+					gen = -1
+				except (TypeError, ValueError):
+					gen = 0
+				should_restore = gen < self._generation
+		if should_restore and self.active_model == model_id:
+			out = await self._restore_session_for_request(model_id, ref, reason="request")
+			if not (out and out.get("ok")):
+				LOG.warning(
+					"restore bajo demanda de %s falló (%s); replay en frío",
+					ref.get("session_id"),
+					(out or {}).get("reason"),
+				)
+		self._loaded_session[model_id] = ref
+		self._session_dirty[model_id] = True
+		self._active_session[model_id] = ref
+		self._session_history.setdefault(model_id, {})[ref["key"]] = ref
 
-		La restauración es fail-closed y bajo demanda: al cargar el modelo o en
-		su primera petición, `_restore_pending_for` verifica el manifiesto y el
-		blob; si no cuadra, los descarta y cae a replay.
+	async def _save_on_turn(self, model_id: str, ref: dict[str, Any] | None) -> None:
+		"""Checkpoint opt-in al terminar un turno (`freeze.save_on_turn`)."""
+		if not self._freeze_enabled or not self._freeze_save_on_turn or ref is None:
+			return
+		if self.active_model != model_id or model_id not in self.cfg.models:
+			return
+		unit = self.cfg.models[model_id].unit
+		busy_ids = [mid for mid, spec in self.cfg.models.items() if spec.unit == unit]
+		if sum(self.active_requests.get(mid, 0) for mid in busy_ids) > 0:
+			return
+		try:
+			await self._freeze_active(owner="turn", reason="turn", set_pending=False, ref_override=ref)
+		except FreezeRefused as exc:
+			LOG.warning("save_on_turn %s rechazado: %s", ref.get("session_id"), exc.message)
+		except Exception as exc:  # noqa: BLE001 — un checkpoint no rompe la respuesta
+			LOG.warning("save_on_turn %s falló: %s", ref.get("session_id"), exc)
+
+	def recover_frozen_manifests(self) -> int:
+		"""Carga manifiestos de disco sin journal, aplica TTL/LRU y sube generación.
+
+		La restauración es fail-closed y bajo demanda: la sesión activa queda como
+		pendiente del modelo y el resto se restaura cuando su cliente vuelve.
 		"""
 		if not self._freeze_dir or not self._freeze_dir.is_dir():
 			return 0
+		self._prune_freeze(reason="startup")
 		loaded = 0
+		max_gen = 0
+		latest_by_model: dict[str, tuple[float, dict[str, Any]]] = {}
 		for path in sorted(self._freeze_dir.glob("kv_*.json")):
 			try:
 				manifest = read_manifest(path)
@@ -1037,35 +1523,38 @@ class LocalRouter:
 			model_id = manifest.get("model_id")
 			if not isinstance(model_id, str) or model_id not in self.cfg.models:
 				continue
-			if model_id in self._pending_restore:
-				continue
 			blob_file = manifest.get("blob_file")
 			if not isinstance(blob_file, str) or not blob_file or Path(blob_file).name != blob_file:
 				continue
-			self._pending_restore[model_id] = {
-				"ok": True,
-				"status": "frozen",
-				"model_id": model_id,
-				"flavor": manifest.get("flavor"),
-				"session_id": manifest.get("session_id"),
-				"session_source": manifest.get("session_source"),
-				"prefix_hash": manifest.get("prefix_hash"),
-				"blob_file": blob_file,
-				"manifest_file": path.name,
-				"tokens": manifest.get("tokens"),
-				"bytes": manifest.get("bytes"),
-				"sha256": manifest.get("sha256"),
-				"owner": manifest.get("owner"),
-				"swap_id": manifest.get("swap_id"),
-				"created_at": manifest.get("created_at"),
-			}
+			if not (self._freeze_dir / blob_file).is_file():
+				continue
+			try:
+				gen = int(manifest.get("generation") or 0)
+			except (TypeError, ValueError):
+				gen = 0
+			max_gen = max(max_gen, gen)
+			summary = manifest_summary(manifest, manifest_file=path.name)
+			summary["ok"] = True
+			summary["status"] = "frozen"
 			loaded += 1
+			ts = manifest_timestamp(manifest)
+			current = latest_by_model.get(model_id)
+			if current is None or ts >= current[0]:
+				latest_by_model[model_id] = (ts, summary)
+		if max_gen >= self._generation:
+			self._generation = max_gen + 1
+		if self._last_gc is not None:
+			self._last_gc["generation"] = self._generation
+		for model_id, (_, summary) in latest_by_model.items():
+			if model_id not in self._pending_restore:
+				self._pending_restore[model_id] = summary
 		return loaded
 
 	def _paused_sessions(self) -> list[dict[str, Any]]:
 		if not self._freeze_dir or not self._freeze_dir.is_dir():
 			return []
 		out: list[dict[str, Any]] = []
+		ttl_s = max(0.0, self._freeze_ttl_hours) * 3600.0
 		for path in sorted(self._freeze_dir.glob("kv_*.json")):
 			try:
 				manifest = read_manifest(path)
@@ -1073,20 +1562,87 @@ class LocalRouter:
 				continue
 			if manifest.get("schema") != MANIFEST_SCHEMA:
 				continue
-			out.append(
-				{
-					"session_id": manifest.get("session_id"),
-					"model_id": manifest.get("model_id"),
-					"flavor": manifest.get("flavor"),
-					"tokens": manifest.get("tokens"),
-					"bytes": manifest.get("bytes"),
-					"created_at": manifest.get("created_at"),
-					"owner": manifest.get("owner"),
-					"swap_id": manifest.get("swap_id"),
-				}
-			)
-		out.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+			item = manifest_summary(manifest, manifest_file=path.name)
+			ts = manifest_timestamp(manifest)
+			if ttl_s > 0 and ts > 0:
+				item["expires_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts + ttl_s))
+			loaded = self._loaded_session.get(str(manifest.get("model_id") or ""))
+			item["active"] = bool(loaded and loaded.get("key") == session_key_from_manifest(manifest))
+			out.append(item)
+		out.sort(key=lambda item: str(item.get("last_used_at") or item.get("created_at") or ""), reverse=True)
 		return out
+
+	# ── cola de peticiones con prioridades (RFC-S04 F2) ─────────────────
+
+	def _parse_priority(self, raw: Any, default: str = "interactive") -> str:
+		try:
+			return normalize_priority(raw, default=default)
+		except ValueError as exc:
+			raise InvalidRequest(str(exc)) from exc
+
+	def _model_busy(self, model_id: str) -> bool:
+		spec = self.cfg.models.get(model_id)
+		if spec is None:
+			return False
+		return any(
+			int(self.active_requests.get(mid, 0) or 0) > 0
+			for mid, mspec in self.cfg.models.items()
+			if mspec.unit == spec.unit
+		)
+
+	async def _wait_for_gpu(self, priority: str, session_id: str | None) -> None:
+		"""Cola acotada por prioridad mientras hay lease activo (D-12/G7)."""
+		timeout = max(0.0, self._freeze_queue_timeout_s)
+		if timeout <= 0:
+			return
+		if self.lease is not None and self._lease_expired():
+			await self._expire_lease_if_needed()
+		if self.lease is None:
+			return
+		self._queue_seq += 1
+		waiter = {
+			"seq": self._queue_seq,
+			"priority": priority,
+			"rank": priority_rank(priority),
+			"session_id": session_id,
+			"enqueued_at": self._now(),
+		}
+		self._queue.append(waiter)
+		started = time.monotonic()
+		expiry_tried: set[str] = set()
+		try:
+			while True:
+				if self.lease is not None and self._lease_expired():
+					lease_id_now = str(self.lease.get("lease_id") or "")
+					if lease_id_now not in expiry_tried:
+						expiry_tried.add(lease_id_now)
+						await self._expire_lease_if_needed()
+				if self.lease is None:
+					head = min(self._queue, key=lambda w: (int(w.get("rank", 1)), int(w.get("seq", 0))))
+					if head is waiter:
+						self._queue.remove(waiter)
+						self._last_admission = {
+							"seq": waiter["seq"],
+							"priority": priority,
+							"session_id": session_id,
+							"waited_ms": int((time.monotonic() - started) * 1000),
+							"at": self._now(),
+						}
+						self._admission_history.append(dict(self._last_admission))
+						if len(self._admission_history) > 50:
+							self._admission_history = self._admission_history[-50:]
+						return
+				if time.monotonic() - started >= timeout:
+					raise LeaseHeld(
+						f"GPU en lease de {(self.lease or {}).get('owner') or '?'}; cola agotada tras {timeout:.1f}s"
+					)
+				await asyncio.sleep(0.02)
+		finally:
+			if waiter in self._queue:
+				self._queue.remove(waiter)
+
+	def _queue_public(self) -> list[dict[str, Any]]:
+		return [dict(item) for item in self._queue]
 
 	# ── salud ───────────────────────────────────────────────────────────
 
@@ -1160,6 +1716,8 @@ class LocalRouter:
 
 	def status(self) -> dict[str, Any]:
 		units = list(dict.fromkeys(spec.unit for spec in self.cfg.models.values()))
+		paused = self._paused_sessions()
+		paused_bytes = sum(int(item.get("bytes") or 0) for item in paused)
 		return {
 			"active_model": self.active_model,
 			"loading": self.loading,
@@ -1178,11 +1736,25 @@ class LocalRouter:
 				"last_restore": self._last_restore,
 			},
 			"last_recovery": self._last_recovery,
-			"paused_sessions": self._paused_sessions(),
+			"paused_sessions": paused,
 			"freeze": {
 				"enabled": self._freeze_enabled,
 				"dir": str(self._freeze_dir) if self._freeze_dir is not None else None,
 				"min_free_disk_mib": self._freeze_min_free_disk_mib,
+				"max_disk_mib": self._freeze_max_disk_mib,
+				"ttl_hours": self._freeze_ttl_hours,
+				"encryption": self._freeze_encryption,
+				"key_source": self._freeze_key_source,
+				"multi_session": self._freeze_multi_session,
+				"save_on_turn": self._freeze_save_on_turn,
+				"paused_bytes": paused_bytes,
+				"paused_sessions": len(paused),
+				"last_gc": self._last_gc,
+			},
+			"scheduler": {
+				"queue_timeout_s": self._freeze_queue_timeout_s,
+				"queue": self._queue_public(),
+				"last_admission": self._last_admission,
 			},
 		}
 
@@ -1205,6 +1777,7 @@ class LocalRouter:
 		deadline = time.monotonic() + 30.0
 		while time.monotonic() < deadline:
 			if not await self._healthy(spec):
+				self._bump_generation(spec)
 				return
 			await asyncio.sleep(0.5)
 		raise BackendUnavailable(f"{spec.id} sigue respondiendo tras parar {spec.unit}")
@@ -1290,6 +1863,8 @@ class LocalRouter:
 				await self._wait_idle(current)
 
 			if current and current != model_id:
+				if self._freeze_enabled and self._freeze_multi_session:
+					await self._checkpoint_loaded(current, reason="model_switch")
 				await self._stop(self.cfg.models[current])
 				self.active_model = None
 
@@ -1304,6 +1879,7 @@ class LocalRouter:
 					if not self._systemctl("start", spec.unit):
 						raise BackendUnavailable(f"no se pudo arrancar {spec.unit}")
 					await self._wait_ready(spec)
+					self._bump_generation(spec)
 				except Exception:
 					self.loading = None
 					self.active_model = None
@@ -1358,6 +1934,8 @@ class LocalRouter:
 			stopped.append(spec.unit)
 		self.active_model = None
 		self.loading = None
+		self._loaded_session.clear()
+		self._session_dirty.clear()
 		if self.lease is not None:
 			self._restore_model = was_active if was_active in self.cfg.models else None
 			self._swap_phase = "unloaded"
@@ -1377,13 +1955,35 @@ class LocalRouter:
 
 	# ── proxy ───────────────────────────────────────────────────────────
 
-	async def proxy_chat(self, body: dict[str, Any], *, session_id: str | None = None) -> Response:
+	async def proxy_chat(
+		self,
+		body: dict[str, Any],
+		*,
+		session_id: str | None = None,
+		priority: str | None = None,
+	) -> Response:
 		model_id = str(body.get("model") or self.cfg.default_model)
+		prio = self._parse_priority(priority, default="interactive")
+		if self._freeze_enabled and self._freeze_queue_timeout_s > 0 and self.lease is not None:
+			await self._wait_for_gpu(prio, session_id)
 		spec = await self.ensure_model(model_id)
+		ref: dict[str, Any] | None = None
 		if self._freeze_enabled:
-			self._record_session(model_id, body, session_id)
+			ref = self._record_session(model_id, body, session_id, priority=prio)
 			if model_id in self._pending_restore:
-				await self._restore_pending_for(model_id, reason="request")
+				pending = self._pending_restore[model_id]
+				matches_pending = (
+					ref is not None
+					and pending.get("session_id") == ref.get("session_id")
+					and (
+						ref.get("source") == "header"
+						or pending.get("prefix_hash") == ref.get("prefix_hash")
+					)
+				)
+				if not self._freeze_multi_session or matches_pending:
+					await self._restore_pending_for(model_id, reason="request")
+			if ref is not None:
+				await self._activate_session(model_id, ref)
 
 		# Variantes por petición (`inject`): el router rellena lo que el cliente
 		# no trae; lo que el cliente manda siempre gana.
@@ -1406,6 +2006,7 @@ class LocalRouter:
 		url = f"{spec.v1}/chat/completions"
 		stream = bool(body.get("stream"))
 		handed_off = False  # el stream se libera al cerrarse, no al devolverlo
+		response: Response | None = None
 		try:
 			assert self._client is not None  # lo crea `build_app` si falta
 			if stream:
@@ -1414,39 +2015,46 @@ class LocalRouter:
 				if upstream.status_code >= 400:
 					payload = await upstream.aread()
 					await upstream.aclose()
-					return Response(
+					response = Response(
 						payload,
 						status_code=upstream.status_code,
 						media_type=upstream.headers.get("content-type", "application/json"),
 					)
+				else:
 
-				async def relay():
-					try:
-						async for chunk in upstream.aiter_raw():
-							yield chunk
-					finally:
-						with contextlib.suppress(Exception):
-							await upstream.aclose()
-						release()
+					async def relay():
+						try:
+							async for chunk in upstream.aiter_raw():
+								yield chunk
+						finally:
+							with contextlib.suppress(Exception):
+								await upstream.aclose()
+							release()
+							if upstream.status_code < 400 and self._freeze_enabled and self._freeze_save_on_turn:
+								await self._save_on_turn(model_id, ref)
 
-				handed_off = True
-				return StreamingResponse(
-					relay(),
-					status_code=upstream.status_code,
-					media_type=upstream.headers.get("content-type", "text/event-stream"),
+					handed_off = True
+					response = StreamingResponse(
+						relay(),
+						status_code=upstream.status_code,
+						media_type=upstream.headers.get("content-type", "text/event-stream"),
+						headers={"x-local-router-model": model_id},
+					)
+			else:
+				resp = await self._client.post(url, json=body)
+				response = Response(
+					resp.content,
+					status_code=resp.status_code,
+					media_type=resp.headers.get("content-type", "application/json"),
 					headers={"x-local-router-model": model_id},
 				)
-
-			resp = await self._client.post(url, json=body)
-			return Response(
-				resp.content,
-				status_code=resp.status_code,
-				media_type=resp.headers.get("content-type", "application/json"),
-				headers={"x-local-router-model": model_id},
-			)
 		finally:
 			if not handed_off:
 				release()
+		assert response is not None
+		if not stream and self._freeze_enabled and self._freeze_save_on_turn and response.status_code < 400:
+			await self._save_on_turn(model_id, ref)
+		return response
 
 
 # ── app ─────────────────────────────────────────────────────────────────────
@@ -1561,8 +2169,11 @@ def build_app(
 			ttl_s = float(ttl_raw) if ttl_raw is not None else None
 		except (TypeError, ValueError):
 			return error_response(InvalidRequest("ttl_s debe ser numérico"))
+		priority = payload.get("priority") or "foreground"
+		if not isinstance(priority, str):
+			return error_response(InvalidRequest("priority debe ser texto (interactive|foreground|batch)"))
 		try:
-			return JSONResponse(await router.acquire_lease(owner, purpose=purpose, ttl_s=ttl_s))
+			return JSONResponse(await router.acquire_lease(owner, purpose=purpose, ttl_s=ttl_s, priority=priority))
 		except RouterError as exc:
 			return error_response(exc)
 
@@ -1623,6 +2234,9 @@ def build_app(
 		lease_id = payload.get("lease_id")
 		if lease_id is not None and not isinstance(lease_id, str):
 			return error_response(InvalidRequest("lease_id debe ser texto"))
+		session_id = payload.get("session_id")
+		if session_id is not None and (not isinstance(session_id, str) or not session_id):
+			return error_response(InvalidRequest("session_id debe ser texto no vacío"))
 		model_id = payload.get("model") or router.active_model
 		if not isinstance(model_id, str) or not model_id:
 			return error_response(InvalidRequest('el body debe incluir {"model": "<id>"}'))
@@ -1630,14 +2244,25 @@ def build_app(
 			return error_response(InvalidRequest("freeze no está habilitado en el router"))
 		if model_id not in router.cfg.models:
 			return error_response(UnknownModel(f"modelo desconocido: {model_id}"))
-		if model_id not in router._pending_restore:
+		if session_id is None and model_id not in router._pending_restore:
 			return error_response(SessionNotFound(f"no hay KV congelada para {model_id}"))
 		try:
 			spec = await router.ensure_model(model_id, lease_id=lease_id)
 		except RouterError as exc:
 			return error_response(exc)
-		summary = await router._restore_pending_for(model_id, reason="admin")
+		if session_id is not None:
+			summary = await router._restore_parked_session(model_id, session_id, reason="admin")
+			if summary is None:
+				return error_response(SessionNotFound(f"no hay KV congelada de {session_id} en {model_id}"))
+		else:
+			summary = await router._restore_pending_for(model_id, reason="admin")
 		return JSONResponse({"ok": bool((summary or {}).get("ok")), "restore": summary, "model": spec.id})
+
+	async def admin_freeze_gc(request: Request) -> Response:
+		if not router._freeze_enabled:
+			return error_response(InvalidRequest("freeze no está habilitado en el router"))
+		gc = router._prune_freeze(reason="admin")
+		return JSONResponse({"ok": True, "gc": gc, "paused_sessions": router._paused_sessions(), "freeze": router.status()["freeze"]})
 
 	async def chat(request: Request) -> Response:
 		try:
@@ -1648,7 +2273,8 @@ def build_app(
 			return error_response(InvalidRequest("el body debe ser un objeto JSON"))
 		try:
 			session_id = request.headers.get("x-redpill-session-id")
-			return await router.proxy_chat(body, session_id=session_id)
+			priority = request.headers.get("x-redpill-priority")
+			return await router.proxy_chat(body, session_id=session_id, priority=priority)
 		except RouterError as exc:
 			LOG.info("chat %s -> %d %s", body.get("model"), exc.status, exc.code)
 			return error_response(exc)
@@ -1664,8 +2290,8 @@ def build_app(
 				limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
 			)
 		await router.adopt_existing()
-		await router.recover_journal()
 		router.recover_frozen_manifests()
+		await router.recover_journal()
 
 		async def _watchdog() -> None:
 			while True:
@@ -1695,6 +2321,7 @@ def build_app(
 			Route("/admin/lease/renew", admin_lease_renew, methods=["POST"]),
 			Route("/admin/lease/release", admin_lease_release, methods=["POST"]),
 			Route("/admin/freeze", admin_freeze, methods=["POST"]),
+			Route("/admin/freeze/gc", admin_freeze_gc, methods=["POST"]),
 			Route("/admin/restore", admin_restore, methods=["POST"]),
 			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/admin/load", admin_load, methods=["POST"]),
