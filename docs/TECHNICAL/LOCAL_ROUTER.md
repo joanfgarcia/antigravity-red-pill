@@ -50,6 +50,7 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   "default_model": "<model-id>",
   "idle_timeout_s": 30,
   "load_timeout_s": 240,
+  "lease_ttl_s": 60,
   "models": {
     "<model-id>": {
       "unit": "<unidad>.service",
@@ -80,14 +81,30 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   coste, ficha técnica y estado en vivo. Es la base común que consumen los
   plugins de OpenCode y Pi; esquema y mapeos en
   [LOCAL_CATALOG.md](./LOCAL_CATALOG.md).
-- `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`.
+- `GET /status` — modelo activo, `loading`, peticiones en vuelo, `last_switch_ms`,
+  `lease` (o `null`), `swap` (`phase`/`restore_model`), `last_recovery`,
+  `paused_sessions` (reservado F2).
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
+  Con lease activo responde `409 lease_held` (`Retry-After`), nunca corta la
+  generación del job.
+- `POST /admin/lease` — pide el lease exclusivo de GPU:
+  `{"owner": "<texto>", "purpose"?: "...", "ttl_s"?: 60}`. Devuelve `lease_id`,
+  `fence`, `expires_at`, `previous_model`; si ya hay un lease activo →
+  `409 lease_held`.
+- `POST /admin/lease/renew` — `{"lease_id": "<id>"}` renueva `expires_at`.
+- `POST /admin/lease/release` — `{"lease_id": "<id>"}` libera (idempotente) y,
+  si el lease descargó un modelo, lo **restaura** antes de cero; si la
+  restauración falla devuelve `502 restore_failed` y conserva lease/journal
+  para el watchdog.
 - `POST /admin/load` — arranca un modelo del catálogo sin generar:
-  `{"model": "<id>"}`. Para el resto, levanta la unidad y espera a que responda
-  (240 s); devuelve `model`, `port`, `context` y `switch_ms`. Sin este endpoint,
+  `{"model": "<id>", "lease_id"?: "<id>"}`. Para el resto, levanta la unidad y
+  espera a que responda (240 s); devuelve `model`, `port`, `context` y
+  `switch_ms`. Con lease activo exige el `lease_id` vigente. Sin este endpoint,
   la única forma de calentar un modelo era pedirle una generación.
 - `POST /admin/unload` — descarga las unidades del catálogo (se van VRAM y RAM
-  del cgroup) y devuelve `unloaded`, `before`/`after` (VRAM MiB y RAM MB).
+  del cgroup) y devuelve `unloaded`, `before`/`after` (VRAM MiB y RAM MB). Con
+  lease activo exige `{"lease_id": "..."}` (ni `force` lo salta) y apunta el
+  modelo previo en el journal `local_router_lease.json` junto a la config.
   Body opcional `{"force": true}`: sin `force`, `409 model_busy` si hay una
   generación en vuelo. El router sigue escuchando; el siguiente request recarga.
 
@@ -162,6 +179,34 @@ Cambiar de modelo/flavor **mata la KV y el prompt cache** del anterior. Al volve
 a una conversación se repaga su prefill. Sin hibernación no hay cambio en
 caliente: el router solo cambia en idle y el retorno cuesta.
 
+### Lease de GPU y swap por job (RFC-S04 F0)
+
+Para que un job de imagen (Qwen Image 2.1) entre cuando Qwen4 ocupa la GPU, el
+router es el **árbitro único**:
+
+- Un job declara en su receta `preflight: {gpu_lease: true, vram_admission: true,
+  vram_unload: true, min_free_vram_mb: 6000}`. Al primer preflight adquiere el
+  lease (`owner=job:<source>:<job_id>`), lo renueva cada step y durante steps
+  largos; en `teardown` (fin, pausa, kill, deferral o fallo) lo libera.
+- **Admisión por medida**: si la VRAM libre cubre el objetivo
+  (`max(min_free_vram_mb, perfil.vram_footprint.peak_mb + margen)` y, si hay
+  `ram_footprint.peak_mb`, la RAM disponible también), **no se descarga nada**;
+  el job corre con el modelo residente. Si no cabe, `POST /admin/unload` con el
+  `lease_id` descarga las unidades (nunca el proxy 8760), verifica que la VRAM
+  liberada alcanza y genera el hijo con `RP_GPU_LEASE_ID` (no se le deja tocar
+  la VRAM por su cuenta).
+- Al liberar el lease el router recarga el `previous_model`; `local_router_lease.json`
+  es el journal atómico que permite al watchdog (lease caducado) y al arranque
+  del router completar la restauración si el job o el router murieron.
+- Recetas legadas sin `gpu_lease` siguen usando `preflight.vram_unload` vía
+  `DUAL_BIND_PROXY_URL` (8760) para no romper jobs existentes.
+- `media-gen`/`gen_cli` en CLI interactivo también usa el router
+  (lease → unload → release); en modo job (`RP_GPU_LEASE_ID`) no toca la VRAM.
+- F0 no congela KV: es un **swap en frío** (se repaga el prefill al volver). El
+  PoC F1 (2026-12-17) midió `SAVE`/`RESTORE` de PolyStrata en Qwen4 200K:
+  archivo 4,4 GiB, SAVE 1,9 s, RESTORE 9,6 s, load 20,8 s, continuación exacta
+  (≈30 s frente a 310 s de re-prefill); la hibernación nativa entra después.
+
 ### Clientes externos
 
 El router solo ve el tráfico que pasa por él. Un puente del bench, un cliente
@@ -225,19 +270,22 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest tests/test_local_router.py -q
+.venv/bin/python -m pytest tests/test_local_router.py tests/test_local_router_lease.py tests/test_local_router_gpu_drivers.py -q
 ```
 
 Cubren catálogo, modelo desconocido, `409 busy`, switch, fallo de arranque,
 config, ficha, flavors que comparten `model_name`, `inject` (con el cliente
 ganando), variantes que comparten unidad sin switch, stream contado hasta
 cerrarse, puerto compartido por la misma unidad, `unload` (todas las unidades,
-`409` si hay tráfico, `force` y el endpoint) y `load` (arranque por id y modelo
-desconocido).
+`409` si hay tráfico, `force` y el endpoint), `load` (arranque por id y modelo
+desconocido), y F0: lease exclusivo/renew/release/caducidad, journal y
+restauración (release/watchdog/arranque), protección de chat/unload bajo lease,
+admisión VRAM/RAM con y sin unload, `RP_GPU_LEASE_ID` y teardown del job.
 
 ## Futuro
 
 - Delegar el control de unidades en `redpill-llm` (8760) para compartir lock y
   catálogo con los jobs, en vez de un segundo router.
 - Catálogo desde `model_catalog.yaml` / `model_profiles.yaml`.
-- Hibernación para cambiar de modelo/flavor sin perder la KV.
+- **F1**: freeze nativo de KV (`SAVE`/`RESTORE`), multi-sesión/subagentes y
+  D-19 (cómo guardar conversaciones aparcadas) sobre este lease/journal.

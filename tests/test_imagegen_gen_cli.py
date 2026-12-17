@@ -167,3 +167,112 @@ def test_merge_request_precedencia(monkeypatch):
 	assert out["height"] == 444
 	assert out["steps"] == 20
 	assert out["prompt"] == "a"
+
+
+# ── swap de GPU vía router local (RFC-S04 F0) ──────────────────────────────
+
+
+class _Resp:
+	def __init__(self, body: dict):
+		import json
+
+		self.status = 200
+		self._body = json.dumps(body).encode()
+
+	def read(self) -> bytes:
+		return self._body
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_exc):
+		return False
+
+
+def _fake_router_urlopen(monkeypatch, calls: list, *, busy: bool = False):
+	import io
+	import json
+	import urllib.error
+	import urllib.request
+
+	def fake(req, timeout=None):
+		payload = json.loads(req.data.decode()) if req.data else None
+		calls.append((req.method, req.full_url, payload))
+		if busy and req.full_url.endswith("/admin/lease"):
+			raise urllib.error.HTTPError(req.full_url, 409, "err", {}, io.BytesIO(b'{"error":{"code":"lease_held","message":"otro job"}}'))
+		if req.full_url.endswith("/admin/lease"):
+			return _Resp({"ok": True, "lease_id": "L1", "previous_model": "qwen4"})
+		if req.full_url.endswith("/admin/unload"):
+			return _Resp({"ok": True, "unloaded": ["unit"], "restore_model": "qwen4"})
+		if req.full_url.endswith("/admin/lease/release"):
+			return _Resp({"ok": True, "released": "L1", "restored": "qwen4"})
+		return _Resp({"ok": True})
+
+	monkeypatch.setattr(urllib.request, "urlopen", fake)
+
+
+def test_cli_gpu_swap_uses_router_lease_unload_release(monkeypatch):
+	m = _load(monkeypatch)
+	monkeypatch.delenv("RP_GPU_LEASE_ID", raising=False)
+	monkeypatch.setenv("REDPILL_LOCAL_ROUTER_URL", "http://127.0.0.1:18878")
+	m._CLI_LEASE["lease_id"] = None
+	calls: list = []
+	_fake_router_urlopen(monkeypatch, calls)
+
+	assert m._acquire_and_unload_cli() == "L1"
+	m._release_cli_lease()
+	paths = [u.split("18878")[1] for _method, u, _p in calls]
+	assert paths == ["/admin/lease", "/admin/unload", "/admin/lease/release"]
+	assert calls[1][2] == {"lease_id": "L1"}
+	assert calls[2][2] == {"lease_id": "L1"}
+	assert m._CLI_LEASE["lease_id"] is None
+
+
+def test_cli_gpu_swap_skips_in_job_mode(monkeypatch):
+	m = _load(monkeypatch)
+	monkeypatch.setenv("RP_GPU_LEASE_ID", "job-lease")
+	calls: list = []
+	_fake_router_urlopen(monkeypatch, calls)
+	assert m._acquire_and_unload_cli() is None
+	assert calls == []
+
+
+def test_cli_gpu_swap_busy_fails_closed(monkeypatch):
+	m = _load(monkeypatch)
+	monkeypatch.delenv("RP_GPU_LEASE_ID", raising=False)
+	monkeypatch.setenv("REDPILL_LOCAL_ROUTER_URL", "http://127.0.0.1:18878")
+	m._CLI_LEASE["lease_id"] = None
+	calls: list = []
+	_fake_router_urlopen(monkeypatch, calls, busy=True)
+	with pytest.raises(SystemExit, match="no se pudo preparar la GPU"):
+		m._acquire_and_unload_cli()
+	assert m._CLI_LEASE["lease_id"] is None
+	assert [u.split("18878")[1] for _m, u, _p in calls] == ["/admin/lease"]
+
+
+def test_legacy_unload_vram_wrapper_targets_router_not_8760(monkeypatch):
+	m = _load(monkeypatch)
+	monkeypatch.delenv("RP_GPU_LEASE_ID", raising=False)
+	monkeypatch.setenv("REDPILL_LOCAL_ROUTER_URL", "http://127.0.0.1:18878")
+	m._CLI_LEASE["lease_id"] = None
+	calls: list = []
+	_fake_router_urlopen(monkeypatch, calls)
+	m._unload_vram("http://127.0.0.1:8760")
+	m._release_cli_lease()
+	assert all(":8760" not in u for _m, u, _p in calls)
+	assert [u.split("18878")[1] for _m, u, _p in calls] == [
+		"/admin/lease",
+		"/admin/unload",
+		"/admin/lease/release",
+	]
+
+
+def test_recipe_imagegen_generate_declares_gpu_lease_and_admission():
+	import yaml
+
+	recipe = yaml.safe_load((REPO / "configs" / "jobs" / "imagegen_generate.yaml").read_text(encoding="utf-8"))
+	pre = recipe["preflight"]
+	assert pre["gpu_lease"] is True
+	assert pre["vram_admission"] is True
+	assert pre["vram_unload"] is True
+	assert pre["min_free_vram_mb"] == 6000

@@ -24,6 +24,7 @@ import logging
 import os
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -91,6 +92,27 @@ class LoadTimeout(RouterError):
 	type = "server_error"
 
 
+class LeaseHeld(RouterError):
+	status = 409
+	code = "lease_held"
+	type = "server_error"
+
+	def __init__(self, message: str):
+		super().__init__(message, headers={"Retry-After": "5"})
+
+
+class LeaseInvalid(RouterError):
+	status = 409
+	code = "lease_invalid"
+	type = "server_error"
+
+
+class RestoreFailed(RouterError):
+	status = 502
+	code = "restore_failed"
+	type = "server_error"
+
+
 def error_response(exc: RouterError) -> JSONResponse:
 	return JSONResponse(
 		{"error": {"message": exc.message, "type": exc.type, "code": exc.code}},
@@ -134,6 +156,8 @@ class RouterConfig:
 	idle_timeout_s: float
 	load_timeout_s: float
 	models: dict[str, ModelSpec]
+	lease_ttl_s: float = 60.0
+	config_path: str = ""
 
 
 def load_config(path: Path) -> RouterConfig:
@@ -193,6 +217,8 @@ def load_config(path: Path) -> RouterConfig:
 		idle_timeout_s=float(raw.get("idle_timeout_s") or 30),
 		load_timeout_s=float(raw.get("load_timeout_s") or 240),
 		models=models,
+		lease_ttl_s=float(raw.get("lease_ttl_s") or 60),
+		config_path=str(path),
 	)
 
 
@@ -304,6 +330,8 @@ class LocalRouter:
 		client: httpx.AsyncClient | None = None,
 		stats: StatsFn | None = None,
 		unit_state: UnitStateFn | None = None,
+		journal_path: Path | None = None,
+		now: Callable[[], float] | None = None,
 	):
 		self.cfg = cfg
 		self._systemctl = systemctl or systemctl_user
@@ -311,12 +339,228 @@ class LocalRouter:
 		self._client = client
 		self._stats = stats or default_stats
 		self._unit_state = unit_state or systemctl_user_state
+		self._now = now or time.time
+		if journal_path is None and cfg.config_path:
+			journal_path = Path(cfg.config_path).with_name("local_router_lease.json")
+		self._journal_path = journal_path
 		self.active_model: str | None = None
 		self.loading: str | None = None
 		self.active_requests: dict[str, int] = {mid: 0 for mid in cfg.models}
 		self._switch_lock = asyncio.Lock()
 		self._last_switch_ms: int | None = None
 		self._started = time.time()
+		self.lease: dict[str, Any] | None = None
+		self._fence = 0
+		self._restore_model: str | None = None
+		self._swap_phase = "idle"
+		self._last_recovery: dict[str, Any] | None = None
+
+	# ── lease y journal ─────────────────────────────────────────────────
+
+	def _persist_journal(self) -> None:
+		if self._journal_path is None:
+			return
+		payload = {
+			"lease": self.lease,
+			"restore_model": self._restore_model,
+			"phase": self._swap_phase,
+			"updated_at": self._now(),
+		}
+		try:
+			self._journal_path.parent.mkdir(parents=True, exist_ok=True)
+			tmp = self._journal_path.with_name(self._journal_path.name + ".tmp")
+			tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+			os.replace(tmp, self._journal_path)
+		except OSError as exc:
+			LOG.warning("no se pudo escribir el journal del lease (%s): %s", self._journal_path, exc)
+
+	def _clear_journal(self) -> None:
+		if self._journal_path is None:
+			return
+		with contextlib.suppress(OSError):
+			self._journal_path.unlink()
+
+	def _read_journal(self) -> dict[str, Any] | None:
+		if self._journal_path is None or not self._journal_path.is_file():
+			return None
+		try:
+			data = json.loads(self._journal_path.read_text(encoding="utf-8"))
+		except (OSError, ValueError) as exc:
+			LOG.warning("journal del lease ilegible (%s): %s", self._journal_path, exc)
+			return None
+		return data if isinstance(data, dict) else None
+
+	def _lease_expired(self) -> bool:
+		if self.lease is None:
+			return False
+		return self._now() >= float(self.lease.get("expires_at") or 0)
+
+	def _check_lease(self, lease_id: str | None) -> None:
+		"""Valida que la operación respete el lease vigente, si lo hay."""
+		if self.lease is None:
+			return
+		if not lease_id:
+			who = f"{self.lease.get('owner') or '?'} ({self.lease.get('purpose') or 'gpu'})"
+			raise LeaseHeld(f"GPU en lease de {who}; pasa lease_id o espera")
+		if lease_id != self.lease.get("lease_id"):
+			raise LeaseInvalid("lease_id no vigente")
+		if self._lease_expired():
+			raise LeaseInvalid("lease caducado")
+
+	def _lease_summary(self) -> dict[str, Any] | None:
+		if self.lease is None:
+			return None
+		out = dict(self.lease)
+		out["active"] = not self._lease_expired()
+		return out
+
+	async def _expire_lease_if_needed(self) -> None:
+		if self.lease is None or not self._lease_expired():
+			return
+		await self._expire_lease()
+
+	async def _expire_lease(self) -> None:
+		lease = self.lease
+		if lease is None:
+			return
+		restored: str | None = None
+		error: str | None = None
+		target = self._restore_model
+		if target and self.active_model is None:
+			try:
+				await self._ensure_model_core(target, _bypass_lease=True)
+				restored = target
+			except Exception as exc:  # noqa: BLE001 — el watchdog nunca tumba el router
+				error = str(exc)
+		self._last_recovery = {
+			"at": self._now(),
+			"lease_id": lease.get("lease_id"),
+			"restore_model": self._restore_model,
+			"ok": error is None,
+			"error": error,
+		}
+		if error is not None:
+			LOG.error("lease %s caducado y no se pudo restaurar %s: %s", lease.get("lease_id"), self._restore_model, error)
+			self._persist_journal()
+			return
+		LOG.info(
+			"lease %s caducado (%s); restaurado=%s",
+			lease.get("lease_id"),
+			"restaurado " + restored if restored else "sin modelo pendiente",
+			restored,
+		)
+		self.lease = None
+		self._restore_model = None
+		self._swap_phase = "idle"
+		self._clear_journal()
+
+	async def acquire_lease(self, owner: str, purpose: str = "", ttl_s: float | None = None) -> dict[str, Any]:
+		await self._expire_lease_if_needed()
+		if self.lease is not None:
+			raise LeaseHeld(
+				f"lease activo de {self.lease.get('owner') or '?'} "
+				f"({self.lease.get('purpose') or 'gpu'}) hasta {self.lease.get('expires_at')}"
+			)
+		ttl = float(ttl_s) if ttl_s is not None else float(self.cfg.lease_ttl_s)
+		if ttl <= 0:
+			raise InvalidRequest("ttl_s debe ser > 0")
+		ttl = min(ttl, 3600.0)
+		self._fence += 1
+		now = self._now()
+		lease = {
+			"lease_id": uuid.uuid4().hex[:12],
+			"fence": self._fence,
+			"owner": owner or "unknown",
+			"purpose": purpose or "",
+			"ttl_s": ttl,
+			"acquired_at": now,
+			"expires_at": now + ttl,
+			"previous_model": self.active_model,
+		}
+		self.lease = lease
+		self._restore_model = None
+		self._swap_phase = "leased"
+		self._persist_journal()
+		LOG.info("lease %s adquirido por %s (%s) ttl=%.0fs active=%s", lease["lease_id"], lease["owner"], lease["purpose"], ttl, self.active_model)
+		return {"ok": True, **lease}
+
+	async def renew_lease(self, lease_id: str) -> dict[str, Any]:
+		await self._expire_lease_if_needed()
+		if self.lease is None:
+			raise LeaseInvalid("no hay lease activo")
+		if lease_id != self.lease.get("lease_id"):
+			raise LeaseInvalid("lease_id no vigente")
+		self.lease["expires_at"] = self._now() + float(self.lease.get("ttl_s") or self.cfg.lease_ttl_s)
+		self._persist_journal()
+		return {"ok": True, **self.lease}
+
+	async def release_lease(self, lease_id: str) -> dict[str, Any]:
+		await self._expire_lease_if_needed()
+		if self.lease is None or lease_id != self.lease.get("lease_id"):
+			return {"ok": True, "released": False}
+		restored: str | None = None
+		target = self._restore_model
+		if target and self.active_model is None:
+			try:
+				await self._ensure_model_core(target, _bypass_lease=True)
+				restored = target
+			except Exception as exc:  # noqa: BLE001
+				self._last_recovery = {
+					"at": self._now(),
+					"lease_id": lease_id,
+					"restore_model": target,
+					"ok": False,
+					"error": str(exc),
+				}
+				self._persist_journal()
+				raise RestoreFailed(f"no se pudo restaurar {target}: {exc}") from exc
+		self._last_recovery = {
+			"at": self._now(),
+			"lease_id": lease_id,
+			"restore_model": restored,
+			"ok": True,
+			"error": None,
+		}
+		self.lease = None
+		self._restore_model = None
+		self._swap_phase = "idle"
+		self._clear_journal()
+		LOG.info("lease %s liberado; restaurado=%s", lease_id, restored)
+		return {"ok": True, "released": lease_id, "restored": restored}
+
+	async def watchdog(self) -> None:
+		await self._expire_lease_if_needed()
+
+	async def recover_journal(self) -> None:
+		"""Tras reiniciar el router, completa un swap que dejó el modelo descargado."""
+		raw = self._read_journal()
+		if raw is None:
+			return
+		restore = raw.get("restore_model")
+		old_lease = raw.get("lease")
+		restored: str | None = None
+		error: str | None = None
+		if isinstance(restore, str) and restore and restore in self.cfg.models and self.active_model is None:
+			try:
+				await self._ensure_model_core(restore, _bypass_lease=True)
+				restored = restore
+			except Exception as exc:  # noqa: BLE001
+				error = str(exc)
+		self._last_recovery = {
+			"at": self._now(),
+			"lease_id": old_lease.get("lease_id") if isinstance(old_lease, dict) else None,
+			"restore_model": restore,
+			"ok": error is None,
+			"error": error,
+		}
+		if error is not None:
+			LOG.error("recuperación de journal: no se pudo restaurar %s: %s", restore, error)
+		else:
+			LOG.info("recuperación de journal: restaurado=%s", restored)
+		self.lease = None
+		self._restore_model = None
+		self._swap_phase = "idle"
+		self._clear_journal()
 
 	# ── salud ───────────────────────────────────────────────────────────
 
@@ -399,6 +643,10 @@ class LocalRouter:
 			"units": {unit: self._unit_state(unit) for unit in units},
 			"stats": self._stats(),
 			"uptime_s": int(time.time() - self._started),
+			"lease": self._lease_summary(),
+			"swap": {"phase": self._swap_phase, "restore_model": self._restore_model},
+			"last_recovery": self._last_recovery,
+			"paused_sessions": [],
 		}
 
 	# ── ciclo de vida de los modelos ────────────────────────────────────
@@ -462,26 +710,42 @@ class LocalRouter:
 			return False
 		return await self._healthy(spec)
 
-	async def ensure_model(self, model_id: str) -> ModelSpec:
+	async def ensure_model(self, model_id: str, *, lease_id: str | None = None, _bypass_lease: bool = False) -> ModelSpec:
+		await self._expire_lease_if_needed()
+		if not _bypass_lease and self.lease is not None:
+			self._check_lease(lease_id)
+		return await self._ensure_model_core(model_id)
+
+	def _mark_restored_if_pending(self) -> None:
+		if self.lease is not None and self._restore_model is not None and self.active_model == self._restore_model:
+			self._restore_model = None
+			self._swap_phase = "restored"
+			self._persist_journal()
+
+	async def _ensure_model_core(self, model_id: str, *, _bypass_lease: bool = False) -> ModelSpec:
 		spec = self.cfg.models.get(model_id)
 		if spec is None:
 			raise UnknownModel(f"modelo desconocido: {model_id}")
 
 		if self.active_model == model_id and await self._healthy(spec):
+			self._mark_restored_if_pending()
 			return spec
 		# Varios ids pueden compartir unidad (variantes por `inject`): cambiar
 		# entre ellos no es un switch, es solo otro body sobre el mismo proceso.
 		if await self._same_unit_running(spec):
 			self.active_model = model_id
+			self._mark_restored_if_pending()
 			return spec
 
 		async with self._switch_lock:
 			switch_started = time.monotonic()
 			# Otra petición pudo cargarlo mientras esperábamos el lock.
 			if self.active_model == model_id and await self._healthy(spec):
+				self._mark_restored_if_pending()
 				return spec
 			if await self._same_unit_running(spec):
 				self.active_model = model_id
+				self._mark_restored_if_pending()
 				return spec
 
 			current = self.active_model
@@ -514,17 +778,22 @@ class LocalRouter:
 			self.loading = None
 			self.active_model = model_id
 			self._last_switch_ms = int((time.monotonic() - switch_started) * 1000)
+			self._mark_restored_if_pending()
 			return spec
 
 	# ── administración ──────────────────────────────────────────────────
 
-	async def unload(self, *, force: bool = False) -> dict[str, Any]:
+	async def unload(self, *, force: bool = False, lease_id: str | None = None) -> dict[str, Any]:
 		"""Descarga las unidades del catálogo (se van VRAM y RAM del cgroup).
 
 		Sin `force` se niega si hay peticiones en vuelo: el contrato del router
-		nunca corta una generación. Con `force` la corta. El router sigue
+		nunca corta una generación. Con `force` la corta. Si hay un lease activo,
+		la operación exige su `lease_id` (ni `force` lo salta). El router sigue
 		escuchando; el siguiente request vuelve a cargar el modelo que pidan.
 		"""
+		await self._expire_lease_if_needed()
+		if self.lease is not None:
+			self._check_lease(lease_id)
 		busy = sum(self.active_requests.values())
 		if busy and not force:
 			raise ModelBusy(f"{busy} petición(es) en vuelo; usa force para cortarlas")
@@ -540,6 +809,10 @@ class LocalRouter:
 			stopped.append(spec.unit)
 		self.active_model = None
 		self.loading = None
+		if self.lease is not None:
+			self._restore_model = was_active if was_active in self.cfg.models else None
+			self._swap_phase = "unloaded"
+			self._persist_journal()
 		after = self._stats()
 		LOG.info("unload: %d unidad(es), activo era %s", len(stopped), was_active)
 		return {
@@ -548,6 +821,8 @@ class LocalRouter:
 			"unloaded": stopped,
 			"before": before,
 			"after": after,
+			"lease_id": lease_id if self.lease is not None else None,
+			"restore_model": self._restore_model,
 		}
 
 	# ── proxy ───────────────────────────────────────────────────────────
@@ -631,6 +906,8 @@ def build_app(
 	client: httpx.AsyncClient | None = None,
 	stats: StatsFn | None = None,
 	unit_state: UnitStateFn | None = None,
+	journal_path: Path | None = None,
+	now: Callable[[], float] | None = None,
 ) -> Starlette:
 	router = LocalRouter(
 		cfg,
@@ -639,6 +916,8 @@ def build_app(
 		client=client,
 		stats=stats,
 		unit_state=unit_state,
+		journal_path=journal_path,
+		now=now,
 	)
 	owns_client = client is None
 
@@ -656,6 +935,7 @@ def build_app(
 
 	async def admin_unload(request: Request) -> Response:
 		force = False
+		lease_id = None
 		raw = await request.body()
 		if raw:
 			try:
@@ -665,8 +945,11 @@ def build_app(
 			if not isinstance(payload, dict):
 				return error_response(InvalidRequest("el body debe ser un objeto JSON"))
 			force = bool(payload.get("force"))
+			lease_id = payload.get("lease_id")
+			if lease_id is not None and not isinstance(lease_id, str):
+				return error_response(InvalidRequest("lease_id debe ser texto"))
 		try:
-			return JSONResponse(await router.unload(force=force))
+			return JSONResponse(await router.unload(force=force, lease_id=lease_id))
 		except RouterError as exc:
 			return error_response(exc)
 
@@ -676,11 +959,16 @@ def build_app(
 			payload = json.loads(raw) if raw else {}
 		except Exception:  # noqa: BLE001
 			return error_response(InvalidRequest("el body no es JSON"))
-		model_id = payload.get("model") if isinstance(payload, dict) else None
+		if not isinstance(payload, dict):
+			return error_response(InvalidRequest("el body debe ser un objeto JSON"))
+		model_id = payload.get("model")
+		lease_id = payload.get("lease_id")
 		if not model_id:
 			return error_response(InvalidRequest('el body debe ser {"model": "<id>"}'))
+		if lease_id is not None and not isinstance(lease_id, str):
+			return error_response(InvalidRequest("lease_id debe ser texto"))
 		try:
-			spec = await router.ensure_model(str(model_id))
+			spec = await router.ensure_model(str(model_id), lease_id=lease_id)
 		except RouterError as exc:
 			return error_response(exc)
 		return JSONResponse(
@@ -693,6 +981,60 @@ def build_app(
 				"switch_ms": router.last_switch_ms,
 			}
 		)
+
+	async def _json_object(request: Request) -> tuple[dict[str, Any] | None, Response | None]:
+		raw = await request.body()
+		try:
+			payload = json.loads(raw) if raw else {}
+		except Exception:  # noqa: BLE001
+			return None, error_response(InvalidRequest("el body no es JSON"))
+		if not isinstance(payload, dict):
+			return None, error_response(InvalidRequest("el body debe ser un objeto JSON"))
+		return payload, None
+
+	async def admin_lease(request: Request) -> Response:
+		payload, error = await _json_object(request)
+		if error is not None:
+			return error
+		owner = payload.get("owner")
+		if not isinstance(owner, str) or not owner.strip():
+			return error_response(InvalidRequest('el body debe incluir {"owner": "<texto>"}'))
+		purpose = payload.get("purpose") or ""
+		if not isinstance(purpose, str):
+			return error_response(InvalidRequest("purpose debe ser texto"))
+		ttl_raw = payload.get("ttl_s")
+		try:
+			ttl_s = float(ttl_raw) if ttl_raw is not None else None
+		except (TypeError, ValueError):
+			return error_response(InvalidRequest("ttl_s debe ser numérico"))
+		try:
+			return JSONResponse(await router.acquire_lease(owner, purpose=purpose, ttl_s=ttl_s))
+		except RouterError as exc:
+			return error_response(exc)
+
+	async def admin_lease_renew(request: Request) -> Response:
+		payload, error = await _json_object(request)
+		if error is not None:
+			return error
+		lease_id = payload.get("lease_id")
+		if not isinstance(lease_id, str) or not lease_id:
+			return error_response(InvalidRequest('el body debe incluir {"lease_id": "<id>"}'))
+		try:
+			return JSONResponse(await router.renew_lease(lease_id))
+		except RouterError as exc:
+			return error_response(exc)
+
+	async def admin_lease_release(request: Request) -> Response:
+		payload, error = await _json_object(request)
+		if error is not None:
+			return error
+		lease_id = payload.get("lease_id")
+		if not isinstance(lease_id, str) or not lease_id:
+			return error_response(InvalidRequest('el body debe incluir {"lease_id": "<id>"}'))
+		try:
+			return JSONResponse(await router.release_lease(lease_id))
+		except RouterError as exc:
+			return error_response(exc)
 
 	async def chat(request: Request) -> Response:
 		try:
@@ -718,9 +1060,23 @@ def build_app(
 				limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
 			)
 		await router.adopt_existing()
+		await router.recover_journal()
+
+		async def _watchdog() -> None:
+			while True:
+				await asyncio.sleep(1.0)
+				try:
+					await router.watchdog()
+				except Exception:  # noqa: BLE001 — el watchdog nunca tumba el router
+					LOG.exception("watchdog de lease falló")
+
+		watch_task = asyncio.create_task(_watchdog())
 		try:
 			yield
 		finally:
+			watch_task.cancel()
+			with contextlib.suppress(asyncio.CancelledError, Exception):
+				await watch_task
 			if owns_client and router._client is not None:
 				await router._client.aclose()
 
@@ -730,6 +1086,9 @@ def build_app(
 			Route("/v1/models", models, methods=["GET"]),
 			Route("/v1/model-catalog", model_catalog, methods=["GET"]),
 			Route("/status", status, methods=["GET"]),
+			Route("/admin/lease", admin_lease, methods=["POST"]),
+			Route("/admin/lease/renew", admin_lease_renew, methods=["POST"]),
+			Route("/admin/lease/release", admin_lease_release, methods=["POST"]),
 			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/admin/load", admin_load, methods=["POST"]),
 			Route("/v1/chat/completions", chat, methods=["POST"]),

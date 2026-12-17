@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### 🖥️ Router local — lease de GPU y swap con guardas (RFC-S04 F0)
+
+- **[NEW] Lease de GPU en el router + swap/restauración para jobs (AD-191).** El router local (`127.0.0.1:8780`) es ya el árbitro único de la GPU: `POST /admin/lease`, `/admin/lease/renew`, `/admin/lease/release` con TTL, journal atómico `local_router_lease.json` y restauración del modelo previo en `release`, watchdog (caducidad) y arranque tras crash; `/status` publica `lease`/`swap`/`last_recovery`. Con lease activo, chat y admin de modelos sin `lease_id` responden `409 lease_held`/`lease_invalid`. Los jobs declaran `preflight.gpu_lease: true` + `vram_admission: true`: si el media cabe (VRAM/RAM medidas) no se descarga nada; si no, descarga con lease por el router (no por el proxy 8760), genera con `RP_GPU_LEASE_ID` y en `teardown` libera el lease, que restaura Qwen4. `gen_cli` usa el router en CLI y no toca VRAM en modo job; `imagegen_generate.yaml` actualizada. E2E real: job `59534cfd` (Qwen Image 2.1 con Qwen4 residente) generó el PNG en 36 s, pico 5.739 MiB, Qwen4 restaurado (`lease: null`, `last_recovery.ok=true`). Tests: `test_local_router_lease.py` (9), `test_local_router_gpu_drivers.py` (11) y 5 en `test_imagegen_gen_cli.py`; `ruff` limpio.
+
 ### 📚 Lore
 
 - **[NEW] Capítulo 35 — El Gigante Repartido**: las grietas arregladas este otoño

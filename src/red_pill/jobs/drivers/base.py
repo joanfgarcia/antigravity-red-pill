@@ -471,7 +471,7 @@ class ResumableJobDriver(ABC):
 		return False
 
 	def _request_vram_unload(self, base_url: str) -> None:
-		"""POST /v1/unload al proxy dual-bind (paridad script/element/dag)."""
+		"""POST /v1/unload al proxy dual-bind (fallback legado sin gpu_lease)."""
 		import urllib.request
 
 		try:
@@ -482,6 +482,217 @@ class ResumableJobDriver(ABC):
 					time.sleep(2.0)
 		except Exception as e:  # noqa: BLE001 — proxy inalcanzable no debe romper el preflight
 			logger.debug(f"{self._LOG_TAG} Proxy dual-bind inalcanzable para unload: {e}")
+
+	# ── lease de GPU en el router local (RFC-S04 F0) ─────────────────────
+
+	def _router_url(self) -> str:
+		from red_pill.core.local_router_gpu import router_url
+
+		return router_url()
+
+	def _gpu_lease_enter(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+		"""Adquiere/renueva el lease de GPU declarado en `preflight.gpu_lease`.
+
+		Fallo de router/lease ocupado → `JobDeferred` (no quema intento ni cae al
+		proxy 8760). Estado vivo del lease en la instancia del driver.
+		"""
+		pre = payload.get("preflight") or {}
+		if not pre.get("gpu_lease"):
+			return None
+		from red_pill.core import local_router_gpu as gpu
+
+		base = self._router_url()
+		state = getattr(self, "_gpu_lease", None)
+		if state is not None:
+			try:
+				renewed = gpu.lease_renew(str(state["lease_id"]), base_url=base)
+				state.update({k: v for k, v in renewed.items() if k != "ok"})
+				self._gpu_lease_heartbeat_start()
+				return state
+			except gpu.GpuLeaseInvalid:
+				self._gpu_lease = None
+			except gpu.GpuLeaseError as exc:
+				raise JobDeferred(f"GPU lease no renovable: {exc}") from None
+		owner = f"job:{getattr(self, 'source', '') or 'job'}:{self.short_id}"
+		purpose = str(payload.get("title") or payload.get("mission_id") or "job")[:120]
+		ttl_raw = pre.get("lease_ttl_s")
+		try:
+			ttl_s = float(ttl_raw) if ttl_raw is not None else None
+		except (TypeError, ValueError):
+			ttl_s = None
+		try:
+			lease = gpu.lease_acquire(owner, purpose=purpose, ttl_s=ttl_s, base_url=base)
+		except gpu.GpuLeaseError as exc:
+			raise JobDeferred(f"GPU lease no disponible: {exc}") from None
+		lease["unloaded"] = False
+		self._gpu_lease = lease
+		self._gpu_lease_heartbeat_start()
+		logger.info(
+			f"{self._LOG_TAG} GPU lease {lease.get('lease_id')} adquirido "
+			f"(prev={lease.get('previous_model')}, ttl={lease.get('ttl_s')}s)"
+		)
+		return lease
+
+	def _gpu_lease_heartbeat_start(self) -> None:
+		"""Renueva el lease mientras el job está en vuelo (steps largos > TTL)."""
+		import threading
+
+		state = getattr(self, "_gpu_lease", None)
+		if not state:
+			return
+		th = getattr(self, "_gpu_lease_thread", None)
+		if th is not None and th.is_alive():
+			return
+		ev = threading.Event()
+		self._gpu_lease_stop = ev
+		interval = max(5.0, min(20.0, float(state.get("ttl_s") or 60.0) / 3.0))
+		driver = self
+		base = self._router_url()
+
+		def _loop() -> None:
+			from red_pill.core import local_router_gpu as gpu
+
+			while not ev.wait(interval):
+				s = getattr(driver, "_gpu_lease", None)
+				if not s or not s.get("lease_id"):
+					continue
+				try:
+					gpu.lease_renew(str(s["lease_id"]), base_url=base)
+				except gpu.GpuLeaseError as exc:
+					logger.warning(f"{driver._LOG_TAG} lease {s.get('lease_id')} no se pudo renovar: {exc}")
+
+		th = threading.Thread(target=_loop, name=f"gpu-lease-{self.short_id}", daemon=True)
+		self._gpu_lease_thread = th
+		th.start()
+
+	@staticmethod
+	def _gpu_admission_targets(payload: Dict[str, Any]) -> tuple[int, int]:
+		"""VRAM y RAM objetivo para admitir el job junto al modelo residente."""
+		pre = payload.get("preflight") or {}
+		min_free = int(pre.get("min_free_vram_mb") or 0)
+		need_vram = int(pre.get("vram_need_mb") or 0)
+		need_ram = int(pre.get("ram_need_mb") or 0)
+		profile: Optional[Dict[str, Any]] = None
+		model = payload.get("media_model")
+		if model and (not need_vram or not need_ram):
+			try:
+				from red_pill.core import media_router
+
+				profile = media_router.get_media_profiles().get(str(model))
+			except Exception:  # noqa: BLE001 — sin perfil, decide el preflight explícito
+				profile = None
+		if profile:
+			if not need_vram:
+				need_vram = int((profile.get("vram_footprint") or {}).get("peak_mb") or 0)
+			if not need_ram:
+				need_ram = int((profile.get("ram_footprint") or {}).get("peak_mb") or 0)
+		try:
+			vram_margin = int(pre.get("vram_margin_mb") if pre.get("vram_margin_mb") is not None else 512)
+		except (TypeError, ValueError):
+			vram_margin = 512
+		try:
+			ram_margin = int(pre.get("ram_margin_mb") if pre.get("ram_margin_mb") is not None else 512)
+		except (TypeError, ValueError):
+			ram_margin = 512
+		target_vram = max(min_free, need_vram + vram_margin if need_vram else 0)
+		target_ram = need_ram + ram_margin if need_ram else 0
+		return target_vram, target_ram
+
+	@staticmethod
+	def _available_ram_mb() -> int:
+		try:
+			for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+				if line.startswith("MemAvailable:"):
+					return int(line.split()[1]) // 1024
+		except OSError:
+			pass
+		try:
+			import psutil
+
+			return int(psutil.virtual_memory().available // (1024 * 1024))
+		except Exception:  # noqa: BLE001
+			return -1
+
+	def _gpu_admission_and_unload(self, payload: Dict[str, Any], state: Optional[Dict[str, Any]]) -> bool:
+		"""Admisión por medida y unload vía router con el lease (solo si no cabe)."""
+		if not state:
+			return False
+		pre = payload.get("preflight") or {}
+		admission = bool(pre.get("vram_admission"))
+		want_unload = bool(pre.get("vram_unload"))
+		if not (admission or want_unload):
+			return False
+		from red_pill.core.vram_probe import VramProbe
+
+		target_vram = 0
+		target_ram = 0
+		if admission:
+			target_vram, target_ram = self._gpu_admission_targets(payload)
+			free_vram = VramProbe.get_free_mb()
+			free_ram = self._available_ram_mb()
+			vram_ok = target_vram <= 0 or free_vram >= target_vram
+			ram_ok = target_ram <= 0 or free_ram < 0 or free_ram >= target_ram
+			if vram_ok and ram_ok:
+				logger.info(
+					f"{self._LOG_TAG} GPU admission: cabe (VRAM {free_vram}/{target_vram} MiB, "
+					f"RAM {free_ram}/{target_ram} MiB); no se descarga nada"
+				)
+				return False
+		if state.get("unloaded"):
+			return True
+		from red_pill.core import local_router_gpu as gpu
+
+		try:
+			resp = gpu.router_unload(str(state["lease_id"]), base_url=self._router_url())
+		except gpu.GpuLeaseError as exc:
+			raise JobDeferred(f"no se pudo descargar el modelo por el router: {exc}") from None
+		state["unloaded"] = True
+		restore_model = resp.get("restore_model") or state.get("previous_model")
+		state["restore_model"] = restore_model
+		logger.info(
+			f"{self._LOG_TAG} unload vía router para lease {state['lease_id']}: "
+			f"{resp.get('unloaded')} (restore_model={restore_model})"
+		)
+		if admission:
+			free_vram = VramProbe.get_free_mb()
+			free_ram = self._available_ram_mb()
+			vram_ok = target_vram <= 0 or free_vram >= target_vram
+			ram_ok = target_ram <= 0 or free_ram < 0 or free_ram >= target_ram
+			if not (vram_ok and ram_ok):
+				raise JobDeferred(
+					f"VRAM/RAM insuficiente tras unload: VRAM {free_vram}/{target_vram} MiB, "
+					f"RAM {free_ram}/{target_ram} MiB"
+				)
+		return True
+
+	def _gpu_lease_env(self) -> Dict[str, str]:
+		state = getattr(self, "_gpu_lease", None)
+		if not state or not state.get("lease_id"):
+			return {}
+		return {"RP_GPU_LEASE_ID": str(state["lease_id"])}
+
+	def _gpu_lease_teardown(self, payload: Dict[str, Any] | None = None) -> None:
+		"""Libera el lease en todas las salidas; el router restaura el modelo previo."""
+		state = getattr(self, "_gpu_lease", None)
+		if state is None:
+			return
+		self._gpu_lease = None
+		ev = getattr(self, "_gpu_lease_stop", None)
+		if ev is not None:
+			ev.set()
+		self._gpu_lease_thread = None
+		from red_pill.core import local_router_gpu as gpu
+
+		try:
+			resp = gpu.lease_release(str(state["lease_id"]), base_url=self._router_url())
+			logger.info(
+				f"{self._LOG_TAG} lease {state['lease_id']} liberado (restored={resp.get('restored')})"
+			)
+		except gpu.GpuLeaseError as exc:
+			logger.warning(
+				f"{self._LOG_TAG} no se pudo liberar el lease {state.get('lease_id')}: {exc} "
+				"(el watchdog del router lo recuperará)"
+			)
 
 	@classmethod
 	def validate(cls, payload: Dict[str, Any]) -> None:
@@ -504,8 +715,10 @@ class ResumableJobDriver(ABC):
 		Fin, pausa, kill, deferral y fallo — nunca entre steps consecutivos
 		(recargar un modelo residente entre épocas es thrash puro). El caso
 		crítico es el deferral: sin teardown, un job que cede ante el ciclo de
-		sueño dejaría el residente descargado toda la noche. Default: no-op.
+		sueño dejaría el residente descargado toda la noche. Default: libera el
+		lease de GPU si el driver lo tenía.
 		"""
+		self._gpu_lease_teardown(payload)
 
 	@abstractmethod
 	def step(self, payload: Dict[str, Any], checkpoint_data: Dict[str, Any]) -> StepOutcome:
