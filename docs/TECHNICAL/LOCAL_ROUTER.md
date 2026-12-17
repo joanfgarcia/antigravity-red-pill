@@ -102,6 +102,26 @@ red-pill local-model unload        # liberar la GPU
 segundo script que hable con systemd salvo el *fallback* de `unload` cuando el
 router está caído.
 
+### Todos los providers locales apuntan al router
+
+Los providers de OpenCode (`~/.config/opencode/opencode.jsonc`) y de Pi
+(`~/.pi/agent/models.json`) son configuración del Operador: el repo no los
+siembra ni los pisa. Pero si ofrecen un modelo del catálogo, su URL base debe
+ser **siempre** la del router (`http://127.0.0.1:8780/v1`), nunca el puerto de la
+unidad del modelo (`8080`, `8083`…). Esas unidades están `disabled` y solo las
+levanta el router: un provider directo recibe `ECONNREFUSED` cuando el modelo
+está descargado (caso real: Pi `polystrata` → `8080` en `models.json`).
+
+```bash
+red-pill local-model check   # exit 1 si algún provider local apunta a un puerto de modelo
+red-pill doctor              # el mismo chequeo como rojo accionable post-install/update
+```
+
+El chequeo lee `~/.config/red-pill/local_router.json` (puerto del router y
+puertos/ids del catálogo) y marca dos derivas: un provider que anuncia un id del
+catálogo con URL que no es la del router, o una URL base al puerto de una unidad
+del catálogo. Los providers de nube y otros servicios locales ajenos se ignoran.
+
 ## Política de cambio
 
 1. Si el modelo pedido es el activo, proxy directo.
@@ -174,9 +194,13 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 1. Crea la unidad systemd y su config de motor (puerto propio).
 2. Añade la entrada en `~/.config/red-pill/local_router.json` (`unit`, `port`,
    `context`, `model_name`, `display_name`, `card`).
-3. Añade el modelo al provider del IDE con su `limit.context`.
+3. Añade el modelo al provider del IDE con su `limit.context`, apuntando
+   **siempre** a `http://127.0.0.1:8780/v1` (el router), nunca al puerto de la
+   unidad.
 4. `systemctl --user restart redpill-local-router.service`.
-5. `curl /v1/models` para confirmar que aparece como `available`.
+5. `curl /v1/models` para confirmar que aparece como `available` y
+   `red-pill local-model check` para confirmar que los providers apuntan al
+   router.
 
 ## Tests
 

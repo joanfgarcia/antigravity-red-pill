@@ -172,6 +172,39 @@ def _check_model_match() -> list:
 	return out
 
 
+def _check_local_router_clients() -> list:
+	"""Providers de OpenCode/Pi de modelos locales deben apuntar al router (8780).
+
+	La unidad del modelo está `disabled` y solo la arranca el router bajo
+	demanda. Un provider con la URL directa a su puerto (p. ej. 8080) da
+	ECONNREFUSED cuando el modelo está descargado (caso real 2026-12-17).
+	"""
+	out: list = []
+	try:
+		from red_pill.local_router_clients import inspect_clients
+
+		res = inspect_clients()
+	except Exception as exc:
+		return [("info", f"No se pudo revisar los clientes del router local: {exc}")]
+	if not res.get("configured"):
+		if res.get("error"):
+			return [("yellow", f"Router local con config ilegible: {res['error']} ({res.get('config_path')}).")]
+		return [("info", "Router local no configurado (~/.config/red-pill/local_router.json): N/A.")]
+	drift = res.get("drift") or []
+	for d in drift:
+		out.append(
+			(
+				"red",
+				f"Provider local '{d['provider']}' ({d['harness']}) apunta a {d['base_url']} "
+				f"({d['path']}); debe apuntar al router {d['expected_url']} "
+				f"(modelos: {', '.join(d.get('models') or []) or '-'}; `red-pill local-model check`).",
+			)
+		)
+	if drift:
+		return out
+	return [("info", f"Clientes del router local OK: todos apuntan a {res.get('router_url')}.")]
+
+
 def _audit_plugins_no_heal() -> list:
 	"""Run sentinel plugins in AUDIT-ONLY mode (no heal) → honest current state.
 
@@ -393,7 +426,7 @@ def run_doctor(quiet: bool = False) -> int:
 
 	# 2. Chequeos on-demand extra (lo que el flujo de fondo no enmarca como "verify").
 	buckets = {"red": reds, "yellow": yellows, "info": infos}
-	for sev, msg in _check_timers() + _check_model_match() + _check_coro() + _check_memento_raw():
+	for sev, msg in _check_timers() + _check_model_match() + _check_coro() + _check_memento_raw() + _check_local_router_clients():
 		buckets.get(sev, yellows).append(msg)
 
 	status = "red" if reds else ("yellow" if yellows else "green")

@@ -9,6 +9,10 @@
   gigante de 35B que solo despierta 3B por token, 100 t/s en 8 GB, y el vestíbulo
   del router local que despierta la voz que cada petición pide.
 
+### 🖥️ Router local — los clientes no se saltan el router
+
+- **[NEW] Guard de clientes del router local (AD-189).** El repo no siembra los providers de OpenCode/Pi (son del Operador), pero ahora `red-pill local-model check` y `red-pill doctor` detectan si un provider local apunta al puerto de una unidad de modelo (`8080`, `8083`…) en vez de al router (`127.0.0.1:8780`). Cierra el `ECONNREFUSED` del 2026-12-17: Pi `polystrata` apuntaba a `127.0.0.1:8080/v1` (unidad `disabled`, solo la arranca el router) mientras `polystrata-abliterated` sí usaba `:8780`. El chequeo lee `~/.config/red-pill/local_router.json` y los providers de `opencode.jsonc`/`models.json`, sale 1 con la deriva y es rojo accionable en doctor; tests herméticos en `tests/test_local_router_clients.py` + CLI/doctor.
+
 ## [8.7.0] - 2026-12-15 (La memoria deja de perder conversaciones, el banco se distingue del diálogo y el router local encuentra su sitio)
 
 > Sección cerrada sobre `next` para `8.7.0` (2026-12-15), cubriendo todo el

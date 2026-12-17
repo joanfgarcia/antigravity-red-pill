@@ -365,6 +365,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 	local_sub = local_parser.add_subparsers(dest="local_cmd")
 	local_sub.add_parser("list", help="Modelos del catálogo con contexto y estado")
 	local_sub.add_parser("status", help="Modelo activo, unidades, VRAM y RAM")
+	local_sub.add_parser("check", help="Verifica que OpenCode/Pi apunten al router, no a puertos de modelo")
 	local_unload = local_sub.add_parser("unload", help="Descarga el modelo y libera GPU/RAM")
 	local_unload.add_argument("--force", action="store_true", help="Cortar una generación en curso")
 	local_load = local_sub.add_parser("load", help="Arranca un modelo del catálogo sin generar")

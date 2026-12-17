@@ -5,7 +5,14 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from red_pill.metabolism.doctor import _as_epoch, _check_coro, _check_model_match, _check_timers, run_doctor
+from red_pill.metabolism.doctor import (
+	_as_epoch,
+	_check_coro,
+	_check_local_router_clients,
+	_check_model_match,
+	_check_timers,
+	run_doctor,
+)
 
 
 class TestAsEpoch:
@@ -321,6 +328,15 @@ class TestCheckModelMatch:
 
 
 class TestRunDoctor:
+	def setup_method(self):
+		# El chequeo del router local lee los providers reales del operador:
+		# en tests de run_doctor debe quedar neutralizado.
+		self._router_patcher = patch("red_pill.metabolism.doctor._check_local_router_clients", return_value=[])
+		self._router_patcher.start()
+
+	def teardown_method(self):
+		self._router_patcher.stop()
+
 	@patch("red_pill.metabolism.doctor._check_model_match", return_value=[])
 	@patch("red_pill.metabolism.doctor._check_timers", return_value=[])
 	@patch("red_pill.metabolism.doctor._audit_plugins_no_heal", return_value=[])
@@ -401,6 +417,77 @@ class TestRunDoctor:
 		mock_auditor.audit_runtime.return_value.findings = []
 		with patch("red_pill.metabolism.auditor.SentinelAuditor", return_value=mock_auditor):
 			assert run_doctor(quiet=True) == 1
+
+
+class TestLocalRouterClientsCheck:
+	def test_todo_al_router_es_info(self):
+		res = {
+			"configured": True,
+			"config_path": "/tmp/local_router.json",
+			"router_url": "http://127.0.0.1:8780/v1",
+			"clients": [],
+			"drift": [],
+			"error": None,
+		}
+		with patch("red_pill.local_router_clients.inspect_clients", return_value=res):
+			out = _check_local_router_clients()
+		assert out[0][0] == "info"
+		assert "http://127.0.0.1:8780/v1" in out[0][1]
+
+	def test_deriva_es_rojo_accionable(self):
+		res = {
+			"configured": True,
+			"config_path": "/tmp/local_router.json",
+			"router_url": "http://127.0.0.1:8780/v1",
+			"clients": [],
+			"drift": [
+				{
+					"harness": "pi",
+					"path": "/home/u/.pi/agent/models.json",
+					"provider": "polystrata",
+					"base_url": "http://127.0.0.1:8080/v1",
+					"expected_url": "http://127.0.0.1:8780/v1",
+					"models": ["qwen4"],
+					"reason": "catalog_model",
+				}
+			],
+			"error": None,
+		}
+		with patch("red_pill.local_router_clients.inspect_clients", return_value=res):
+			out = _check_local_router_clients()
+		assert len(out) == 1
+		assert out[0][0] == "red"
+		assert "polystrata" in out[0][1]
+		assert "127.0.0.1:8080" in out[0][1]
+		assert "127.0.0.1:8780/v1" in out[0][1]
+
+	def test_sin_router_configurado_es_info(self):
+		res = {
+			"configured": False,
+			"config_path": "/tmp/local_router.json",
+			"router_url": None,
+			"clients": [],
+			"drift": [],
+			"error": None,
+		}
+		with patch("red_pill.local_router_clients.inspect_clients", return_value=res):
+			out = _check_local_router_clients()
+		assert out[0][0] == "info"
+		assert "N/A" in out[0][1]
+
+	def test_config_corrupta_es_amarillo(self):
+		res = {
+			"configured": False,
+			"config_path": "/tmp/local_router.json",
+			"router_url": None,
+			"clients": [],
+			"drift": [],
+			"error": "config ilegible: boom",
+		}
+		with patch("red_pill.local_router_clients.inspect_clients", return_value=res):
+			out = _check_local_router_clients()
+		assert out[0][0] == "yellow"
+		assert "boom" in out[0][1]
 
 
 class TestMementoRawCoverage:
