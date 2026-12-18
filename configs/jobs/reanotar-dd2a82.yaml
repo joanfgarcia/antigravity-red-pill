@@ -1,0 +1,30 @@
+# Re-anotación de ses_dd2a82b74ffeI0J28OP9Zeev39 (MEM-015 S-02, 27-may→15-jul).
+#
+# La re-anotación de 2026-12-18 09:06/10:03 murió con 503 del endpoint :8760:
+# k2_horizon_7b no cabe en VRAM mientras qwen4-35b (esta sesión) ocupa ~7 GB.
+# Este job pide al router un lease de GPU (F0/RFC-S04): admisión por medida y,
+# si k2 no cabe, descarga de las unidades CON congelado de la conversación
+# activa (D-10 + F2: KV a disco cifrado). Al terminar (también en fallo/defer),
+# el teardown libera el lease y el router recarga qwen4 y restaura la KV —
+# la sesión continúa con cached_tokens, sin repago de prefill.
+#
+# 1 unidad = 1 parte anota (idempotente por input_hash+prompt+engine): reintentar
+# un FRUSTRATED con `red-pill job resume <id>` no re-anota lo ya sellado.
+source: script_job
+priority: 6
+title: "Re-anotación ses_dd2a82 (MEM-015 S-02)"
+description: "Reintenta la anotación 2026-12-18 que murió por VRAM (503 en :8760 con k2_horizon_7b)."
+help: "Ejecuta scripts/memento_part.py --session opencode:ses_dd2a82b74ffeI0J28OP9Zeev39 --all. El preflight pide lease al router y descarga qwen4 congelando la conversación activa si k2 no cabe."
+preflight:
+  gpu_lease: true
+  vram_admission: true
+  vram_unload: true
+  min_free_vram_mb: 7000
+  llm_required: true
+defer_exit_code: 77
+llm:
+  task: annotate
+  model: k2_horizon_7b
+control:
+  max_step_minutes: 120
+step_command: ["sh", "-c", ".venv/bin/python scripts/memento_part.py --session opencode:ses_dd2a82b74ffeI0J28OP9Zeev39 --all && .venv/bin/python scripts/memento_part.py --session opencode:ses_dd2a82b74ffeI0J28OP9Zeev39 --close-from-parts"]
