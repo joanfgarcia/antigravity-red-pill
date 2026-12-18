@@ -403,9 +403,7 @@ async def handle_search_memory_research(arguments: Dict[str, Any]):
 			oracle = OracleMinion()
 			if collections:
 				oracle.collections = collections
-			results = await GruOrchestrator().deploy_swarm(
-				query, [oracle], trace=False, synthesize=bool(arguments.get("synthesize", False))
-			)
+			results = await GruOrchestrator().deploy_swarm(query, [oracle], trace=False, synthesize=bool(arguments.get("synthesize", False)))
 			res = results[0]
 			content = render_report(res.result) if res.status == "success" else f"Research Failed: {res.error}"
 
@@ -1366,6 +1364,7 @@ async def handle_set_inbound(arguments: Dict[str, Any]):
 
 # Tope de señales que enseña el lector oficial; por encima, se avisa del recorte.
 _MAX_VISIBLE_SIGNALS = 20
+
 
 @registry.register_action(
 	parent="metabolism_health_api",
@@ -2411,6 +2410,13 @@ async def handle_mystique_suggest_skin(arguments: Dict[str, Any]):
 async def handle_interceptor_rp(arguments: Dict[str, Any]):
 	prompt = arguments.get("user_prompt", "")
 	mode = arguments.get("mode", "full")
+
+	# Establecer el session_id actual en el ContextVar para que pulse.py lo use.
+	originator = str(arguments.get("originator") or "").strip() or None
+	session_id = originator.split(":", 1)[1] if originator and ":" in originator else None
+	from red_pill.utils.pulse import set_current_session
+
+	set_current_session(session_id)
 
 	if "[AUTONOMOUS AWAKENING]" not in prompt:
 		try:

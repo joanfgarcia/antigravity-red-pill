@@ -85,3 +85,60 @@ def test_fichero_corrupto_no_rompe(heartbeat):
 	assert pulse.time_line(now=1793500000.0).startswith("- Ahora: ")
 	pulse.record_interaction()  # no debe lanzar
 	assert os.path.exists(pulse.HEARTBEAT_FILE)
+
+
+def test_cambio_de_session_id_abre_sesion_nueva(heartbeat):
+	# Dos arneses alternan en el mismo Bünker (S16): si el session_id cambia,
+	# `session_start` arranca de cero — si no, el reloj miente sobre "desde
+	# cuándo va esta sesión" (bug: fecha anclada a una sesión anterior).
+	import time
+
+	now = time.time()
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 30,
+		session_start=now - 86400,
+		session_id="arnes-viejo:ses-A",
+	)
+	pulse.record_interaction(session_id="arnes-nuevo:ses-B")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "arnes-nuevo:ses-B"
+	assert data["session_start"] == data["last_interaction"]
+
+
+def test_mismo_session_id_conserva_la_sesion(heartbeat):
+	import time
+
+	now = time.time()
+	inicio = now - 7200
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 60,
+		session_start=inicio,
+		session_id="arnes:ses-A",
+	)
+	pulse.record_interaction(session_id="arnes:ses-A")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_start"] == inicio
+	assert data["session_id"] == "arnes:ses-A"
+
+
+def test_sin_session_id_se_conserva_la_persistida(heartbeat):
+	# Backward-compat: un llamador que no aporta session_id (p.ej. un barrido)
+	# no debe borrar el id de sesión ni reiniciarla.
+	import time
+
+	now = time.time()
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 60,
+		session_start=now - 7200,
+		session_id="arnes:ses-A",
+	)
+	pulse.record_interaction()
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "arnes:ses-A"
+	assert data["session_start"] == now - 7200
