@@ -279,6 +279,18 @@ async def handle_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 	req = HookRequest.from_payload(payload)
 
+	# El reloj de sesión se fija desde el turno real del arnés: el hook es quien
+	# conoce `session_id` en cada turno, y `pulse.json` se lee justo abajo para
+	# la línea "sesión desde ...". Sin esto, quien escribe el heartbeat suele ser
+	# el queue worker (sin sesión) y el ancla hereda la de otra sesión.
+	if req.need in ("full", "light"):
+		try:
+			from red_pill.utils.pulse import record_interaction
+
+			record_interaction(session_id=req.session_id)
+		except Exception:  # noqa: BLE001 — el reloj no puede tumbar el turno
+			pass
+
 	# El canal es el arnés: se publica la identidad como la publicaría el proxy.
 	token = mcp_server._shared_identity_var.set({"originator": req.originator, "harness": req.harness, "hook": True, "ambiguous": False})
 	try:

@@ -2411,13 +2411,21 @@ async def handle_interceptor_rp(arguments: Dict[str, Any]):
 	prompt = arguments.get("user_prompt", "")
 	mode = arguments.get("mode", "full")
 
-	# Fallback para llamadas directas (tests, handshake interno): el proxy ya fija
-	# el session_id por petición en `IdentityMiddleware`; no lo pisamos con None.
-	from red_pill.utils.pulse import get_current_session, session_id_from_originator, set_current_session
+	# El reloj es por sesión: `interceptor_rp` es el handshake de los arneses sin
+	# hook (Telegram, CLI, …). El proxy ya fija el session_id por petición en
+	# `IdentityMiddleware`; aquí sólo cubrimos el fallback directo y registramos
+	# la interacción con esa sesión para que el heartbeat tenga el id correcto.
+	from red_pill.utils.pulse import get_current_session, record_interaction, session_id_from_originator, set_current_session
 
 	session_id = session_id_from_originator(arguments.get("originator")) or session_id_from_originator(arguments.get("caller_leg"))
 	if session_id and not get_current_session():
 		set_current_session(session_id)
+	effective_session = get_current_session() or session_id
+	if effective_session:
+		try:
+			record_interaction(session_id=effective_session)
+		except Exception:  # noqa: BLE001 — el reloj no puede tumbar el interceptor
+			pass
 
 	if "[AUTONOMOUS AWAKENING]" not in prompt:
 		try:

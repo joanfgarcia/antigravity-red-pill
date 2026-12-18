@@ -57,8 +57,9 @@ def record_interaction(session_id: str | None = None) -> Dict[str, Any]:
 				prev_start = old_data.get("session_start") or old_data.get("last_interaction") or now
 				gap = now - data["prev_interaction"] if data["prev_interaction"] else None
 				nueva = gap is None or gap > cfg.CADENCE_ABSENCE_THRESHOLD
-				# Sesión nueva del arnés: el session_id cambió, arrancar de cero.
-				if session_id and prev_session_id and session_id != prev_session_id:
+				# Sesión nueva del arnés: el session_id cambió (o no había uno
+				# persistido aún), arrancar de cero — nunca heredar el ancla de otra.
+				if session_id and session_id != prev_session_id:
 					nueva = True
 				data["session_start"] = now if nueva else prev_start
 		except Exception:

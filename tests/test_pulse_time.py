@@ -142,3 +142,25 @@ def test_sin_session_id_se_conserva_la_persistida(heartbeat):
 	data = json.loads(heartbeat.read_text(encoding="utf-8"))
 	assert data["session_id"] == "arnes:ses-A"
 	assert data["session_start"] == now - 7200
+
+
+def test_session_id_sin_id_previo_abre_sesion_nueva(heartbeat):
+	# Migración / primer turno tras el fix: un pulse.json antiguo sin session_id
+	# no debe heredar el `session_start` de una sesión anterior.
+	import time
+
+	now = time.time()
+	_escribir(heartbeat, last_interaction=now - 30, prev_interaction=now - 60, session_start=now - 86400)
+	pulse.record_interaction(session_id="ses-B")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "ses-B"
+	assert data["session_start"] == data["last_interaction"]
+
+
+async def test_interceptor_rp_registra_session_id_en_pulse(monkeypatch, heartbeat, tmp_path):
+	from red_pill import mcp_server
+
+	monkeypatch.setattr(mcp_server, "get_state_dir", lambda: tmp_path)
+	await mcp_server.handle_interceptor_rp({"user_prompt": "hola", "mode": "low", "originator": "opencode:ses_hook"})
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "ses_hook"
