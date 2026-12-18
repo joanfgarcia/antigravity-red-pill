@@ -24,6 +24,7 @@ from red_pill.memento.deep_recall import (
 	read_entries,
 	select_reascension,
 )
+from red_pill.memento.raw_fallback import raw_fallback_pass
 from red_pill.memento.reascension import DEFAULT_BUDGET
 from red_pill.metabolism.phases.base import SleepPhase
 
@@ -146,43 +147,63 @@ def deep_sleep_pass(
 		"dry_run": dry_run,
 		"ledgers_compacted": 0,
 	}
-	if dry_run or not selected:
-		return stats
-
-	resolved_by_session: Dict[Path, Set[str]] = {}
-	for item in selected:
-		try:
-			result = ascender(
-				Path(root),
-				registry,
-				item["path"],
-				force=True,
-				memory_manager=memory_manager,
-			)
-			if result.get("ascended"):
-				stats["reascended"] += 1
-				resolved_by_session.setdefault(item["session_dir"], set()).add(item["ref"])
-			else:
-				stats["errores"] += 1
-				logger.info(f"[DEEP_SLEEP] {item['ref']} no ascendió: {result.get('reason')}")
-		except Exception as exc:
-			stats["errores"] += 1
-			logger.warning(f"[DEEP_SLEEP] fallo en {item['ref']}: {exc}")
-
-	if stats["reascended"]:
-		try:
-			registry.save()
-		except Exception:
-			pass
-	if compact_ledgers and resolved_by_session:
-		compacted = 0
-		for session_dir, refs in resolved_by_session.items():
+	if not dry_run and selected:
+		resolved_by_session: Dict[Path, Set[str]] = {}
+		for item in selected:
 			try:
-				compact_session(session_dir, now=now, tau_days=tau_days, resolved_notes=refs)
-				compacted += 1
+				result = ascender(
+					Path(root),
+					registry,
+					item["path"],
+					force=True,
+					memory_manager=memory_manager,
+				)
+				if result.get("ascended"):
+					stats["reascended"] += 1
+					resolved_by_session.setdefault(item["session_dir"], set()).add(item["ref"])
+				else:
+					stats["errores"] += 1
+					logger.info(f"[DEEP_SLEEP] {item['ref']} no ascendió: {result.get('reason')}")
 			except Exception as exc:
-				logger.warning(f"[DEEP_SLEEP] no se pudo compactar {session_dir}: {exc}")
-		stats["ledgers_compacted"] = compacted
+				stats["errores"] += 1
+				logger.warning(f"[DEEP_SLEEP] fallo en {item['ref']}: {exc}")
+
+		if stats["reascended"]:
+			try:
+				registry.save()
+			except Exception:
+				pass
+		if compact_ledgers and resolved_by_session:
+			compacted = 0
+			for session_dir, refs in resolved_by_session.items():
+				try:
+					compact_session(session_dir, now=now, tau_days=tau_days, resolved_notes=refs)
+					compacted += 1
+				except Exception as exc:
+					logger.warning(f"[DEEP_SLEEP] no se pudo compactar {session_dir}: {exc}")
+			stats["ledgers_compacted"] = compacted
+
+	# S-04 · fallback desde raw (D-M17): solo sesiones sin notas suficientes,
+	# marca explícita o significancia alta. Corre después de las notas.
+	try:
+		raw_stats = raw_fallback_pass(
+			root,
+			registry,
+			memory_manager=memory_manager,
+			dry_run=dry_run,
+			now=now,
+			tau_days=tau_days,
+			compact_ledgers=compact_ledgers,
+		)
+	except Exception as exc:
+		logger.warning(f"[DEEP_SLEEP] fallback raw abortado sin tumbar la fase: {exc}")
+		raw_stats = {"candidates": 0, "selected": 0, "would_reascend": 0, "reascended": 0, "errores": 0}
+	stats["raw"] = raw_stats
+	stats["raw_candidates"] = int(raw_stats.get("candidates", 0))
+	stats["raw_selected"] = int(raw_stats.get("selected", 0))
+	stats["raw_would_reascend"] = int(raw_stats.get("would_reascend", 0))
+	stats["raw_reascended"] = int(raw_stats.get("reascended", 0))
+	stats["raw_errores"] = int(raw_stats.get("errores", 0))
 	return stats
 
 
@@ -210,11 +231,13 @@ class DeepSleepPhase(SleepPhase):
 			return
 		ctx.record(
 			self.name,
-			int(stats.get("reascended", 0)),
+			int(stats.get("reascended", 0)) + int(stats.get("raw_reascended", 0)),
 			candidates=int(stats.get("candidates", 0)),
 			selected=int(stats.get("selected", 0)),
 			errores=int(stats.get("errores", 0)),
 			pending_over_budget=int(stats.get("pending_over_budget", 0)),
+			raw_candidates=int(stats.get("raw_candidates", 0)),
+			raw_reascended=int(stats.get("raw_reascended", 0)),
 		)
-		if stats.get("reascended") or stats.get("candidates"):
+		if stats.get("reascended") or stats.get("raw_reascended") or stats.get("candidates"):
 			logger.info(f"[DEEP_SLEEP] {stats}")
