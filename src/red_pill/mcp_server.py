@@ -2411,12 +2411,13 @@ async def handle_interceptor_rp(arguments: Dict[str, Any]):
 	prompt = arguments.get("user_prompt", "")
 	mode = arguments.get("mode", "full")
 
-	# Establecer el session_id actual en el ContextVar para que pulse.py lo use.
-	originator = str(arguments.get("originator") or "").strip() or None
-	session_id = originator.split(":", 1)[1] if originator and ":" in originator else None
-	from red_pill.utils.pulse import set_current_session
+	# Fallback para llamadas directas (tests, handshake interno): el proxy ya fija
+	# el session_id por petición en `IdentityMiddleware`; no lo pisamos con None.
+	from red_pill.utils.pulse import get_current_session, session_id_from_originator, set_current_session
 
-	set_current_session(session_id)
+	session_id = session_id_from_originator(arguments.get("originator")) or session_id_from_originator(arguments.get("caller_leg"))
+	if session_id and not get_current_session():
+		set_current_session(session_id)
 
 	if "[AUTONOMOUS AWAKENING]" not in prompt:
 		try:

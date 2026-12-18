@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from typing import Any, Dict
 
 import red_pill.config as cfg
@@ -10,13 +10,28 @@ from red_pill.core.paths import get_state_dir
 HEARTBEAT_FILE = str(get_state_dir() / "pulse.json")
 
 # ContextVar para propagar el session_id actual a través del call stack.
-# Se establece desde el interceptor cuando se conoce la sesión del arnés.
+# Se establece por petición desde la identidad del proxy (`IdentityMiddleware`):
+# el backend MCP es stateless y cada tool call corre en su propia task, así que
+# un valor fijado dentro de un handler no sobrevive al siguiente tool call.
 _current_session_var: ContextVar[str | None] = ContextVar("redpill_current_session", default=None)
 
 
-def set_current_session(session_id: str | None) -> None:
-	"""Establece el session_id actual en el contexto."""
-	_current_session_var.set(session_id)
+def set_current_session(session_id: str | None) -> Token[str | None]:
+	"""Establece el session_id actual en el contexto y devuelve el token de reset."""
+	return _current_session_var.set(session_id)
+
+
+def reset_current_session(token: Token[str | None]) -> None:
+	"""Restaura el session_id previo al final de la petición."""
+	_current_session_var.reset(token)
+
+
+def session_id_from_originator(originator: Any) -> str | None:
+	"""Extrae el id nativo del cuerpo (`proveedor:id-nativo`) o None."""
+	raw = str(originator or "").strip()
+	if not raw or ":" not in raw:
+		return None
+	return raw.split(":", 1)[1].strip() or None
 
 
 def get_current_session() -> str | None:

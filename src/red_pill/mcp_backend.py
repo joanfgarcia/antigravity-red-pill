@@ -53,10 +53,24 @@ class IdentityMiddleware:
 		if scope.get("type") != "http":
 			await self.app(scope, receive, send)
 			return
-		token = kernel._shared_identity_var.set(_identity_from_headers(scope))
+		identity = _identity_from_headers(scope)
+		token = kernel._shared_identity_var.set(identity)
+		# El reloj de pulse.py es por sesión: la identidad viaja en cada petición
+		# del proxy y el backend es stateless (una task por tool call). Fijar el
+		# session_id aquí —y no dentro de un handler— lo hace visible a cualquier
+		# tool call (p.ej. `add_memory` → `record_interaction`).
+		from red_pill.utils.pulse import reset_current_session, session_id_from_originator, set_current_session
+
+		session_token = None
+		if identity and not identity.get("ambiguous"):
+			session_id = session_id_from_originator(identity.get("originator"))
+			if session_id:
+				session_token = set_current_session(session_id)
 		try:
 			await self.app(scope, receive, send)
 		finally:
+			if session_token is not None:
+				reset_current_session(session_token)
 			kernel._shared_identity_var.reset(token)
 
 
