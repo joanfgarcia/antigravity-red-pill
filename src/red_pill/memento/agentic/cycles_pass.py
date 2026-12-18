@@ -87,14 +87,27 @@ def load_map(root: Path, dir_rel: str) -> Optional[Dict[str, Any]]:
 
 
 def _rebuild_map(root: Path, source: str, sid: str, dir_rel: str) -> bool:
-	"""Rehace el mapa desde el index actual (rewrite/edición, no append)."""
+	"""Rehace el mapa desde el index actual (rewrite/edición, no append).
+
+	Guarda la foto `unit_hashes` del mapa anterior en `unit_hashes_prev`: el
+	mapa reconstruido describe el render nuevo, y sin esa foto una parte legacy
+	(sin `unit_hashes` propios) se comparaba contra el hash fresco y se daba por
+	hecha aunque sus notas fueran de un render viejo (ses_dd2a82, 2026-12-17:
+	3 notas de 27 líneas sobre un index de 198 → cobertura 7,6 % y soft failure
+	nocturno repetido).
+	"""
 	import shutil
 	from datetime import datetime
 
+	from red_pill.memento.record import write_json_atomic
+
 	dest = Path(root) / dir_rel / "cycles.json"
-	if dest.exists():
+	previo = load_map(root, dir_rel) or {}
+	habia_mapa = dest.exists()
+	prev_uh = {str(k): str(v) for k, v in (previo.get("unit_hashes") or {}).items()}
+	if habia_mapa:
 		shutil.copy2(dest, dest.parent / f"cycles.json.bak-delta-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
-	return (
+	ok = (
 		_run(
 			[
 				str(_REPO / "scripts" / "memento_cycles.py"),
@@ -109,6 +122,12 @@ def _rebuild_map(root: Path, source: str, sid: str, dir_rel: str) -> bool:
 		)
 		== 0
 	)
+	if ok and habia_mapa:
+		nuevo = load_map(root, dir_rel)
+		if nuevo is not None:
+			nuevo["unit_hashes_prev"] = prev_uh
+			write_json_atomic(dest, nuevo)
+	return ok
 
 
 def annotate_by_parts(

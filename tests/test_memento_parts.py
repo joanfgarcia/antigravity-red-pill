@@ -364,3 +364,58 @@ def test_seal_wound_cuenta_los_intentos_que_abortan(tmp_path):
 		assert "respuesta sin array" in nodo["error"]
 	en_disco = json.loads((tmp_path / dir_rel / "annotate" / "_parts" / "cycle-001__part-01.json").read_text(encoding="utf-8"))
 	assert en_disco == nodo
+
+
+def test_ya_hecha_invalida_parte_legacy_cuando_el_mapa_se_reconstruyo(tmp_path):
+	"""Mapa reconstruido (`unit_hashes_prev`): la foto de una parte legacy es la
+	del mapa ANTERIOR; compararla con el mapa fresco la daba por hecha sin
+	re-anotar (ses_dd2a82, 17-dic: 3 notas / cobertura 7,6 % cada noche)."""
+	import hashlib
+
+	dir_rel = _tree(tmp_path, 4)
+	mapa = _mapa(tmp_path, dir_rel)
+	uh = {u.key: "sha256:" + hashlib.sha256(u.content.encode("utf-8")).hexdigest() for u in work_units(tmp_path / dir_rel)}
+	mapa["unit_hashes"] = uh
+	(tmp_path / dir_rel / "cycles.json").write_text(json.dumps(mapa), encoding="utf-8")
+	p1 = _part_node(mapa, "cycle-001/part-01")
+	_run(tmp_path, dir_rel, _Transport(), unit_keys=p1["units"], part_id="cycle-001/part-01")
+	ficha = tmp_path / dir_rel / "annotate" / "_parts" / "cycle-001__part-01.json"
+	data = json.loads(ficha.read_text(encoding="utf-8"))
+	data.pop("unit_hashes", None)
+	ficha.write_text(json.dumps(data), encoding="utf-8")
+
+	mapa["unit_hashes_prev"] = {k: "sha256:render-viejo" for k in uh}
+	(tmp_path / dir_rel / "cycles.json").write_text(json.dumps(mapa), encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is False
+
+	mapa["unit_hashes_prev"] = dict(uh)
+	(tmp_path / dir_rel / "cycles.json").write_text(json.dumps(mapa), encoding="utf-8")
+	assert _ya_hecha(tmp_path, dir_rel, p1, "cycle-001/part-01") is True
+
+
+def test_parte_legacy_whole_index_invalida_si_cambio_el_input_hash(tmp_path):
+	"""Sesión whole (`index` es todo el cuerpo) con mapa ya reconstruido sin
+	`unit_hashes_prev` (ses_dd2a82, 17-dic): el `input_hash` de la parte legacy
+	delata que sus notas son de un render anterior del index."""
+	import hashlib
+
+	from red_pill.memento.agentic.annotate import session_input_hash
+	from red_pill.memento.cycles import part_done
+
+	dir_rel = "2026-01/opencode/ses_x"
+	base = tmp_path / dir_rel
+	(base / "memento").mkdir(parents=True)
+	(base / "annotate" / "_parts").mkdir(parents=True)
+	(base / "memento" / "index.md").write_text("# index\n\ncontenido nuevo del render\n", encoding="utf-8")
+	uh = {u.key: "sha256:" + hashlib.sha256(u.content.encode("utf-8")).hexdigest() for u in work_units(base)}
+	(base / "cycles.json").write_text(json.dumps({"unit_hashes": uh}), encoding="utf-8")
+	ficha = base / "annotate" / "_parts" / "cycle-001__part-01.json"
+	legacy = {"part": "cycle-001/part-01", "units": ["index"], "notas": 3, "engine": "k2", "prompt": "p1:x", "input_hash": "hash-de-render-viejo", "at": "2026-12-01T07:06:12+00:00"}
+	ficha.write_text(json.dumps(legacy), encoding="utf-8")
+	part = {"units": ["index"]}
+	assert part_done(tmp_path, dir_rel, part, "cycle-001/part-01") is False
+
+	hoy, _ = session_input_hash(tmp_path, dir_rel, [])
+	legacy["input_hash"] = hoy
+	ficha.write_text(json.dumps(legacy), encoding="utf-8")
+	assert part_done(tmp_path, dir_rel, part, "cycle-001/part-01") is True

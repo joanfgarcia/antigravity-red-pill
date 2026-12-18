@@ -872,6 +872,7 @@ def part_done(
 		_ahora = {}
 	_guardadas = {str(k): str(v) for k, v in (data.get("unit_hashes") or {}).items()}
 	_mapa_uh: Dict[str, str] = {}
+	_reconstruido = False
 	if len(_guardadas) < len(files):
 		# Partes anteriores al contrato de `unit_hashes` (1-dic): la foto del
 		# render con el que se anotaron vive en `cycles.json`. Sin este respaldo
@@ -879,14 +880,36 @@ def part_done(
 		# hubiera cambiado, y `close_from_parts` la bloqueaba por «unidad
 		# cambiada» (ses_dd2a82, 1-dic → 2-dic). El contrato real es el hash de
 		# la parte; el mapa solo es respaldo para las unidades que no lo tienen.
+		# Si el mapa se reconstruyó (`unit_hashes_prev`), la foto válida para
+		# una parte legacy es la del mapa ANTERIOR: la del mapa fresco es el
+		# render nuevo y darla por buena la marcaba hecha sin re-anotarla
+		# (ses_dd2a82, 17-dic: 3 notas / 7,6 % de cobertura noche tras noche).
 		try:
 			_mapa = json.loads((Path(root) / dir_rel / "cycles.json").read_text(encoding="utf-8"))
-			_mapa_uh = {str(k): str(v) for k, v in (_mapa.get("unit_hashes") or {}).items()}
+			_reconstruido = "unit_hashes_prev" in _mapa
+			_fuente_uh = _mapa.get("unit_hashes_prev") if _reconstruido else _mapa.get("unit_hashes")
+			_mapa_uh = {str(k): str(v) for k, v in (_fuente_uh or {}).items()}
 		except (OSError, json.JSONDecodeError):
 			_mapa_uh = {}
 	for unit in files:
 		ref = _guardadas.get(str(unit)) or _mapa_uh.get(str(unit))
+		if not ref and _reconstruido:
+			return False
 		if ref and _ahora and _ahora.get(str(unit)) != ref:
+			return False
+	if not _guardadas and set(files) == {"index"} and data.get("input_hash"):
+		# Partes legacy de sesiones whole (`index` es TODO el cuerpo): su
+		# `input_hash` de sesión es directamente el hash del material de la
+		# parte. Si el index se re-escribió (y el mapa ya se reconstruyó sin
+		# `unit_hashes_prev`, como ses_dd2a82 el 17-dic) esto delata la parte
+		# vieja igual: las notas de 27 líneas sobre un index de 198 no cubren.
+		try:
+			from red_pill.memento.agentic.annotate import session_input_hash
+
+			_hoy, _ = session_input_hash(Path(root), dir_rel, [])
+		except Exception:
+			_hoy = None
+		if _hoy and str(data.get("input_hash")) != str(_hoy):
 			return False
 	if data.get("degraded") or data.get("failed_units"):
 		return False
