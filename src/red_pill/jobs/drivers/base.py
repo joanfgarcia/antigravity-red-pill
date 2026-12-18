@@ -502,7 +502,7 @@ class ResumableJobDriver(ABC):
 		from red_pill.core import local_router_gpu as gpu
 
 		base = self._router_url()
-		state = getattr(self, "_gpu_lease", None)
+		state: Dict[str, Any] | None = getattr(self, "_gpu_lease", None)
 		if state is not None:
 			try:
 				renewed = gpu.lease_renew(str(state["lease_id"]), base_url=base)
@@ -562,7 +562,7 @@ class ResumableJobDriver(ABC):
 					logger.warning(f"{driver._LOG_TAG} lease {s.get('lease_id')} no se pudo renovar: {exc}")
 
 		th = threading.Thread(target=_loop, name=f"gpu-lease-{self.short_id}", daemon=True)
-		self._gpu_lease_thread = th
+		self._gpu_lease_thread: threading.Thread | None = th
 		th.start()
 
 	@staticmethod
@@ -586,12 +586,14 @@ class ResumableJobDriver(ABC):
 				need_vram = int((profile.get("vram_footprint") or {}).get("peak_mb") or 0)
 			if not need_ram:
 				need_ram = int((profile.get("ram_footprint") or {}).get("peak_mb") or 0)
+		raw_vram_margin = pre.get("vram_margin_mb")
 		try:
-			vram_margin = int(pre.get("vram_margin_mb") if pre.get("vram_margin_mb") is not None else 512)
+			vram_margin = int(raw_vram_margin) if raw_vram_margin is not None else 512
 		except (TypeError, ValueError):
 			vram_margin = 512
+		raw_ram_margin = pre.get("ram_margin_mb")
 		try:
-			ram_margin = int(pre.get("ram_margin_mb") if pre.get("ram_margin_mb") is not None else 512)
+			ram_margin = int(raw_ram_margin) if raw_ram_margin is not None else 512
 		except (TypeError, ValueError):
 			ram_margin = 512
 		target_vram = max(min_free, need_vram + vram_margin if need_vram else 0)

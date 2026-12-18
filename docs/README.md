@@ -48,6 +48,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | [LAYA_ROUTER_BAKEOFF_F1.md](TECHNICAL/LAYA_ROUTER_BAKEOFF_F1.md) | AD-039: bake-off del router System One (Laya) — evidencia F1, PARKED |
 | [MIGRATION_SINGLE_WRITER.md](TECHNICAL/OPERATIONS/MIGRATION_SINGLE_WRITER.md) | Migración al single-writer (v8.0.0): instalación nueva vs actualización |
 | [SOVEREIGN_PLUGINS.md](TECHNICAL/SOVEREIGN_PLUGINS.md) | Defining the dual-path architecture: Code vs. State separation |
+| [LOCAL_CATALOG.md](TECHNICAL/LOCAL_CATALOG.md) | Catálogo estándar de modelos locales (`redpill.local-catalog/v1`): el documento JSON que el router sirve y los plugins de IDE mapean |
 | [GOVERNANCE.md](TECHNICAL/GOVERNANCE.md) | What is fixed (immune to impulse) and what is fluid (open to evolution) |
 
 ### Hardware

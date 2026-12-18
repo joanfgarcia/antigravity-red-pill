@@ -21,7 +21,7 @@ import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -658,7 +658,7 @@ def prune_freeze_dir(
 
 
 async def adapter_fingerprint(adapter: Any) -> dict[str, Any]:
-	return await adapter.fingerprint()
+	return cast(dict[str, Any], await adapter.fingerprint())
 
 
 class PolyStrataHibernateAdapter:
@@ -740,7 +740,8 @@ class PolyStrataHibernateAdapter:
 			msg = _short_error(resp)
 			raise FreezeError(f"SAVE HTTP {resp.status_code}: {msg}", reason="save_http", status=resp.status_code)
 		data = _json_dict(resp)
-		timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
+		raw_timings = data.get("timings")
+		timings = raw_timings if isinstance(raw_timings, dict) else {}
 		return {
 			"tokens": int(data.get("n_saved") or 0),
 			"bytes": int(data.get("n_written") or 0),
@@ -759,7 +760,8 @@ class PolyStrataHibernateAdapter:
 			msg = _short_error(resp)
 			raise FreezeError(f"RESTORE HTTP {resp.status_code}: {msg}", reason="restore_http", status=resp.status_code)
 		data = _json_dict(resp)
-		timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
+		raw_timings = data.get("timings")
+		timings = raw_timings if isinstance(raw_timings, dict) else {}
 		return {
 			"tokens": int(data.get("n_restored") or 0),
 			"bytes": int(data.get("n_read") or 0),
@@ -783,7 +785,7 @@ def _short_error(resp: Any) -> str:
 	if isinstance(err, str):
 		return err[:200]
 	try:
-		return resp.text[:200]
+		return str(resp.text)[:200]
 	except Exception:  # noqa: BLE001
 		return ""
 

@@ -10,6 +10,7 @@ Condensa en tests lo que antes se repetía releyendo convenciones:
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -219,6 +220,7 @@ does_not_apply_when: [y]
 	assert "2026-12-16" in text
 	assert "Solo `active` se ofrece" in text
 	assert not desk.write_recipes_index(tmp_path)[1]  # idempotente
+	created_at = re.search(r"created: (\d{4}-\d{2}-\d{2})", text).group(1)
 
 	# El día siguiente no vuelve a escribir el índice ni lo marca desfasado.
 	original_today = desk._today
@@ -226,6 +228,6 @@ does_not_apply_when: [y]
 		desk._today = lambda: "2099-01-01"
 		assert not desk.write_recipes_index(tmp_path)[1]
 		assert not desk.write_recipes_index_check(tmp_path)[1]
-		assert "created: 2026-12-16" in path.read_text(encoding="utf-8")
+		assert f"created: {created_at}" in path.read_text(encoding="utf-8")
 	finally:
 		desk._today = original_today

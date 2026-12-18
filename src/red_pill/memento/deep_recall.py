@@ -7,17 +7,17 @@ de `memory.py`, que es un modo de búsqueda en Qdrant: este módulo no toca Qdra
 
 Decisiones de S-01:
 - **Quién escribe**: `append_entry()` lo llaman el recall/CLI cuando se abstiene
-  o recupera de Memento (`deep_recall`), una marca explícita (`operator`) o la
-  propia compactación/pase nocturno (`sleep`).
+	o recupera de Memento (`deep_recall`), una marca explícita (`operator`) o la
+	propia compactación/pase nocturno (`sleep`).
 - **Qué entra**: `ts` (UTC ISO), `session_id`, `note_ref` (`annotate/*.md`,
-  legacy `refine/*.md`), `polaroid_ref` (`distill_ref`/`source_lines`),
-  `query_hash` (sha256; nunca la query cruda), `weight` y `source`.
+	legacy `refine/*.md`), `polaroid_ref` (`distill_ref`/`source_lines`),
+	`query_hash` (sha256; nunca la query cruda), `weight` y `source`.
 - **Peso**: decae con la misma curva exponencial que `polaroid_decay`
-  (`tau` por defecto 90 días) desde su `ts`; no hay TTL de calendario. Se purga
-  por debajo del `floor` o cuando la nota ya se reascendió (`resolved_*`).
+	(`tau` por defecto 90 días) desde su `ts`; no hay TTL de calendario. Se purga
+	por debajo del `floor` o cuando la nota ya se reascendió (`resolved_*`).
 - **Append barato**: una escritura `O_APPEND` por línea, sin lock global; el
-  fichero no se reescribe durante el día. La compactación es atómica y borra el
-  fichero si queda vacío.
+	fichero no se reescribe durante el día. La compactación es atómica y borra el
+	fichero si queda vacío.
 """
 
 from __future__ import annotations

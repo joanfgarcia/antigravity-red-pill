@@ -5,10 +5,10 @@ Sin datos de producción todavía (ledger `deep_recall.log` estrenado el
 2026-12-17), la calibración se apoya en tres cosas medibles sin escribir nada:
 
 1. Horizonte efectivo del suelo: `tau * ln(peso / floor)` con peso 1.0
-   (τ=90d, floor=0.25 → 124.8 días); más allá la entrada se purga al compactar.
+\t(τ=90d, floor=0.25 → 124.8 días); más allá la entrada se purga al compactar.
 2. Sensibilidad de gates sobre las entradas reales del ledger, si las hay.
 3. Censo de preparación del fallback raw sobre Memento: sesiones con raw
-   verbatim, sin notas o con notas insuficientes, y significancia ≥0.8.
+\tverbatim, sin notas o con notas insuficientes, y significancia ≥0.8.
 
 Uso:
 	PYTHONPATH=src python scripts/deep_recall_calibrate.py [--root DIR] [--json]

@@ -6,9 +6,9 @@ que el ledger `deep_recall.log` señala como recurrentes pero que no tienen
 notas utilizables. Disparadores (D-M17):
 
 - `no_notes`: la sesión no tiene ninguna nota curada y es recurrente (≥3
-  recuperaciones / peso ≥3 en el ledger).
+	recuperaciones / peso ≥3 en el ledger).
 - `insufficient_notes`: tiene notas, pero ninguna pasa el filtro de calidad
-  (sin título, `dual_route: none`, rechazada o bajo umbral).
+	(sin título, `dual_route: none`, rechazada o bajo umbral).
 - `high_significance`: sesión con significancia ≥0.8 (marcada o inferida).
 - `operator_mark`: alguna entrada del ledger lleva `source=operator`.
 

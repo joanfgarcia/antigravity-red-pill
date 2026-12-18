@@ -42,8 +42,10 @@ class _ModelMeta:
 def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
 	"""Acepta el dict crudo de `local_router.json` o un `ModelSpec` de scripts/."""
 	if isinstance(item, dict):
-		card = item.get("card") if isinstance(item.get("card"), dict) else {}
-		inject = item.get("inject") if isinstance(item.get("inject"), dict) else {}
+		raw_card = item.get("card")
+		raw_inject = item.get("inject")
+		card = raw_card if isinstance(raw_card, dict) else {}
+		inject = raw_inject if isinstance(raw_inject, dict) else {}
 		return _ModelMeta(
 			id=str(model_id),
 			display_name=str(item.get("display_name") or model_id),
@@ -53,15 +55,15 @@ def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
 			inject=dict(inject),
 			engine=str(item.get("engine") or "strata-poly"),
 		)
-	card = getattr(item, "card", None)
-	inject = getattr(item, "inject", None)
+	obj_card = getattr(item, "card", None)
+	obj_inject = getattr(item, "inject", None)
 	return _ModelMeta(
 		id=str(getattr(item, "id", model_id)),
 		display_name=str(getattr(item, "display_name", "") or model_id),
 		model_name=str(getattr(item, "model_name", "") or model_id),
 		context=int(getattr(item, "context", 0) or 0),
-		card=dict(card) if isinstance(card, dict) else {},
-		inject=dict(inject) if isinstance(inject, dict) else {},
+		card=dict(obj_card) if isinstance(obj_card, dict) else {},
+		inject=dict(obj_inject) if isinstance(obj_inject, dict) else {},
 		engine=str(getattr(item, "engine", "") or "strata-poly"),
 	)
 
@@ -69,10 +71,12 @@ def _as_model_meta(model_id: str, item: Any) -> _ModelMeta:
 def _config_header(cfg: Any) -> tuple[str, int, str, float, float, list[_ModelMeta]]:
 	"""`(host, port, default_model, idle_timeout_s, load_timeout_s, modelos)`."""
 	if isinstance(cfg, dict):
-		listen = cfg.get("listen") if isinstance(cfg.get("listen"), dict) else {}
+		raw_listen = cfg.get("listen")
+		listen = raw_listen if isinstance(raw_listen, dict) else {}
 		host = str(listen.get("host") or "127.0.0.1")
 		port = int(listen.get("port") or 8780)
-		models_raw = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+		raw_models = cfg.get("models")
+		models_raw = raw_models if isinstance(raw_models, dict) else {}
 		metas = [_as_model_meta(str(mid), item) for mid, item in models_raw.items()]
 		default = str(cfg.get("default_model") or (metas[0].id if metas else ""))
 		idle = float(cfg.get("idle_timeout_s") or 30)
@@ -167,7 +171,8 @@ def standard_model(
 ) -> dict[str, Any]:
 	"""Convierte un modelo del router al descriptor estándar `v1`."""
 	card = dict(meta.card)
-	caps_raw = card.get("capabilities") if isinstance(card.get("capabilities"), dict) else {}
+	raw_caps = card.get("capabilities")
+	caps_raw = raw_caps if isinstance(raw_caps, dict) else {}
 	reasoning = bool(caps_raw.get("reasoning"))
 	tools = bool(caps_raw.get("tools"))
 	vision = bool(caps_raw.get("vision"))
@@ -186,9 +191,12 @@ def standard_model(
 
 	effort = _normalize_effort(card, reasoning)
 	max_output = card.get("max_output") or card.get("max_output_tokens") or card.get("maxTokens") or 16384
-	flavor = card.get("flavor") if isinstance(card.get("flavor"), dict) else {}
-	hardware = card.get("hardware") if isinstance(card.get("hardware"), dict) else {}
-	measured = flavor.get("measured") if isinstance(flavor.get("measured"), dict) else card.get("measured")
+	raw_flavor = card.get("flavor")
+	flavor = raw_flavor if isinstance(raw_flavor, dict) else {}
+	raw_hardware = card.get("hardware")
+	hardware = raw_hardware if isinstance(raw_hardware, dict) else {}
+	raw_measured = flavor.get("measured")
+	measured = raw_measured if isinstance(raw_measured, dict) else card.get("measured")
 	if not isinstance(measured, dict):
 		measured = {}
 	license_info = card.get("license")
@@ -245,7 +253,8 @@ def build_local_catalog(
 	host, port, default_model, idle, load, metas = _config_header(cfg)
 	base_url = _router_base_url(host, port)
 	if isinstance(cfg, dict):
-		freeze_raw = cfg.get("freeze") if isinstance(cfg.get("freeze"), dict) else {}
+		raw_freeze = cfg.get("freeze")
+		freeze_raw = raw_freeze if isinstance(raw_freeze, dict) else {}
 		hibernate_enabled = bool(freeze_raw.get("enabled"))
 	else:
 		hibernate_enabled = bool(getattr(cfg, "freeze_enabled", False))
