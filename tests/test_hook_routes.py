@@ -302,6 +302,53 @@ def test_el_puente_conserva_project_dir_de_la_misma_sesion(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_hook_da_de_alta_sesion_nueva_con_varias_almas_en_workspace(monkeypatch, tmp_path):
+	"""Regresión 2026-12-20: una sesión nueva (Swift) no nacía en `session_registry`.
+
+	El hook trae el `session_id` exacto, pero `_resolve_session_identity` lo
+	descartaba si había más de una fila activa en el worktree (el gate del proxy
+	por cwd). Sin fila no había alma: la sesión podía responder y usar tools, pero
+	no existía para CORO. Aquí se comprueba el alta completa desde `/hook/context`.
+	"""
+	from red_pill import mcp_server
+	from red_pill.hooks import routes as hook_routes
+	from red_pill.session.store import SessionRegistry
+
+	ws = tmp_path / "ws"
+	ws.mkdir()
+	reg = SessionRegistry()
+	reg.upsert_session(
+		originator="opencode:ses_hermana_a",
+		continuity_id="01a11111-1111-7111-8111-111111111111",
+		mission_id="repo:sharing",
+		worktree=str(ws),
+	)
+	reg.upsert_session(
+		originator="opencode:ses_hermana_b",
+		continuity_id="01a22222-2222-7222-8222-222222222222",
+		mission_id="repo:sharing",
+		worktree=str(ws),
+	)
+	monkeypatch.setattr(mcp_server, "_harness_bridge", lambda *_: {"originator": "", "workdir": str(ws)})
+
+	def _fake_workspace(candidates):
+		return str(ws), "main", {"worktree": str(ws), "repo": "sharing"}
+
+	monkeypatch.setattr(mcp_server, "_resolve_workspace", _fake_workspace)
+
+	res = await hook_routes.handle_context(
+		{"session_id": "ses_nueva_swift", "harness": "opencode", "need": "poll", "turn": 1, "model": "m"}
+	)
+
+	assert res["hint"] == "none"
+	row = SessionRegistry().get_by_originator("opencode:ses_nueva_swift")
+	assert row is not None, "la sesión nueva debe tener fila en session_registry"
+	assert row["continuity_id"], "debe emitir y persistir un alma"
+	assert row["worktree"] == str(ws)
+	assert row["ttl_state"] == "active"
+
+
+@pytest.mark.asyncio
 async def test_light_registra_session_id_en_pulse(monkeypatch, tmp_path):
 	"""El hook es quien conoce la sesión en cada turno: el heartbeat debe quedar
 	anclado a ESA sesión, no heredar la de otra (el queue worker escribe con

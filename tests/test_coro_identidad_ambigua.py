@@ -148,6 +148,29 @@ class TestSinMentiraDelBridgeGlobal:
 		assert ident["identity_source"] == "proxy"
 
 	@pytest.mark.asyncio
+	async def test_hook_con_session_id_exacto_no_es_ambiguo(self, monkeypatch, gemelas):
+		"""El hook no elige pestaña por cwd: trae el `session_id` exacto.
+
+		Regresión 2026-12-20 (alta de Swift): con varias almas activas en el
+		workspace, el hook caía en la rama ambigua del proxy y no emitía alma ni
+		persistía la sesión nueva. El proxy sigue siendo ambiguo (test anterior);
+		el canal hook no.
+		"""
+		monkeypatch.setenv("REDPILL_HARNESS", "opencode")
+		monkeypatch.setattr(srv, "_harness_bridge", lambda *_: {"originator": LEG_B, "workdir": WS})
+		leg_nuevo = "opencode:ses_nueva_hook"
+		token = srv._shared_identity_var.set(
+			{"originator": leg_nuevo, "harness": "opencode", "hook": True, "ambiguous": False, "workdir": WS}
+		)
+		try:
+			ident = await srv._resolve_session_identity({"user_prompt": "hola"}, persist=False)
+		finally:
+			srv._shared_identity_var.reset(token)
+		assert ident["originator"] == leg_nuevo
+		assert ident["identity_source"] == "hook"
+		assert ident["continuity_id"], "un cuerpo hook nuevo puede emitir alma"
+
+	@pytest.mark.asyncio
 	async def test_con_dos_almas_el_proxy_no_basta(self, monkeypatch, gemelas):
 		"""Dos almas en el workspace y sin cuerpo declarado/deducido: el proxy no
 		firma (su correlación por cwd es una heurística sobre un directorio que

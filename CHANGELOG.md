@@ -1,3 +1,11 @@
+## [Unreleased]
+
+### 🧬 Modelos locales — Swift Qwen4 GSQ-RCO IQ2_S y alta de sesión nueva por hook (AD-205, AD-206)
+
+- **[NEW] Ficha y receta de Swift Qwen4-35B-A3B GSQ-RCO IQ2_S (AD-205).** Fine-tune de razonamiento de ukisai (no abliterado), misma arquitectura `qwen4exp`, mismo tokenizer y BasinKV `sphere/wht_int4` a 256K. Trampa documentada: su shard 2 (40,96 GB) es la tabla PLE BF16 `per_layer_token_embd.weight`; el pack normal la lleva cuantizada a IQ2_XS (11,5 GB). Se carga con **`--ple-direct`** (lectura de filas PLE desde SSD sin mapear 41 GB en RAM de 29 GB), expert-profile sembrado del pack normal y tokenizer reutilizado. Medido: carga 22,8 s, 4.603/10.496 expertos en VRAM, pico de cgroup 21,5 GB, 108–120 tok/s en turnos cortos; tool_call y ciclo CORO inbox/reply verificados.
+- **[FIX] Alta de sesión nueva en `session_registry` por `/hook/context` (AD-206).** El hook trae el `session_id` exacto, pero `_resolve_session_identity` lo descartaba si `_workspace_souls()` contaba más de una fila activa en el worktree (el gate del proxy por cwd). Resultado: una sesión nueva (Swift, 2026-12-20) respondía y usaba tools, pero no tenía alma ni aparecía en `board`/CORO. Ahora el canal `hook` usa su `shared_originator` exacto (`identity_source="hook"`) sin el gate de ambigüedad; el proxy sigue fail-closed con 2+ almas (sin mensajes cruzados) y el reloj de sesión de AD-198 (`pulse.json`/`record_interaction`) no se toca. Tests nuevos `test_hook_da_de_alta_sesion_nueva_con_varias_almas_en_workspace` y `test_hook_con_session_id_exacto_no_es_ambiguo`; 84 passed en hook/identidad/pulso/context-api + 28 passed/2 skipped en MCP/identidad/plugins; `ruff` check/format limpios.
+- **Docs**: `LOCAL_MODELS_RECIPE.md` (Ficha 4 Swift, `--ple-direct` y pendientes), `LOCAL_ROUTER.md` (alta de modelo con plugins de catálogo y refresco de caché), `LOCAL_CATALOG.md` (catálogo vivo de 7 modelos y recarga de IDE), `docs/MODELS/INVENTORY.md` (54,3 GB de Swift). Evaluado `SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF` (compatible pero abliteración parcial experimental); decisión: quedarse con el Swift actual y recurrir a él solo si aparecen rechazos.
+
 ## [8.8.0] - 2026-12-20 (Los relojes de actividad frenan el olvido en ausencia y el router local congela la conversación)
 
 > Sección cerrada sobre `next` para `8.8.0` (2026-12-20), cubriendo todo el

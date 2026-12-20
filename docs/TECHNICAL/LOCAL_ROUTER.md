@@ -429,16 +429,40 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
 
 ## Añadir un modelo
 
-1. Crea la unidad systemd y su config de motor (puerto propio).
+1. Crea la unidad systemd y su config de motor (puerto propio). La unidad nace
+   `disabled`, igual que las demás: solo la arranca el router bajo demanda. Para
+   un modelo con tabla PLE BF16 (caso Swift Qwen4, ver Ficha 4 de
+   [LOCAL_MODELS_RECIPE.md](./LOCAL_MODELS_RECIPE.md)) añade `--ple-direct` y
+   recuerda que **solo puede haber un motor cargado a la vez**; no lo pruebes con
+   la unidad del modelo actual viva.
 2. Añade la entrada en `~/.config/red-pill/local_router.json` (`unit`, `port`,
-   `context`, `model_name`, `display_name`, `card`).
-3. Añade el modelo al provider del IDE con su `limit.context`, apuntando
-   **siempre** a `http://127.0.0.1:8780/v1` (el router), nunca al puerto de la
-   unidad.
-4. `systemctl --user restart redpill-local-router.service`.
-5. `curl /v1/models` para confirmar que aparece como `available` y
-   `red-pill local-model check` para confirmar que los providers apuntan al
-   router.
+   `context`, `model_name`, `display_name`, `card`). Haz backup antes
+   (`local_router.json.bak-<fecha>`).
+3. Con los plugins de catálogo (`redpill-local-catalog` en OpenCode y Pi) **no**
+   se escribe el modelo a mano en el provider: el router lo publica en
+   `/v1/model-catalog` y los plugins lo inyectan al arrancar. Si Pi usa
+   `enabledModels` como allowlist, añade ahí `local-router/<model-id>`. Refresca
+   la caché compartida con:
+   ```bash
+   node ~/.config/opencode/plugins/redpill-local-catalog.js --refresh
+   node ~/.config/opencode/plugins/redpill-local-catalog.js --list
+   ```
+   Las instancias de IDE ya abiertas pueden necesitar recargar/reabrir para
+   recoger el catálogo nuevo (se inyecta en el arranque).
+4. `systemctl --user restart redpill-local-router.service` (el router adopta la
+   unidad que ya estuviera escuchando).
+5. Verifica en vivo:
+   - `curl /v1/models` y `curl /v1/model-catalog` muestran el modelo como
+     `available`;
+   - `POST /admin/load {"model":"<id>"}` lo arranca y `POST /admin/load` de
+     vuelta restaura el anterior (medido en Swift: 26,9 s y 25,4 s);
+   - una petición de chat por el router (`127.0.0.1:8780/v1`) devuelve 200;
+   - `red-pill local-model check` confirma que los providers apuntan al router.
+
+Caso medido (2026-12-20): `qwen4-35b-a3b-swift-gsq-rco-iq2_s`, unidad
+`polystrata-qwen4-swift.service` (puerto 8089), aparece en el catálogo estándar
+sin tocar los plugins más allá de refrescar la caché y añadirlo a `enabledModels`
+de Pi; el `model_name` del backend y el id del router coinciden.
 
 ## Tests
 

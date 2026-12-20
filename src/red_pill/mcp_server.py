@@ -2963,6 +2963,7 @@ async def _resolve_session_identity(arguments: Dict[str, Any], *, persist: bool 
 	# aunque el originator venga explícito.
 	shared = _shared_identity_var.get()
 	shared_originator = str((shared or {}).get("originator") or "").strip() or None
+	hook_channel = bool(shared is not None and shared.get("hook"))
 	# El proxy es el canal de confianza: si dice que la identidad es ambigua
 	# (varias pestañas vivas en el mismo cwd) o no trae cuerpo, el backend NO
 	# debe inventar alma cayendo al global (esa era la mentira: atribuía el turno
@@ -3032,8 +3033,15 @@ async def _resolve_session_identity(arguments: Dict[str, Any], *, persist: bool 
 		# este workspace la correlación por cwd tampoco basta (es una heurística
 		# sobre un directorio compartido), así que el cuerpo tiene que venir
 		# declarado o deducido; si no, sin cuerpo (el coro pedirá `caller_leg`).
+		# El hook es distinto: su payload trae el `session_id` EXACTO y no elige
+		# entre pestañas por cwd. Tratarlo como ambiguo impedía que una sesión
+		# nueva naciera en el registro cuando ya había filas activas en el
+		# workspace (bug del alta de Swift, 2026-12-20).
 		souls_here = _workspace_souls(channel_workspace)
-		originator = raw_env_leg or declared_leg or (shared_originator if souls_here <= 1 else None)
+		if hook_channel and shared_originator:
+			originator = raw_env_leg or declared_leg or shared_originator
+		else:
+			originator = raw_env_leg or declared_leg or (shared_originator if souls_here <= 1 else None)
 	elif hook_harness:
 		# Arnés con hook sin proxy (servidor directo): env → declarado → bridge.
 		originator = raw_env_leg or declared_leg or bridge_originator
@@ -3047,7 +3055,7 @@ async def _resolve_session_identity(arguments: Dict[str, Any], *, persist: bool 
 	elif raw_env_leg and originator == raw_env_leg:
 		identity_source = "env"
 	elif shared_originator and originator == shared_originator:
-		identity_source = "proxy"
+		identity_source = "hook" if hook_channel else "proxy"
 	elif originator == bridge_originator:
 		identity_source = "bridge"
 	else:

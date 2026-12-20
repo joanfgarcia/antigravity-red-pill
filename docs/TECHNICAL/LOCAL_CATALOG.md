@@ -181,5 +181,9 @@ los campos de la tabla anterior a su `Model`, y registrar un provider con
 - Adaptador Pi: `tests/test_pi_local_catalog.py` (extensión real con `pi` falso,
   `refreshModels`, caché y fail-soft).
 - En vivo: `opencode models | grep '^local-router'` y
-  `pi --list-models | grep '^local-router'` muestran los 6 modelos del catálogo
-  actual (Qwen4 normal y abliterado en 256K/128K/32K).
+  `pi --list-models | grep '^local-router'` muestran los modelos del catálogo
+  actual; tras añadir un modelo al router hay que refrescar la caché compartida
+  (`node ~/.config/opencode/plugins/redpill-local-catalog.js --refresh`) y
+  recargar/reabrir las instancias de IDE ya abiertas. En la instancia del
+  2026-12-20 son 7: Qwen4 normal y abliterado en 256K/128K/32K + Swift Qwen4
+  35B-A3B GSQ-RCO IQ2_S 256K (`qwen4-35b-a3b-swift-gsq-rco-iq2_s`).

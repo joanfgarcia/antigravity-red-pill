@@ -291,8 +291,20 @@ async def handle_context(payload: Dict[str, Any]) -> Dict[str, Any]:
 		except Exception:  # noqa: BLE001 — el reloj no puede tumbar el turno
 			pass
 
-	# El canal es el arnés: se publica la identidad como la publicaría el proxy.
-	token = mcp_server._shared_identity_var.set({"originator": req.originator, "harness": req.harness, "hook": True, "ambiguous": False})
+	# El canal es el arnés: el payload trae `session_id` exacto, no la
+	# correlación aproximada del proxy. `hook=True` deja que una sesión nueva
+	# nazca en `session_registry` aunque haya más almas activas en el workspace.
+	shared_identity: Dict[str, Any] = {
+		"originator": req.originator,
+		"harness": req.harness,
+		"hook": True,
+		"ambiguous": False,
+	}
+	for key in ("workdir", "project_dir"):
+		value = str(payload.get(key) or "").strip()
+		if value:
+			shared_identity[key] = value
+	token = mcp_server._shared_identity_var.set(shared_identity)
 	try:
 		identity = await mcp_server._resolve_session_identity({"caller_leg": None}, persist=True)
 	except Exception as exc:  # noqa: BLE001 — el endpoint informa, no tumba el turno

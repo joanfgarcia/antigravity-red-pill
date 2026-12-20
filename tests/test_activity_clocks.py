@@ -101,8 +101,10 @@ class TestRelojesActividad:
 		assert clocks.record_day("system", yesterday) is True
 		snap = clocks.read_clock("system")
 		assert snap["epoch"] == 1 and len(snap["days"]) == 1
-		# Repetir el mismo día no avanza.
-		assert clocks.record_day("system", yesterday + 3600) is True
+		# Repetir el mismo día no avanza (ancla al inicio del día: cerca de
+		# medianoche, `yesterday + 3600` podía cruzar al día siguiente).
+		same_day = clocks._day_start(yesterday) + 60
+		assert clocks.record_day("system", same_day) is True
 		assert clocks.read_clock("system")["epoch"] == 1
 		# Backfill de un día antiguo no infla el epoch.
 		assert clocks.record_day("system", older) is True
