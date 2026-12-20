@@ -329,7 +329,8 @@ Plugins 05–10. Each is independently toggleable.
 | `SW_BRANCH_REAPER_MODE` | `dry_run` | Reaper de ramas sin hojas (RFC-OLV-001, D-02). Interruptor **independiente**: `off` · `dry_run` · `enforce`. |
 | `SW_SITUATION_ENABLED` | `False` | Semáforo de situación global (`situation_memories`) + pre-heating. |
 | `SW_INTERACTIVE_PHASE_ENABLED` | `False` | Proceso aparte de engramas interactivos (`interactive_refine.py`). |
-| `INTERACTION_MAX_AGE_DAYS` | `30` | Tope duro de edad del buffer: lo no renderizado más viejo se purga (con señal). |
+| `INTERACTION_MAX_AGE_DAYS` | `30` | Tope duro de edad del buffer en **días activos** (reloj de olvido; la ausencia no cobra): lo no renderizado más viejo se purga (con señal). |
+| `INTERACTION_WARN_BEFORE_DAYS` | `7` | Aviso previo en **días activos** (`interaction_expiring_soon`) antes del tope duro. |
 | `MEMENTO_REALTIME_TAG_ENABLED` | `False` | **RFC-004.** Etiqueta emoción/tema por turno vía el sidecar UDS Laya (`scripts/laya_tag_server.py`). |
 | `MEMENTO_REALTIME_TAG_TIMEOUT_S` | `3.0` | Timeout del cliente UDS por turno. |
 | `MEMENTO_REALTIME_TAG_MAX_CHARS` | `1500` | Recorte del turno etiquetado (cabeza+cola); si recorta → `degraded/truncated`. |
