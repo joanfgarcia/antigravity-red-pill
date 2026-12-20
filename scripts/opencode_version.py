@@ -11,8 +11,10 @@ existing config:
 
 1. ``REDPILL_OPENCODE_VERSION`` / ``REDPILL_OPENCODE_MAJOR`` environment override
 	(tests, CI, operators pinning a tier explicitly).
-2. The ``opencode`` binary in ``PATH`` (``opencode --version``) — the binary that
-	will actually run.
+2. The OpenCode **CLI** (``--version``): first the CLI binaries (``~/.opencode/bin/opencode``,
+	``/usr/share/opencode/opencode-cli``, ``opencode-cli`` on PATH), then the ``opencode``
+	binary in ``PATH``. Since the 2.6.3 ``.deb``, ``/usr/bin/opencode`` is the desktop
+	GUI (``opencode-rune ...``) and is only used as a fallback when no CLI is available.
 3. The desktop ``.deb`` package version (``dpkg-query``), if present.
 
 Contract (`support_error` decides for every caller — install, update, inject):
@@ -84,8 +86,38 @@ def _run(cmd: list[str]) -> str | None:
 
 
 def _probe_cli(binary: str = "opencode") -> tuple[tuple[int, int, int] | None, str | None]:
-	out = _run([binary, "--version"])
-	return parse_version(out), (out.strip().splitlines()[0] if out and out.strip() else None)
+	"""Probe the CLI version, avoiding the desktop GUI (`opencode-rune`) when possible.
+
+	The 2.6.3 `.deb` has the GUI at `/usr/bin/opencode` and the CLI at
+	`/usr/share/opencode/opencode-cli`; both answer `--version`. Prefer the CLI
+	candidates; if only the GUI answers, still parse its version (the seeding gate
+	only needs the major tier) instead of reporting the host as undetected.
+	"""
+	candidates: list[str] = []
+	if binary != "opencode":
+		candidates = [binary]
+	else:
+		for cand in (
+			os.path.expanduser("~/.opencode/bin/opencode"),
+			"/usr/share/opencode/opencode-cli",
+			shutil.which("opencode-cli") or "",
+			shutil.which("opencode") or "",
+		):
+			if cand and cand not in candidates:
+				candidates.append(cand)
+	gui_fallback: tuple[tuple[int, int, int] | None, str | None] = (None, None)
+	for candidate in candidates:
+		out = _run([candidate, "--version"])
+		if not out or not out.strip():
+			continue
+		raw = out.strip().splitlines()[0]
+		if "opencode-rune" in out.lower():
+			if gui_fallback[0] is None:
+				gui_fallback = (parse_version(out), raw)
+			continue
+		if parsed := parse_version(out):
+			return parsed, raw
+	return gui_fallback
 
 
 def _probe_dpkg() -> tuple[tuple[int, int, int] | None, str | None]:

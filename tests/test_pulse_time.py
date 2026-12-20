@@ -85,3 +85,82 @@ def test_fichero_corrupto_no_rompe(heartbeat):
 	assert pulse.time_line(now=1793500000.0).startswith("- Ahora: ")
 	pulse.record_interaction()  # no debe lanzar
 	assert os.path.exists(pulse.HEARTBEAT_FILE)
+
+
+def test_cambio_de_session_id_abre_sesion_nueva(heartbeat):
+	# Dos arneses alternan en el mismo Bünker (S16): si el session_id cambia,
+	# `session_start` arranca de cero — si no, el reloj miente sobre "desde
+	# cuándo va esta sesión" (bug: fecha anclada a una sesión anterior).
+	import time
+
+	now = time.time()
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 30,
+		session_start=now - 86400,
+		session_id="arnes-viejo:ses-A",
+	)
+	pulse.record_interaction(session_id="arnes-nuevo:ses-B")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "arnes-nuevo:ses-B"
+	assert data["session_start"] == data["last_interaction"]
+
+
+def test_mismo_session_id_conserva_la_sesion(heartbeat):
+	import time
+
+	now = time.time()
+	inicio = now - 7200
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 60,
+		session_start=inicio,
+		session_id="arnes:ses-A",
+	)
+	pulse.record_interaction(session_id="arnes:ses-A")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_start"] == inicio
+	assert data["session_id"] == "arnes:ses-A"
+
+
+def test_sin_session_id_se_conserva_la_persistida(heartbeat):
+	# Backward-compat: un llamador que no aporta session_id (p.ej. un barrido)
+	# no debe borrar el id de sesión ni reiniciarla.
+	import time
+
+	now = time.time()
+	_escribir(
+		heartbeat,
+		last_interaction=now - 30,
+		prev_interaction=now - 60,
+		session_start=now - 7200,
+		session_id="arnes:ses-A",
+	)
+	pulse.record_interaction()
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "arnes:ses-A"
+	assert data["session_start"] == now - 7200
+
+
+def test_session_id_sin_id_previo_abre_sesion_nueva(heartbeat):
+	# Migración / primer turno tras el fix: un pulse.json antiguo sin session_id
+	# no debe heredar el `session_start` de una sesión anterior.
+	import time
+
+	now = time.time()
+	_escribir(heartbeat, last_interaction=now - 30, prev_interaction=now - 60, session_start=now - 86400)
+	pulse.record_interaction(session_id="ses-B")
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "ses-B"
+	assert data["session_start"] == data["last_interaction"]
+
+
+async def test_interceptor_rp_registra_session_id_en_pulse(monkeypatch, heartbeat, tmp_path):
+	from red_pill import mcp_server
+
+	monkeypatch.setattr(mcp_server, "get_state_dir", lambda: tmp_path)
+	await mcp_server.handle_interceptor_rp({"user_prompt": "hola", "mode": "low", "originator": "opencode:ses_hook"})
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "ses_hook"

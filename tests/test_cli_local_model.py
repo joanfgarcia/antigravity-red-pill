@@ -144,6 +144,77 @@ def test_load_imprime_resumen(monkeypatch, capsys):
 	assert "262144" in out
 
 
+def test_check_ok_informa_router(monkeypatch, capsys):
+	monkeypatch.setattr(
+		"red_pill.local_router_clients.inspect_clients",
+		lambda: {
+			"configured": True,
+			"config_path": "/tmp/local_router.json",
+			"router_url": "http://127.0.0.1:8780/v1",
+			"clients": [{"provider": "polystrata"}, {"provider": "local-router"}],
+			"drift": [],
+			"error": None,
+		},
+	)
+
+	mod.cmd_check(_args())
+
+	out = capsys.readouterr().out
+	assert "ok: clientes locales apuntan al router http://127.0.0.1:8780/v1" in out
+	assert "2 providers revisados" in out
+
+
+def test_check_con_deriva_sale_con_error(monkeypatch, capsys):
+	monkeypatch.setattr(
+		"red_pill.local_router_clients.inspect_clients",
+		lambda: {
+			"configured": True,
+			"config_path": "/tmp/local_router.json",
+			"router_url": "http://127.0.0.1:8780/v1",
+			"clients": [],
+			"drift": [
+				{
+					"harness": "pi",
+					"path": "/home/u/.pi/agent/models.json",
+					"provider": "polystrata",
+					"base_url": "http://127.0.0.1:8080/v1",
+					"expected_url": "http://127.0.0.1:8780/v1",
+					"models": ["qwen4"],
+					"reason": "catalog_model",
+				}
+			],
+			"error": None,
+		},
+	)
+
+	with pytest.raises(SystemExit) as exc:
+		mod.cmd_check(_args())
+
+	assert exc.value.code == 1
+	err = capsys.readouterr().err
+	assert "provider 'polystrata'" in err
+	assert "http://127.0.0.1:8080/v1" in err
+	assert "debe apuntar al router http://127.0.0.1:8780/v1" in err
+
+
+def test_check_sin_router_configurado_no_falla(monkeypatch, capsys):
+	monkeypatch.setattr(
+		"red_pill.local_router_clients.inspect_clients",
+		lambda: {
+			"configured": False,
+			"config_path": "/tmp/local_router.json",
+			"router_url": None,
+			"clients": [],
+			"drift": [],
+			"error": None,
+		},
+	)
+
+	mod.cmd_check(_args())
+
+	assert "nada que revisar" in capsys.readouterr().out
+
+
 def test_handle_sin_verbo_lista(monkeypatch, capsys):
 	called = {"list": False}
 

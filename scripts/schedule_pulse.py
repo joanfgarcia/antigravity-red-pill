@@ -14,7 +14,7 @@ import subprocess
 import sys
 import textwrap
 
-from red_pill.core.paths import get_launchd_dir, get_systemd_user_dir, get_uv_bin
+from red_pill.core.paths import get_launchd_dir, get_opencode_bin_dir, get_systemd_user_dir, get_uv_bin
 
 # Config
 DEFAULT_INTERVAL_HOURS = 1
@@ -59,6 +59,16 @@ SLEEP_RECIPE = os.path.join(PROJECT_ROOT, "configs", "jobs", "sleep.yaml")
 CHRONICLE_RECIPE = os.path.join(PROJECT_ROOT, "configs", "jobs", "chronicle.yaml")
 # Fase 4 §5.3 (opción A): un ÚNICO ciclo nocturno compone chronicle → sleep.
 NIGHTLY_RECIPE = os.path.join(PROJECT_ROOT, "configs", "jobs", "nightly.yaml")
+# El enqueue del nightly va por este wrapper: encola el ciclo y, como hijo suyo
+# (`--parent`), el backup cloud completo. Llamar directo a `job submit` (solo la
+# receta nightly) deja el backup sin encolar — regresión medida 2026-12-20:
+# ninguna noche del 16 al 19 tuvo backup.
+NIGHTLY_WRAPPER = os.path.join(PROJECT_ROOT, "scripts", "nightly_cloud_backup.sh")
+
+
+def _nightly_enqueue_command() -> str:
+	"""Comando de enqueue del ciclo nocturno: wrapper (nightly + backup hijo)."""
+	return f"/bin/bash {shlex.quote(NIGHTLY_WRAPPER)}"
 
 
 def _find_uv() -> str:
@@ -102,8 +112,8 @@ def _install_linux(interval_hours: int, uv_path: str) -> None:
 	# ejecuta el runner de la cola, con prioridad alta y singleton anti-duplicados.
 	_write_systemd_unit(
 		NIGHTLY_SERVICE,
-		f"{uv_path} run red-pill job submit --recipe {NIGHTLY_RECIPE} --singleton",
-		"Red Pill Nightly Cycle (chronicle → sleep, enqueue)",
+		_nightly_enqueue_command(),
+		"Red Pill Nightly Cycle (chronicle → sleep, enqueue + cloud backup child)",
 		type="oneshot",
 	)
 	_write_calendar_timer(NIGHTLY_TIMER, "*-*-* 03:00:00", "Nightly Cycle (chronicle → sleep)")
@@ -188,7 +198,20 @@ def _write_systemd_unit(
 		nice_line += f"\nTimeoutStartSec={int(timeout_start_sec)}"
 	# Minimal, stable PATH — do NOT freeze the installer session's PATH, which can carry
 	# ephemeral per-session dirs (e.g. Claude local-agent-mode plugin bins) ahead of the venv.
-	unit_path = f"{PROJECT_ROOT}/.venv/bin:{os.path.dirname(get_uv_bin())}:/usr/local/bin:/usr/bin:/bin"
+	# `~/.opencode/bin` goes before /usr/bin: the OpenCode 2.6.3 .deb puts the desktop GUI
+	# at /usr/bin/opencode, and the bridge/shell tools need the CLI (`run --format json`).
+	path_parts = []
+	for part in (
+		f"{PROJECT_ROOT}/.venv/bin",
+		str(get_opencode_bin_dir()),
+		os.path.dirname(get_uv_bin()),
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+	):
+		if part and part not in path_parts:
+			path_parts.append(part)
+	unit_path = ":".join(path_parts)
 	content = textwrap.dedent(f"""\
 		[Unit]
 		Description={desc}
@@ -316,9 +339,7 @@ def _install_macos(interval_hours: int, uv_path: str) -> None:
 	# 1. Wake Pulse (Interval-based, hourly)
 	_write_launchd_plist("com.redpill.wake", f'"{uv_path}" run python "{TRIGGER_SCRIPT}" --cycle wake', interval_hours * 3600)
 	# 2. Nightly Cycle (Calendar-based, 03:00 daily) — chronicle → sleep, encola
-	_write_launchd_calendar_plist(
-		"com.redpill.nightly", f'"{uv_path}" run red-pill job submit --recipe "{NIGHTLY_RECIPE}" --singleton', hour=3, minute=0
-	)
+	_write_launchd_calendar_plist("com.redpill.nightly", _nightly_enqueue_command(), hour=3, minute=0)
 	# 3. Telemetry
 	_write_launchd_plist("com.redpill.telemetry", f'"{uv_path}" run python "{TELEMETRY_SCRIPT}" --oneshot', 30)
 	# 4. Queue (use module entrypoint — scripts/process_queue.py does not exist; mirror the Linux branch)
@@ -398,7 +419,9 @@ def _write_launchd_calendar_plist(label: str, command: str, hour: int, minute: i
 def _install_windows(interval_hours: int, uv_path: str) -> None:
 	# 1. Wake Pulse (interval — MINUTE-based)
 	_create_win_task("RedPill-Wake", f'"{uv_path}" run python "{TRIGGER_SCRIPT}" --cycle wake', interval_hours * 60)
-	# 2. Nightly Cycle (daily at 03:00) — chronicle → sleep, encola
+	# 2. Nightly Cycle (daily at 03:00) — chronicle → sleep, encola.
+	# Windows no tiene bash: este camino no encola el backup cloud (el wrapper
+	# nightly_cloud_backup.sh es POSIX). Pendiente de un wrapper .cmd si interesa.
 	_create_win_daily_task("RedPill-Nightly", f'"{uv_path}" run red-pill job submit --recipe "{NIGHTLY_RECIPE}" --singleton', "03:00")
 	# 3. Telemetry
 	_create_win_task(TASK_NAME_TELEMETRY, f'"{uv_path}" run python "{TELEMETRY_SCRIPT}" --oneshot', 1)

@@ -87,11 +87,13 @@ class ElementJobDriver(ResumableJobDriver):
 		validate_media_payload(payload)
 		pre = payload.get("preflight") or {}
 
-		# Paridad con script_job: si la receta pide `vram_unload`, liberar la VRAM
-		# del LLM residente ANTES de medir `min_free_vram_mb`. Sin esto, el gate
-		# difiere para siempre (nadie pide el unload): bug 2026-10-14 — element_job
-		# ignoraba la clave en silencio (solo script_job la implementaba).
-		if pre.get("vram_unload"):
+		# F0 (RFC-S04): lease de GPU en el router + admisión por medida (paridad
+		# con script_job). Lo legado (`vram_unload` sin `gpu_lease`) sigue por el
+		# proxy dual-bind.
+		state = self._gpu_lease_enter(payload)
+		if state is not None:
+			self._gpu_admission_and_unload(payload, state)
+		elif pre.get("vram_unload"):
 			import red_pill.config as cfg
 
 			self._request_vram_unload(str(cfg.DUAL_BIND_PROXY_URL))
@@ -319,6 +321,8 @@ class ElementJobDriver(ResumableJobDriver):
 			env.update(media_env_for_element(payload, element))
 		except Exception:  # noqa: BLE001 — nunca romper el step por el hook
 			pass
+		# Lease de GPU del job (F0): el hijo no debe tocar VRAM por su cuenta.
+		env.update(self._gpu_lease_env())
 		if payload.get("defer_exit_code") is not None:
 			env["RP_DEFER_EXIT_CODE"] = str(payload["defer_exit_code"])
 		if payload.get("pause_exit_code") is not None:

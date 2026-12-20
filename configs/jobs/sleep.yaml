@@ -53,67 +53,76 @@ manifest:
       params: {ritual: dream}
       on_fail: warn
       depends_on: [usp]
-    - id: consolidation
+    # MEM-015 S-03: deep_sleep ANTES de consolidation. Lee los deep_recall.log,
+    # agrega recurrencias y reasciende notas (mismo point_id) para que la
+    # síntesis tenga las hojas disponibles. Silencio si no hay recurrencia.
+    - id: deep-sleep
       type: command
       minion: sleep_phase
       params: {phase_index: 0}
-      requires_gpu: true
       on_fail: warn
       depends_on: [dream]
-    - id: orphan-promotion
+    - id: consolidation
       type: command
       minion: sleep_phase
       params: {phase_index: 1}
+      requires_gpu: true
+      on_fail: warn
+      depends_on: [deep-sleep]
+    - id: orphan-promotion
+      type: command
+      minion: sleep_phase
+      params: {phase_index: 2}
       on_fail: warn
       depends_on: [consolidation]
     - id: hygiene
       type: command
       minion: sleep_phase
-      params: {phase_index: 2}
+      params: {phase_index: 3}
       on_fail: warn
       depends_on: [orphan-promotion]
     - id: axon-weaver
       type: command
       minion: sleep_phase
-      params: {phase_index: 3}
+      params: {phase_index: 4}
       on_fail: warn
       depends_on: [hygiene]
     - id: erosion
       type: command
       minion: sleep_phase
-      params: {phase_index: 4}
+      params: {phase_index: 5}
       on_fail: warn
       depends_on: [axon-weaver]
     - id: washout
       type: command
       minion: sleep_phase
-      params: {phase_index: 5}
+      params: {phase_index: 6}
       on_fail: warn
       depends_on: [erosion]
     - id: revision
       type: command
       minion: sleep_phase
-      params: {phase_index: 6}
+      params: {phase_index: 7}
       requires_gpu: true
       on_fail: warn
       depends_on: [washout]
     - id: evolution
       type: command
       minion: sleep_phase
-      params: {phase_index: 7}
+      params: {phase_index: 8}
       on_fail: warn
       depends_on: [revision]
     - id: operator-profile
       type: command
       minion: sleep_phase
-      params: {phase_index: 8}
+      params: {phase_index: 9}
       requires_gpu: true
       on_fail: warn
       depends_on: [evolution]
     - id: recent-activity
       type: command
       minion: sleep_phase
-      params: {phase_index: 9}
+      params: {phase_index: 10}
       requires_gpu: true
       on_fail: warn
       depends_on: [operator-profile]

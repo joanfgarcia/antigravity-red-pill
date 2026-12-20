@@ -44,7 +44,9 @@ def create_bridge(backend: Optional[str] = None, **kwargs) -> AgentBridge:
 	backend = (backend or cfg.get_config().IDE_BACKEND or "auto").strip().lower()
 
 	if backend == "auto":
-		backend = "agy" if shutil.which("agy") else "opencode" if shutil.which("opencode") else "grpc"
+		from red_pill.core.paths import find_harness_binary
+
+		backend = "agy" if shutil.which("agy") else "opencode" if find_harness_binary("opencode") else "grpc"
 
 	if backend == "agy":
 		from red_pill.plugins.antigravity_ide.agy_bridge import AgyBridge

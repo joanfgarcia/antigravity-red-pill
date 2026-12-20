@@ -1,6 +1,5 @@
 import logging
 import shutil
-from datetime import datetime
 from typing import Any, Dict
 
 from red_pill.swarm.agents.janitor_plugins.base import JanitorPlugin
@@ -14,6 +13,10 @@ class ScratchPurgePlugin(JanitorPlugin):
 		return "scratch_purge"
 
 	async def execute(self, janitor: Any, config_dict: dict, **kwargs) -> Dict[str, Any]:
+		import time as _time
+
+		from red_pill.core import activity_clocks as clocks
+
 		janitor.log("[Janitor] Running scratch_purge plugin...")
 		plugin_cfg = config_dict.get("plugins", {}).get(self.name, {})
 		days_to_keep = plugin_cfg.get("days_to_keep", 7)
@@ -22,11 +25,13 @@ class ScratchPurgePlugin(JanitorPlugin):
 
 		scratch_path = get_tmp_dir() / "scratch"
 		purged_files = 0
+		clock_name = clocks.resolve_agent_ops_clock(plugin_cfg.get("clock"))
+		cutoff_time = clocks.cutoff_for(clock_name, float(days_to_keep), _time.time())
+		if cutoff_time is None:
+			janitor.log("[Janitor] scratch_purge: sin reloj agent suficiente; purga omitida (fail-closed).")
+			return {"scratch_files_purged": 0, "skipped_clock": True}
 
 		if scratch_path.exists() and scratch_path.is_dir():
-			now = datetime.now().timestamp()
-			cutoff_time = now - (days_to_keep * 86400)
-
 			try:
 				for item in scratch_path.iterdir():
 					try:

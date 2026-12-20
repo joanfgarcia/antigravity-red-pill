@@ -8,6 +8,7 @@ la fuente de verdad y cualquier id que esté en él se puede arrancar por nombre
 Uso:
 	red-pill local-model [list]
 	red-pill local-model status
+	red-pill local-model check
 	red-pill local-model load <model-id>
 	red-pill local-model unload [--force]
 
@@ -122,6 +123,31 @@ def cmd_status(args: argparse.Namespace) -> None:
 		print(f"{'GPU (nvidia-smi)':<34} {stats['vram_mib']} MiB")
 	if "ram_mb" in stats:
 		print(f"{'RAM usada (free)':<34} {stats['ram_mb']} MB")
+
+
+def cmd_check(args: argparse.Namespace) -> None:
+	"""Verifica que los providers locales apunten al router, no al puerto del modelo."""
+	from red_pill.local_router_clients import inspect_clients
+
+	res = inspect_clients()
+	if not res.get("configured"):
+		if res.get("error"):
+			print(f"⛔ router local: {res['error']} ({res['config_path']})", file=sys.stderr)
+			raise SystemExit(1)
+		print(f"router local no configurado ({res['config_path']}): nada que revisar")
+		return
+	drift = res.get("drift") or []
+	if drift:
+		for d in drift:
+			print(
+				f"⛔ {d['harness']} · provider '{d['provider']}' apunta a {d['base_url']} ({d['path']})",
+				file=sys.stderr,
+			)
+			models = ", ".join(d.get("models") or []) or "-"
+			print(f"   modelos: {models}; debe apuntar al router {d['expected_url']}", file=sys.stderr)
+		print(f"   {len(drift)} provider(s) fuera del router; corrige su URL base.", file=sys.stderr)
+		raise SystemExit(1)
+	print(f"ok: clientes locales apuntan al router {res['router_url']} ({len(res.get('clients') or [])} providers revisados)")
 
 
 def cmd_unload(args: argparse.Namespace) -> None:
@@ -242,6 +268,7 @@ def _unload_direct() -> None:
 _COMMANDS = {
 	"list": cmd_list,
 	"status": cmd_status,
+	"check": cmd_check,
 	"unload": cmd_unload,
 	"load": cmd_load,
 }

@@ -2,11 +2,12 @@
 
 ## Supported Versions
 
-The current actively maintained and supported version of the Red Pill Protocol is **`v8.7.0`**. The v8.x family receives security patches and bug fixes. All v6.x and earlier releases are **End-of-Life (EOL)** and may contain known vulnerabilities.
+The current actively maintained and supported version of the Red Pill Protocol is **`v8.8.0`**. The v8.x family receives security patches and bug fixes. All v6.x and earlier releases are **End-of-Life (EOL)** and may contain known vulnerabilities.
 
 | Version | Supported          | Notes |
 |---------|--------------------|-------|
-| 8.7.x   | :white_check_mark: | Current Sovereign Set Point / Stable branch |
+| 8.8.x   | :white_check_mark: | Current Sovereign Set Point / Stable branch |
+| 8.7.x   | :white_check_mark: | Versión anterior (parches de seguridad) |
 | 8.6.x   | :white_check_mark: | Versión anterior (parches de seguridad) |
 | 8.5.x   | :white_check_mark: | Versión anterior (parches de seguridad) |
 | 8.4.x   | :white_check_mark: | Maintenance branch / Stable |

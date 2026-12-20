@@ -55,6 +55,32 @@ def test_identity_payload_reads_opencode_bridge(tmp_path, monkeypatch):
 	assert payload["workdir"] == "/ws/oc"
 
 
+async def test_identity_middleware_propaga_session_id_a_pulse():
+	"""AD-198: el backend es stateless (una task por tool call). El session_id
+	debe fijarse por petición desde la cabecera del proxy para que `add_memory`
+	→ `record_interaction` lo vea; fijarlo sólo dentro de `interceptor_rp` se
+	pierde en la siguiente petición.
+	"""
+	import base64
+
+	from red_pill.mcp_backend import IdentityMiddleware
+	from red_pill.utils import pulse
+
+	visto: list[str | None] = []
+
+	async def app(scope, receive, send):
+		visto.append(pulse.get_current_session())
+
+	header = base64.b64encode(json.dumps({"originator": "opencode:ses_x", "ambiguous": False}).encode())
+	await IdentityMiddleware(app)({"type": "http", "headers": [(b"x-redpill-proxy", header)]}, None, None)
+	assert visto == ["ses_x"]
+	assert pulse.get_current_session() is None
+
+	header_ambigua = base64.b64encode(json.dumps({"originator": "opencode:ses_x", "ambiguous": True}).encode())
+	await IdentityMiddleware(app)({"type": "http", "headers": [(b"x-redpill-proxy", header_ambigua)]}, None, None)
+	assert visto[-1] is None
+
+
 def _git_repo(path: Path, branch: str) -> Path:
 	"""Repo git de verdad en `path` (los tests de identidad usan `git` real)."""
 	path.mkdir(parents=True, exist_ok=True)

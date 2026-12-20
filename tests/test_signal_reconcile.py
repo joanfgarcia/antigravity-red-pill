@@ -34,31 +34,34 @@ def _round(emitted=(), preserved=(), verdict=VERDICT_OK, complete=True):
 	return r
 
 
+REPORT_ONLY = {"report_only": True}  # modo informe explícito: no depende del YAML vivo
+
+
 class TestReportOnly:
 	def test_primera_ausencia_no_evapora(self, tmp_path):
 		mem = FakeMemory([_signal("signal_hung_service_failure")])
-		report = reconcile(_round(), mem, state_dir=tmp_path)
+		report = reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
 		assert report["absent"] == ["signal_hung_service_failure"]
 		assert report["would_evaporate"] == []
 		assert mem.evaporated == []
 
 	def test_segunda_ausencia_marca_pero_no_borra(self, tmp_path):
 		mem = FakeMemory([_signal("signal_hung_service_failure")])
-		reconcile(_round(), mem, state_dir=tmp_path)
-		report = reconcile(_round(), mem, state_dir=tmp_path)
+		reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
+		report = reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
 		assert report["would_evaporate"] == ["signal_hung_service_failure"]
 		assert mem.evaporated == []  # report-only
 
 	def test_emitida_resetea_la_cuenta(self, tmp_path):
 		mem = FakeMemory([_signal("signal_hung_service_failure")])
-		reconcile(_round(), mem, state_dir=tmp_path)
-		reconcile(_round(emitted=["signal_hung_service_failure"]), mem, state_dir=tmp_path)
-		report = reconcile(_round(), mem, state_dir=tmp_path)
+		reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
+		reconcile(_round(emitted=["signal_hung_service_failure"]), mem, policy=REPORT_ONLY, state_dir=tmp_path)
+		report = reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
 		assert report["would_evaporate"] == []
 
 	def test_artefacto_persistido(self, tmp_path):
 		mem = FakeMemory([_signal("signal_hung_service_failure")])
-		reconcile(_round(), mem, state_dir=tmp_path)
+		reconcile(_round(), mem, policy=REPORT_ONLY, state_dir=tmp_path)
 		assert (tmp_path / "auditor_round.json").exists()
 		assert (tmp_path / "signal_absences.json").exists()
 
@@ -133,6 +136,7 @@ class TestConfig:
 		policy = load_catalog(force=True).reconcile_policy()
 		assert policy["absences"] == 2
 		assert policy["grace_hours"] == 24
+		assert policy["report_only"] is False  # P1 activado (2026-12-20)
 		assert Path("configs/signals/signal_profiles.yaml").exists()
 
 

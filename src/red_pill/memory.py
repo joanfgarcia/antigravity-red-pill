@@ -24,7 +24,7 @@ from red_pill.utils.affect import (
 )
 from red_pill.utils.emotion import get_chroma_for_emotion, get_emotion, get_emotions
 from red_pill.utils.fragmentation import synaptic_split
-from red_pill.utils.pulse import record_interaction
+from red_pill.utils.pulse import get_current_session, record_interaction
 
 # Backward compatibility alias for tests
 synaptic_split = synaptic_split
@@ -228,10 +228,7 @@ class MemoryManager:
 			# morían como `escritura_rechazada` sin poder saber qué firma saltó).
 			gate_reason = is_garbage_reason(text)
 			if gate_reason:
-				logger.warning(
-					f"[QUALITY_GATE] Rejected engram for '{collection}': {gate_reason} "
-					f"({len(text)} chars, {len(text.split())} words)."
-				)
+				logger.warning(f"[QUALITY_GATE] Rejected engram for '{collection}': {gate_reason} ({len(text)} chars, {len(text.split())} words).")
 				return ""
 
 		# SEC-001 & SEC-008: Validation via Pydantic schema
@@ -240,7 +237,8 @@ class MemoryManager:
 			metadata.pop(key, None)
 
 		# v5.4.0: Temporal Pulse Detection
-		pulse = record_interaction()
+		# Usa el session_id del contexto actual si no se pasa explícitamente.
+		pulse = record_interaction(session_id=get_current_session())
 		metadata["pulse_status"] = pulse["status"]
 		metadata["pulse_delta"] = pulse["delta_seconds"]
 
@@ -485,12 +483,14 @@ class MemoryManager:
 		# Si el reloj no es fiable (`None`), no se escribe contador: un 0 falso
 		# marcaría el recuerdo recién usado como el más viejo posible (R3-C-02).
 		_active_epoch = None
+		_active_clock = None
 		try:
-			from red_pill.metabolism.forgetting import active_day_clock
+			from red_pill.metabolism.forgetting import active_clock_name, active_day_clock
 
 			_clock = active_day_clock()
 			if _clock:
 				_active_epoch = int(_clock.get("epoch") or 0)
+				_active_clock = active_clock_name()
 		except Exception:
 			_active_epoch = None
 
@@ -533,6 +533,9 @@ class MemoryManager:
 						if _active_epoch is not None and _active_epoch > 0:
 							p.payload["active_days_at_recall"] = _active_epoch
 							reinforced_updates["active_days_at_recall"] = _active_epoch
+							if _active_clock:
+								p.payload["active_days_clock"] = _active_clock
+								reinforced_updates["active_days_clock"] = _active_clock
 						# RFC-OLV-001 D-21: `last_reinforced_at` era una copia literal de
 						# `last_recalled_at` y su único lector era el demote retirado.
 
@@ -2000,10 +2003,7 @@ class MemoryManager:
 			# Un diagnóstico NUEVO no hereda la edad del anterior: si el error
 			# cambió, el reloj vuelve a cero (D-03, 1-dic).
 			fp_changed = bool(
-				reset_age_on_new_diagnosis
-				and diagnosis_hash
-				and previous.get("diagnosis_hash")
-				and diagnosis_hash != previous.get("diagnosis_hash")
+				reset_age_on_new_diagnosis and diagnosis_hash and previous.get("diagnosis_hash") and diagnosis_hash != previous.get("diagnosis_hash")
 			)
 			# `restore_*`: una señal que vuelve dentro de la ventana de gracia
 			# (RFC-OBS-005 §4.4) recupera su edad y su acuse; sin esto, evaporar y

@@ -163,6 +163,13 @@ async def test_purge_gate_cap_de_edad_purga_no_renderizados(tmp_path, monkeypatc
 	pid = mem.record_interaction_pair("viejo sin render", "r", originator="opencode", session_id="ses_sin_render")
 	mem.client.set_payload("interaction_memories", payload={"timestamp": int(time.time()) - 10 * 86400}, points=[pid])
 
+	from red_pill.swarm.agents.janitor_plugins import interaction_ttl as ttl_mod
+
+	now = time.time()
+	days = [now - (39 - i) * 86400 for i in range(40)]
+	monkeypatch.setattr(
+		ttl_mod, "_read_buffer_day_clock", lambda plugin_cfg=None: {"clock": "agent", "epoch": len(days), "days": days, "started_epoch": len(days)}
+	)
 	monkeypatch.setattr(cfgmod, "SW_PURGE_GATE_ENABLED", True, raising=False)
 	monkeypatch.setattr(cfgmod, "INTERACTION_MAX_AGE_DAYS", 1, raising=False)
 	result = await InteractionTTLPlugin().execute(FakeJanitor(), {}, memory_manager=mem)

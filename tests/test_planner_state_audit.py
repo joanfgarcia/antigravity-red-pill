@@ -452,3 +452,30 @@ def test_plan_closed_sin_evidencia_sigue_siendo_bandera(tmp_path):
 	desk = _desk_doc(tmp_path, "plan", "closed")
 	kinds = {p["kind"] for p in m.audit(desk, [repo], max_commits=10)[0]["proposals"]}
 	assert "unverified-closed" in kinds
+
+
+def test_id_dentro_de_otro_id_no_es_evidencia(tmp_path):
+	"""`OBS-004` no casa dentro de `JOBS-004` (subcadena del `--grep`): el
+	trabajo de otro id no puede promover un `draft` ni crearle una mención."""
+	m = _load()
+	repo = _git_repo(tmp_path, "JOBS-004")
+	(repo / "JOBS-004.md").write_text("x", encoding="utf-8")
+	subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, text=True)
+	subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "docs: JOBS-004"], check=True, capture_output=True, text=True)
+	desk = _desk_with_rfc(tmp_path, "OBS-004", "draft")
+	assert m.audit(desk, [repo], max_commits=10) == []
+
+
+def test_id_suelto_entre_parentesis_si_es_evidencia(tmp_path):
+	"""El id como token suelto (rodeado de no alfanumérico) sí cuenta."""
+	m = _load()
+	repo = _git_repo(tmp_path, "JOBS-004")
+	subprocess.run(
+		["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "feat(cli): lista legible (JOBS-004)"],
+		check=True,
+		capture_output=True,
+		text=True,
+	)
+	desk = _desk_with_rfc(tmp_path, "JOBS-004", "draft")
+	kinds = {p["kind"] for p in m.audit(desk, [repo], max_commits=10)[0]["proposals"]}
+	assert "stale-status" in kinds

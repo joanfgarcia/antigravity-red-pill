@@ -44,15 +44,16 @@ def _load_legacy(memory):
 	return out
 
 
-def _load_legacy_with_sessions(memory) -> list:
+def _load_legacy_with_sessions(memory, registry=None) -> list:
 	"""Como `_load_legacy`, pero también los que tienen `session_id` sin renderizar.
 
 	Son turnos de fuentes que ya no los sirven (p. ej. sesiones `pi` que su store
 	no descubre). Se rescatan con su id real, marcados como reconstruidos.
 	"""
-	from red_pill.memento.registry import MementoRegistry
+	from red_pill.memento.registry import MementoRegistry, registry_session_aliases
 
-	rendered = {k.split(":", 1)[1] if ":" in k else k for s in MementoRegistry().state["registry"].values() for k in s}
+	registry = registry or MementoRegistry()
+	rendered = registry_session_aliases(registry.state)
 	points, _ = memory.client.scroll("interaction_memories", limit=2000, with_payload=True)
 	out = []
 	for point in points:
@@ -72,7 +73,9 @@ def _session_for(ts: float) -> str:
 	return f"legacy-{datetime.fromtimestamp(ts, tz=timezone.utc).strftime('%Y-%m-%d')}"
 
 
-def rescue(*, dry_run: bool = False, include_sessions: bool = False, memory=None, memento_root: Path | None = None, registry_path: Path | None = None) -> dict:
+def rescue(
+	*, dry_run: bool = False, include_sessions: bool = False, memory=None, memento_root: Path | None = None, registry_path: Path | None = None
+) -> dict:
 	from red_pill.memento import get_memento_root
 	from red_pill.memento.registry import MementoRegistry
 	from red_pill.memento.render import render_session, write_session
@@ -84,7 +87,7 @@ def rescue(*, dry_run: bool = False, include_sessions: bool = False, memory=None
 	root = Path(memento_root or get_memento_root())
 	registry = MementoRegistry(path=registry_path) if registry_path else MementoRegistry()
 
-	legacy = _load_legacy_with_sessions(memory) if include_sessions else _load_legacy(memory)
+	legacy = _load_legacy_with_sessions(memory, registry=registry) if include_sessions else _load_legacy(memory)
 	groups: dict[str, list] = defaultdict(list)
 	for point, payload, meta, sid in legacy:
 		ts = float(payload.get("timestamp") or 0) or time.time()
@@ -93,7 +96,7 @@ def rescue(*, dry_run: bool = False, include_sessions: bool = False, memory=None
 	report = {"dry_run": dry_run, "points": len(legacy), "sessions": [], "written": 0, "skipped": 0}
 	for session_id in sorted(groups):
 		items = groups[session_id]
-		again = registry.is_rendered(session_id, sources=[SOURCE])
+		again = registry.is_rendered(session_id)
 		report["sessions"].append({"session_id": session_id, "points": len(items), "already": again})
 		if dry_run:
 			continue

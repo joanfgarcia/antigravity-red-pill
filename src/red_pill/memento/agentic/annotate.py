@@ -757,7 +757,9 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 	from red_pill.memento.agentic.fragments import work_units as _work_units
 
 	_ahora = {u.key: "sha256:" + hashlib.sha256(str(u.content).encode("utf-8")).hexdigest() for u in _work_units(root / dir_rel)}
-	_map_uh = {str(k): v for k, v in (mapa.get("unit_hashes") or {}).items()}
+	_reconstruido = "unit_hashes_prev" in mapa
+	_fuente_uh = mapa.get("unit_hashes_prev") if _reconstruido else mapa.get("unit_hashes")
+	_map_uh = {str(k): v for k, v in (_fuente_uh or {}).items()}
 	de_otro = []
 	for pid, d in found.items():
 		_part_uh = {str(k): v for k, v in (d.get("unit_hashes") or {}).items()}
@@ -766,9 +768,11 @@ def close_blockers(root: Path, dir_rel: str) -> Dict[str, Any]:
 			# contrato real (D-02). El mapa (`cycles.json`) es una foto que puede
 			# quedar rancia tras un re-render; solo sirve de respaldo para partes
 			# antiguas sin `unit_hashes` (2026-12-14: el mapa viejo bloqueaba el
-			# cierre de una parte ya re-anotada con el material nuevo).
+			# cierre de una parte ya re-anotada con el material nuevo). Tras un
+			# rebuild (`unit_hashes_prev`) la foto es la del mapa anterior: una
+			# parte legacy sin ref válido no prueba que su material siga igual.
 			ref = _part_uh.get(str(unit)) or _map_uh.get(str(unit))
-			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref):
+			if str(unit) not in _ahora or (ref and _ahora[str(unit)] != ref) or (not ref and _reconstruido):
 				de_otro.append(pid)
 				break
 	if not missing and not mismatch:

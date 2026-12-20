@@ -198,3 +198,15 @@ def test_cierra_con_prompts_mezclados_y_deja_la_procedencia(tmp_path):
 	assert meta["notas"] == 2
 	assert meta["annotate_prompt_versions"] == ["p1:viejita", "p1:x"]
 	assert meta["annotate_prompt_version"] == runtime.annotate_prompt_version()
+
+
+def test_cierre_bloquea_parte_legacy_tras_reconstruir_el_mapa(tmp_path):
+	"""Tras un rebuild (`unit_hashes_prev`), una parte sin `unit_hashes` propios
+	no se puede validar contra el mapa fresco: debe re-anotarse, no cerrar."""
+	root = _sesion(tmp_path)
+	cj = root / _DIR / "cycles.json"
+	mapa = json.loads(cj.read_text(encoding="utf-8"))
+	mapa["unit_hashes_prev"] = {k: "sha256:render-viejo" for k in (mapa.get("unit_hashes") or {})}
+	cj.write_text(json.dumps(mapa), encoding="utf-8")
+	with pytest.raises(RuntimeError, match="partes de otro render"):
+		close_from_parts(root, _DIR, "opencode:ses_x", "opencode")

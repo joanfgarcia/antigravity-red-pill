@@ -299,3 +299,22 @@ def test_el_puente_conserva_project_dir_de_la_misma_sesion(monkeypatch, tmp_path
 	# El que manda el hook gana.
 	routes._write_bridge("claude-code", "s2", str(ws), "/p/dos")
 	assert json.loads(bridge.read_text(encoding="utf-8"))["project_dir"] == "/p/dos"
+
+
+@pytest.mark.asyncio
+async def test_light_registra_session_id_en_pulse(monkeypatch, tmp_path):
+	"""El hook es quien conoce la sesión en cada turno: el heartbeat debe quedar
+	anclado a ESA sesión, no heredar la de otra (el queue worker escribe con
+	session_id=None y conserva el persistido)."""
+	heartbeat = tmp_path / "pulse.json"
+	heartbeat.write_text(
+		json.dumps({"last_interaction": time.time() - 60, "session_start": time.time() - 86400, "session_id": "ses_old"}),
+		encoding="utf-8",
+	)
+	monkeypatch.setattr("red_pill.utils.pulse.HEARTBEAT_FILE", str(heartbeat))
+	await routes.handle_context(
+		{"session_id": "ses_nueva", "harness": "opencode", "need": "light", "turn": 1, "model": "m"}
+	)
+	data = json.loads(heartbeat.read_text(encoding="utf-8"))
+	assert data["session_id"] == "ses_nueva"
+	assert data["session_start"] == data["last_interaction"]

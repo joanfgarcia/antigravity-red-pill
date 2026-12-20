@@ -1,0 +1,13 @@
+# MEM-015 S-06 — barrido completo de reascensión de las notas selladas ausentes
+# tras sellar de forma determinista los títulos legacy (title_version).
+# Reasciende con el mismo point_id determinista (idempotente); sin LLM (solo
+# embeddings + Qdrant). Presupuesto explícito para el hueco medido (9.296 notas
+# en 626 sesiones, 18-dic-2026); los dual_route_none siguen fuera por calidad.
+source: script_job
+priority: 5
+title: "Memento S-06: barrido de reascensión (títulos legacy sellados)"
+description: "Reasciende las ~9.296 notas selladas sin punto vivo tras sellar los títulos legacy."
+help: "Ejecuta scripts/memento_ascend.py --reascend-missing --budget 9500 (idempotente, mismo point_id)."
+control:
+  max_step_minutes: 240
+step_command: [".venv/bin/python", "scripts/memento_ascend.py", "--reascend-missing", "--budget", "9500"]

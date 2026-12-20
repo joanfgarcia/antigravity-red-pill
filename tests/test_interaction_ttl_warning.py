@@ -28,6 +28,19 @@ def config(monkeypatch):
 
 
 @pytest.fixture
+def clock(monkeypatch):
+	"""Reloj de días activos diario (40 días): la edad en días activos ≈ calendario."""
+	from red_pill.swarm.agents.janitor_plugins import interaction_ttl as ttl_mod
+
+	now = time.time()
+	days = [now - (39 - i) * 86400 for i in range(40)]
+	monkeypatch.setattr(
+		ttl_mod, "_read_buffer_day_clock", lambda plugin_cfg=None: {"clock": "agent", "epoch": len(days), "days": days, "started_epoch": len(days)}
+	)
+	return days
+
+
+@pytest.fixture
 def registry(monkeypatch):
 	"""Memento con una sola sesión rendereada: `ses_render`."""
 
@@ -60,18 +73,16 @@ def _seed(mm, days_old, session_id=None, originator="unknown"):
 
 def _run(mm, tmp_path):
 	janitor = MagicMock()
-	return asyncio.run(
-		InteractionTTLPlugin().execute(janitor, {}, memory_manager=mm, registry_path=str(tmp_path / "reg.json"))
-	), janitor
+	return asyncio.run(InteractionTTLPlugin().execute(janitor, {}, memory_manager=mm, registry_path=str(tmp_path / "reg.json"))), janitor
 
 
 class TestAvisoPrevio:
-	def test_avisa_de_lo_que_va_a_caducar(self, memory_manager, config, registry, tmp_path):
+	def test_avisa_de_lo_que_va_a_caducar(self, memory_manager, config, clock, registry, tmp_path):
 		_seed(memory_manager, 28, session_id=None, originator="unknown")
 		_run(memory_manager, tmp_path)
 		assert memory_manager.has_signal("interaction_expiring_soon") is True
 
-	def test_el_mensaje_desglosa_el_origen(self, memory_manager, config, registry, tmp_path):
+	def test_el_mensaje_desglosa_el_origen(self, memory_manager, config, clock, registry, tmp_path):
 		_seed(memory_manager, 28, session_id=None, originator="unknown")
 		_seed(memory_manager, 28, session_id=None, originator="pi:ses_abc")
 		_run(memory_manager, tmp_path)
@@ -82,17 +93,17 @@ class TestAvisoPrevio:
 				content = p.payload.get("content")
 		assert content and "pi 1" in content and "unknown 1" in content
 
-	def test_no_avisa_de_lo_ya_renderizado(self, memory_manager, config, registry, tmp_path):
+	def test_no_avisa_de_lo_ya_renderizado(self, memory_manager, config, clock, registry, tmp_path):
 		_seed(memory_manager, 28, session_id="ses_render", originator="opencode")
 		_run(memory_manager, tmp_path)
 		assert memory_manager.has_signal("interaction_expiring_soon") is False
 
-	def test_no_avisa_de_lo_reciente(self, memory_manager, config, registry, tmp_path):
+	def test_no_avisa_de_lo_reciente(self, memory_manager, config, clock, registry, tmp_path):
 		_seed(memory_manager, 1, session_id=None, originator="unknown")
 		_run(memory_manager, tmp_path)
 		assert memory_manager.has_signal("interaction_expiring_soon") is False
 
-	def test_apaga_el_aviso_cuando_ya_no_hay_riesgo(self, memory_manager, config, registry, tmp_path):
+	def test_apaga_el_aviso_cuando_ya_no_hay_riesgo(self, memory_manager, config, clock, registry, tmp_path):
 		_seed(memory_manager, 28, session_id=None, originator="unknown")
 		_run(memory_manager, tmp_path)
 		assert memory_manager.has_signal("interaction_expiring_soon") is True

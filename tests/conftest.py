@@ -310,6 +310,41 @@ def _stub_fastembed():
 _stub_fastembed()
 
 
+@pytest.fixture(autouse=True)
+def _memory_clock_operador_activo(monkeypatch, tmp_path_factory):
+	"""AD-201/204: relojes de actividad aislados por test con actividad diaria.
+
+	Los tests de retención usaban días de calendario; ahora los relojes de
+	`operator`, `agent` y `system` envejecen artefactos. Este fixture simula
+	actividad diaria (60 días activos hasta hoy) de los tres en un estado propio
+	del test, así la suite hermética conserva esas expectativas. Los tests que
+	prueban fail-closed/ausencia sobreescriben `_state_path` o los helpers.
+	"""
+	import time
+
+	from red_pill.core import activity_clocks as clocks
+
+	base = tmp_path_factory.mktemp("activity_clocks")
+	state_path = base / "activity_clocks.json"
+	legacy_path = base / "olvido_active_days.json"
+	monkeypatch.setattr(clocks, "_state_path", lambda: state_path)
+	monkeypatch.setattr(clocks, "_legacy_operator_path", lambda: legacy_path)
+	now = time.time()
+	today = clocks._day_start(now)
+	days = []
+	for i in range(59, -1, -1):
+		day = time.strftime("%Y-%m-%d", time.localtime(today - i * 86400.0))
+		days.append(time.mktime(time.strptime(day, "%Y-%m-%d")))
+	entry = {
+		"epoch": len(days),
+		"days": days,
+		"last_date": clocks._date_of(days[-1]),
+		"started_epoch": len(days),
+	}
+	state = {name: dict(entry) for name in clocks.ACTIVE_CLOCKS}
+	clocks._write_state(state)
+
+
 def pytest_collection_modifyitems(items):
 	"""Apply a default timeout and categorize integration tests."""
 	try:

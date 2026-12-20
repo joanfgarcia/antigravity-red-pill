@@ -63,9 +63,24 @@ class TestRescate:
 
 	def test_dry_run_no_escribe_nada(self, memory_manager, tmp_path):
 		_seed(memory_manager, "USER: a\n\nASSISTANT: b", time.time() - 40 * 86400)
-		report = rescue_mod.rescue(
-			dry_run=True, memory=memory_manager, memento_root=tmp_path / "memento", registry_path=tmp_path / "reg.json"
-		)
+		report = rescue_mod.rescue(dry_run=True, memory=memory_manager, memento_root=tmp_path / "memento", registry_path=tmp_path / "reg.json")
 		assert report["points"] == 1 and report["written"] == 0
 		assert not (tmp_path / "memento").exists()
 		assert not (tmp_path / "reg.json").exists()
+
+	def test_include_sessions_respeta_clave_compuesta_pi(self, memory_manager, tmp_path):
+		"""Una sesión `pi` con clave compuesta `pi:<cwd>/<ts>_<uuid>` ya está renderizada."""
+		from red_pill.memento.registry import MementoRegistry
+
+		sid = "01a20a45-d431-72d0-b062-477832d63a7f"
+		_seed(memory_manager, "USER: a\n\nASSISTANT: b", time.time() - 40 * 86400, session_id=sid)
+		reg = MementoRegistry(path=tmp_path / "reg.json")
+		reg.upsert("pi", f"pi:--home-joan-Documents-IA-sharing--/2026-11-23T10-00-00-000Z_{sid}", {"dir": "2026-11/pi/x"})
+		reg.save()
+		report = rescue_mod.rescue(
+			include_sessions=True,
+			memory=memory_manager,
+			memento_root=tmp_path / "memento",
+			registry_path=tmp_path / "reg.json",
+		)
+		assert report["points"] == 0 and report["written"] == 0

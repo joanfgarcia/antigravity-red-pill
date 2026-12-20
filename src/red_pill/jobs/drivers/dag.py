@@ -310,3 +310,6 @@ class DagJobDriver(DagScheduleMixin, DagExecMixin, DagFanoutMixin, ResumableJobD
 		workdir = self._workdir(payload)
 		if not workdir.is_dir():
 			raise JobDeferred(f"workspace {workdir} no disponible")
+		state = self._gpu_lease_enter(payload)
+		if state is not None:
+			self._gpu_admission_and_unload(payload, state)

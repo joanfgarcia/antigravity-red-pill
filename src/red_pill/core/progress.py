@@ -140,6 +140,20 @@ def job_progress_age_s(job_id: str) -> Optional[float]:
 		return None
 
 
+def report_stage_progress_to(path: str | Path, **data: Any) -> None:
+	"""Publish fine progress to an explicit file path (same contract as the env var).
+
+	Útil para minions in-process (p.ej. las fases del sueño): reciben la ruta en
+	`kwargs["env"]["RP_PROGRESS_FILE"]` sin tocar `os.environ` del worker.
+	Best-effort atómico: la telemetría nunca rompe el trabajo.
+	"""
+	try:
+		data.setdefault("updated_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
+		atomic_write_text(Path(path), json.dumps(data, ensure_ascii=False))
+	except Exception:
+		pass
+
+
 def report_stage_progress(**data: Any) -> None:
 	"""Publish fine progress to `$RP_PROGRESS_FILE` (no-op if the channel is off).
 
@@ -149,11 +163,7 @@ def report_stage_progress(**data: Any) -> None:
 	path = os.environ.get(RP_PROGRESS_FILE)
 	if not path:
 		return
-	try:
-		data.setdefault("updated_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
-		atomic_write_text(Path(path), json.dumps(data, ensure_ascii=False))
-	except Exception:
-		pass
+	report_stage_progress_to(path, **data)
 
 
 def enable_stage_progress(env: Dict[str, str], job_id: str) -> Dict[str, str]:

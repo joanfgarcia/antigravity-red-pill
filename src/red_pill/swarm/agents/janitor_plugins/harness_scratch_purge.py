@@ -12,7 +12,7 @@ Guardas: no sigue symlinks y rechaza `/` y `$HOME`.
 import json
 import logging
 import shutil
-from datetime import datetime
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -43,13 +43,19 @@ class HarnessScratchPurgePlugin(JanitorPlugin):
 		return "harness_scratch_purge"
 
 	async def execute(self, janitor: Any, config_dict: dict, **kwargs) -> Dict[str, Any]:
+		from red_pill.core import activity_clocks as clocks
+
 		plugin_cfg = config_dict.get("plugins", {}).get(self.name, {})
 		days = float(plugin_cfg.get("days_to_keep", 14))
 		raw_paths = plugin_cfg.get("paths") or []
 		if isinstance(raw_paths, str):
 			raw_paths = [raw_paths]
 		paths: List[Path] = [Path(str(p)).expanduser() for p in raw_paths if str(p).strip()]
-		cutoff = datetime.now().timestamp() - (days * 86400)
+		# AD-204: scratch de arneses generado por el agente → reloj agent.
+		clock_name = clocks.resolve_agent_ops_clock(plugin_cfg.get("clock"))
+		cutoff = clocks.cutoff_for(clock_name, days, time.time())
+		if cutoff is None:
+			janitor.log("[Janitor] harness_scratch_purge: sin reloj agent suficiente; purga omitida (fail-closed).")
 
 		janitor.log(f"[Janitor] Running harness_scratch_purge (retention={days}d, paths={len(paths)})...")
 
@@ -72,7 +78,7 @@ class HarnessScratchPurgePlugin(JanitorPlugin):
 			for entry in entries:
 				scanned += 1
 				try:
-					if entry.stat().st_mtime >= cutoff:
+					if cutoff is None or entry.stat().st_mtime >= cutoff:
 						continue
 					size = _size(entry)
 					_delete(entry)

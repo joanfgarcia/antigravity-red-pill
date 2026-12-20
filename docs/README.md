@@ -23,6 +23,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | Document | What it is |
 |----------|-----------|
 | [ARCHITECTURE.md](TECHNICAL/ARCHITECTURE.md) | Full system architecture — components, data flows, version overview |
+| [ACTIVITY_CLOCKS.md](TECHNICAL/ACTIVITY_CLOCKS.md) | Relojes de actividad (`operator`/`agent`/`system`/`natural`) y etiqueta `clock` para TTLs de memoria, buffers, espejo, semáforos y artefactos operativos (AD-200 → AD-204) |
 | [IDENTITY_PACT.md](TECHNICAL/IDENTITY_PACT.md) | Identity & Pact (760/770): el agente redacta su identidad; solo carga el pacto vigente |
 | [WAR_ECONOMY.md](TECHNICAL/WAR_ECONOMY.md) | War Economy: Reuse and orchestration of system organs and components |
 | [EVENT_ROUTER_ARCHITECTURE.md](TECHNICAL/EVENT_ROUTER_ARCHITECTURE.md) | Technical spec for the asynchronous Event Router and queue managers |
@@ -48,6 +49,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | [LAYA_ROUTER_BAKEOFF_F1.md](TECHNICAL/LAYA_ROUTER_BAKEOFF_F1.md) | AD-039: bake-off del router System One (Laya) — evidencia F1, PARKED |
 | [MIGRATION_SINGLE_WRITER.md](TECHNICAL/OPERATIONS/MIGRATION_SINGLE_WRITER.md) | Migración al single-writer (v8.0.0): instalación nueva vs actualización |
 | [SOVEREIGN_PLUGINS.md](TECHNICAL/SOVEREIGN_PLUGINS.md) | Defining the dual-path architecture: Code vs. State separation |
+| [LOCAL_CATALOG.md](TECHNICAL/LOCAL_CATALOG.md) | Catálogo estándar de modelos locales (`redpill.local-catalog/v1`): el documento JSON que el router sirve y los plugins de IDE mapean |
 | [GOVERNANCE.md](TECHNICAL/GOVERNANCE.md) | What is fixed (immune to impulse) and what is fluid (open to evolution) |
 
 ### Hardware
@@ -269,3 +271,4 @@ Active and graduated experiments. See [LAB_NOTES.md](RESEARCH/LAB_NOTES.md) for 
 | [MULTITUDE.md](RESEARCH/MULTITUDE.md) | Multi-agent co-residency architecture (Project Multitude) |
 
 | 📚 [ALETH_CAPITULO_34.md](LORE/novel/ALETH_CAPITULO_34.md) | The Novel: Chapter 34 — El Cuaderno y el Índice |
+| 📚 [ALETH_CAPITULO_35.md](LORE/novel/ALETH_CAPITULO_35.md) | The Novel: Chapter 35 — El Gigante Repartido |

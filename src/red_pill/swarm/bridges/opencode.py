@@ -31,11 +31,13 @@ unchanged.
 
 Requirements:
 - opencode CLI installed and configured (~/.config/opencode/).
-- The `opencode` binary must be resolvable from the CALLING process. Service
+- The `opencode` CLI must be resolvable from the CALLING process. Service
 	managers run with a minimal PATH: on Linux add the install dir to
 	`Environment="PATH=..."` in ~/.config/systemd/user/*.service (equivalent:
 	launchd plist on macOS, Task Scheduler env on Windows). The bridge also
-	honours OPENCODE_BIN and probes ~/.opencode/bin as a last resort.
+	honours OPENCODE_BIN and resolves the CLI via `core.paths.find_harness_binary`
+	(preferring `~/.opencode/bin/opencode` and `/usr/share/opencode/opencode-cli`
+	over the desktop GUI `/usr/bin/opencode` introduced in 2.6.3).
 """
 
 from __future__ import annotations
@@ -43,7 +45,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -166,19 +167,16 @@ def read_session_usage(session_id: str, db_path: Optional[Path | str] = None) ->
 
 
 def _resolve_opencode_bin() -> Optional[str]:
-	"""Resolve the opencode CLI: env override → PATH → well-known install dir.
+	"""Resolve the opencode CLI via the canonical resolver in `core.paths`.
 
-	Service managers (systemd user units, launchd, Task Scheduler) run with a
-	minimal PATH that rarely includes user-local bin dirs, so probe the
-	standard install location as a last resort.
+	Honours ``OPENCODE_BIN`` and prefers the CLI over the desktop GUI: the
+	2.6.3 `.deb` ships the GUI at `/usr/bin/opencode` and the CLI at
+	`/usr/share/opencode/opencode-cli`; `run --format json` only works with
+	the latter (or `~/.opencode/bin/opencode`, updated by the TUI installer).
 	"""
-	if env_path := os.environ.get("OPENCODE_BIN"):
-		return env_path
-	if found := shutil.which(OPENCODE_BIN):
-		return found
-	exe = "opencode.exe" if os.name == "nt" else OPENCODE_BIN
-	candidate = Path.home() / ".opencode" / "bin" / exe
-	return str(candidate) if candidate.is_file() else None
+	from red_pill.core.paths import find_harness_binary
+
+	return find_harness_binary("opencode") or None
 
 
 def _stream_text(value: Any) -> str:

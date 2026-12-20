@@ -178,10 +178,22 @@ class TestFactory:
 
 		with (
 			patch("shutil.which", return_value=None),
+			patch("red_pill.core.paths.find_harness_binary", return_value=None),
 			patch("red_pill.plugins.antigravity_ide.grpc_bridge.GrpcBridge") as MG,
 		):
 			create_bridge("auto")
 		MG.assert_called_once()
+
+	def test_create_bridge_auto_prefers_opencode_when_no_agy(self):
+		from red_pill.swarm.bridges import create_bridge
+
+		with (
+			patch("shutil.which", return_value=None),
+			patch("red_pill.core.paths.find_harness_binary", return_value="/usr/bin/opencode"),
+			patch("red_pill.swarm.bridges.opencode.OpenCodeBridge") as MO,
+		):
+			create_bridge("auto")
+		MO.assert_called_once()
 
 	def test_create_extraction_bridge_is_grpc(self):
 		from red_pill.swarm.bridges import create_extraction_bridge

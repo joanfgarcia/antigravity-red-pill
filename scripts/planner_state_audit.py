@@ -94,6 +94,30 @@ def _token_candidates(token: str) -> list[str]:
 	return out
 
 
+def _token_pattern(token: str) -> str:
+	"""Patrón ERE del id como token suelto (bordes no alfanuméricos).
+
+	Un `--grep` o un pathspec pelados son subcadena: `OBS-004` casaba dentro de
+	`JOBS-004` y convertía una mención de otro id en evidencia de trabajo
+	(falso `stale-status` medido el 2026-12-20). Un id suelto no lleva otro
+	alfanumérico pegado a ninguno de los dos lados.
+	"""
+	esc = re.escape(token)
+	return rf"(^|[^A-Za-z0-9]){esc}([^A-Za-z0-9]|$)"
+
+
+def _has_token(text: str, token: str) -> bool:
+	"""`token` aparece como id suelto en `text` (no dentro de otro id)."""
+	if not token or not text:
+		return False
+	return re.search(_token_pattern(token), text, re.IGNORECASE) is not None
+
+
+def _has_path_token(path: str, token: str) -> bool:
+	"""Como `_has_token` pero tolerando `-`/`_` como separadores (paths de fichero)."""
+	return _has_token(path.replace("_", "-"), token.replace("_", "-"))
+
+
 def _git(repo: Path, *args: str) -> list[str]:
 	try:
 		out = subprocess.run(
@@ -271,14 +295,14 @@ def _commit_matches(repo: Path, token: str, max_commits: int, *, merges: bool = 
 	falsos, tres a la vez por el mismo par de commits). El cuerpo se devuelve
 	aparte como *mención*: un indicio que se enseña, no una prueba que decida.
 	"""
-	args = ["log", "--all", "-i", "--format=%h %s", f"--grep={token}", f"-n{max_commits}"]
+	args = ["log", "--all", "-i", "-E", "--format=%h %s", f"--grep={_token_pattern(token)}", f"-n{max_commits}"]
 	if merges:
 		args.insert(2, "--merges")
 	announced: list[str] = []
 	mentioned: list[str] = []
 	for line in _git(repo, *args):
 		_, _, subject = line.partition(" ")
-		(announced if token.casefold() in subject.casefold() else mentioned).append(line)
+		(announced if _has_token(subject, token) else mentioned).append(line)
 	return announced, mentioned
 
 
@@ -314,14 +338,14 @@ def _evidence_exact(repos: list[Path], token: str, max_commits: int) -> dict:
 	files: list[str] = []
 	mentions: list[str] = []
 	for repo in repos:
-		branches += [f"{repo.name}:{b}" for b in _git(repo, "branch", "-a", "--list", f"*{token}*")]
+		branches += [f"{repo.name}:{b}" for b in _git(repo, "branch", "-a", "--list", f"*{token}*") if _has_token(b, token)]
 		announced, mentioned = _commit_matches(repo, token, max_commits)
 		commits += [f"{repo.name}:{c}" for c in announced]
 		mentions += [f"{repo.name}:{c}" for c in mentioned]
 		announced, mentioned = _commit_matches(repo, token, max_commits, merges=True)
 		merges += [f"{repo.name}:{c}" for c in announced]
 		mentions += [f"{repo.name}:{c}" for c in mentioned]
-		files += [f"{repo.name}:{p}" for p in _git(repo, "ls-files", _file_pattern(token))]
+		files += [f"{repo.name}:{p}" for p in _git(repo, "ls-files", _file_pattern(token)) if _has_path_token(p, token)]
 	return {"branches": branches, "commits": commits, "merges": merges, "files": files, "mentions": list(dict.fromkeys(mentions))}
 
 

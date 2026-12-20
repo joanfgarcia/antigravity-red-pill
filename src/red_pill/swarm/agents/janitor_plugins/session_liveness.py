@@ -26,12 +26,19 @@ class SessionLivenessPlugin(JanitorPlugin):
 
 		plugin_cfg = config_dict.get("plugins", {}).get(self.name, {})
 		ttl_h = int(plugin_cfg.get("ttl_h", getattr(cfg.get_config(), "SESSION_LIVENESS_TTL_H", 48)))
+		from red_pill.core import activity_clocks as clocks
+
+		# AD-204: latidos generados por el sistema → `SYSTEM_OPS_CLOCK` (system).
+		clock_name = clocks.resolve_system_ops_clock(plugin_cfg.get("clock"))
+		cutoff = clocks.cutoff_for(clock_name, ttl_h / 24.0, time.time())
+		if cutoff is None:
+			janitor.log("[Janitor] session_liveness: sin reloj system suficiente; purga omitida (fail-closed).")
+			return {"session_liveness_purged": 0, "skipped_clock": True}
 
 		live = get_sessions_live_dir(create=False)
 		if not live.is_dir():
 			return {"session_liveness_purged": 0}
 
-		cutoff = time.time() - ttl_h * 3600
 		purged = 0
 		for item in live.iterdir():
 			if not item.is_file() or parse_filename(item.name) is None:

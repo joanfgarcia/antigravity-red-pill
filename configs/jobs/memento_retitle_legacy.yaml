@@ -1,0 +1,14 @@
+# MEM-015 S-06 — retitula con Bonsai los 16 títulos legacy anti-patrón.
+# Sólo toca notas con title_version=legacy-annotate-v1 cuyo título no pasa
+# `titles._valid_title`; no re-titula el resto de la sesión. Idempotente.
+source: script_job
+priority: 6
+title: "Memento S-06: retitular 16 títulos legacy anti-patrón"
+description: "Pase de títulos (Bonsai 2-9B) sólo sobre los títulos legacy que caen en anti-patrones."
+help: "Ejecuta scripts/memento_retitle_invalid_legacy.py; después el barrido de reascensión S-06."
+llm:
+  task: titles
+  model: bonsai_2_9b
+control:
+  max_step_minutes: 20
+step_command: [".venv/bin/python", "scripts/memento_retitle_invalid_legacy.py"]

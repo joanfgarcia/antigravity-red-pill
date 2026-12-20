@@ -78,7 +78,8 @@ Cada flag se apaga en `config`/`.env` y se reinicia el servicio correspondiente:
 
 - `sw_solera_stale` — solera sin actualizar > 168h (¿drenaje/LLM parados?).
 - `sw_hub_coverage` (status) — cobertura de hubs por colección.
-- `interaction_unrendered_purged` — turnos sin renderizar purgados por el tope de edad (chronicle atrasado).
+- `interaction_unrendered_purged` — turnos sin renderizar purgados por el tope de días activos (chronicle atrasado).
+- `interaction_expiring_soon` — aviso previo en días activos (`INTERACTION_WARN_BEFORE_DAYS`) de turnos sin renderizar a punto de caducar.
 - `jobs_frustrated` / `task_failure` — ya existentes.
 
 ## 5. Recalibración de curaduría (recurrente)

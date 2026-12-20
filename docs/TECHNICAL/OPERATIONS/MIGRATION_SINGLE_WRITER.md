@@ -31,7 +31,7 @@ Pasos que ejecuta:
 2. **Staging**: lo que quede en `staging/` se **archiva** en
    `staging/_migrated_<ts>/` (nunca se borra).
 3. **Buffer**: `interaction_memories` más viejo que `INTERACTION_MAX_AGE_DAYS`
-   (30d) se trima.
+   (30 días activos) se trima.
 4. **Marca**: escribe `state/single_writer_migrated.json` (idempotencia).
 
 Es **idempotente**: si la marca existe, no hace nada (salvo `--force`).

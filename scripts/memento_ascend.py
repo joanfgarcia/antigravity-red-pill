@@ -30,6 +30,8 @@ USO
 	uv run python scripts/memento_ascend.py --replace-legacy             # sustituye + asciende
 	uv run python scripts/memento_ascend.py --reconcile                  # asciende + limpia huérfanos
 	uv run python scripts/memento_ascend.py --reconcile-only             # solo limpia huérfanos (etapa nocturna)
+	uv run python scripts/memento_ascend.py --reascend-missing --dry-run # notas selladas sin punto vivo (MEM-015 S-02)
+	uv run python scripts/memento_ascend.py --reascend-missing --budget 25
 	Job: configs/jobs/memento_ascend_post_rebuild.yaml · etapa `memento-reconcile` del chronicle
 """
 
@@ -188,9 +190,33 @@ def main() -> None:
 		action="store_true",
 		help="Solo la reconciliación de huérfanos: no asciende ni sustituye. Es la etapa nocturna tras annotate.",
 	)
+	parser.add_argument(
+		"--reascend-missing",
+		action="store_true",
+		help="Reasciende notas selladas (`ascended: true`) cuyo punto ya no está vivo en Qdrant. Respeta --dry-run.",
+	)
+	parser.add_argument("--budget", type=int, default=25, help="Presupuesto de reascensiones (default 25; D-M13 20-30).")
+	parser.add_argument(
+		"--include-refine",
+		action="store_true",
+		help="Incluye refine/ legacy de sesiones sin annotate en la reascensión.",
+	)
 	parser.add_argument("--root", default=None, help="Raíz Memento (default: la configurada).")
 	args = parser.parse_args()
 	root = get_memento_root() if not args.root else args.root
+	if args.reascend_missing:
+		from red_pill.memento.reascension import reascend_missing
+
+		stats = reascend_missing(
+			root,
+			MementoRegistry(),
+			dry_run=args.dry_run,
+			budget=args.budget,
+			include_refine=args.include_refine,
+		)
+		stats.pop("candidates", None)
+		print(json.dumps(stats, ensure_ascii=False, indent=2))
+		return
 	if args.reconcile_only:
 		# Solo limpieza de versiones muertas (E-97e9d2): el ascenso ya lo hace otra
 		# etapa y volver a recorrer el árbol aquí duplicaría coste sin cambiar nada.

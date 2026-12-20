@@ -25,6 +25,11 @@ progress:
 control:
   max_step_minutes: 30
 preflight:
+  # F0 (RFC-S04): el router local arbitra la GPU con lease exclusivo; la
+  # admisión mide VRAM/RAM y solo descarga Qwen4 si el job no cabe. Al acabar
+  # (también en fallo/defer) se libera el lease y el router restaura el modelo.
+  gpu_lease: true
+  vram_admission: true
   vram_unload: true
   min_free_vram_mb: 6000
   memory_max: 16G

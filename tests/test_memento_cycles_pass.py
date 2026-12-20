@@ -271,3 +271,22 @@ def test_refresh_map_reconstruye_si_el_prefijo_cambio(tmp_path, monkeypatch):
 	monkeypatch.setattr(cycles_pass, "_rebuild_map", lambda *a, **k: llamadas.append(a) or True)
 	assert cycles_pass.refresh_map(tmp_path, "opencode", "ses_x", _DIR) is True
 	assert llamadas
+
+
+def test_rebuild_map_guarda_la_foto_previa_para_partes_legacy(tmp_path, monkeypatch):
+	base = tmp_path / _DIR
+	base.mkdir(parents=True)
+	viejo = {"version": 2, "session": "opencode:ses_x", "unit_hashes": {"index": "sha256:viejo"}}
+	(base / "cycles.json").write_text(json.dumps(viejo), encoding="utf-8")
+	nuevo = {**viejo, "unit_hashes": {"index": "sha256:nuevo"}}
+
+	def fake_run(args, **k):
+		(base / "cycles.json").write_text(json.dumps(nuevo), encoding="utf-8")
+		return 0
+
+	monkeypatch.setattr(cycles_pass, "_run", fake_run)
+	assert cycles_pass._rebuild_map(tmp_path, "opencode", "ses_x", _DIR) is True
+	mapa = json.loads((base / "cycles.json").read_text(encoding="utf-8"))
+	assert mapa["unit_hashes"] == {"index": "sha256:nuevo"}
+	assert mapa["unit_hashes_prev"] == {"index": "sha256:viejo"}
+	assert list(base.glob("cycles.json.bak-delta-*"))

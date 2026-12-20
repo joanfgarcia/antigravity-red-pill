@@ -299,7 +299,7 @@ def _deploy_extension(pi_dir: str, seed: str, variables: dict, backup: bool) -> 
 
 def _remove(pi_dir: str, repo_root: str, args) -> int:
 	removed = 0
-	for ext_name in ("red-pill.ts", "red-pill-context.ts"):
+	for ext_name in ("red-pill.ts", "red-pill-context.ts", "redpill-local-catalog.ts"):
 		ext = os.path.join(pi_dir, "extensions", ext_name)
 		if os.path.exists(ext):
 			os.remove(ext)
@@ -359,16 +359,16 @@ def inject(args: argparse.Namespace) -> int:
 		if bundle is not None:
 			logger.info(f"skills a instalar: {bundle.skills}")
 			logger.info(f"biblioteca: {bundle.skills_library or '—'}")
-		logger.info(f"extensiones: red-pill.ts + red-pill-context.ts → {pi_dir}/extensions")
+		logger.info(f"extensiones: red-pill.ts + red-pill-context.ts + redpill-local-catalog.ts → {pi_dir}/extensions")
 		return 0
 
 	if getattr(args, "remove", False):
 		return _remove(pi_dir, repo_root, args)
 
 	changed = 0
-	# 1. Extensiones: captura/relay (`red-pill.ts`) e identidad por hook
-	#    (`red-pill-context.ts`, P4). Las dos, siempre: sin la segunda no hay identidad.
-	for ext_name in ("red-pill.ts", "red-pill-context.ts"):
+	# 1. Extensiones: captura/relay (`red-pill.ts`), identidad por hook
+	#    (`red-pill-context.ts`, P4) y catálogo local (`redpill-local-catalog.ts`).
+	for ext_name in ("red-pill.ts", "red-pill-context.ts", "redpill-local-catalog.ts"):
 		seed_ext = os.path.join(repo_root, "seeds", "pi", "extensions", ext_name)
 		if os.path.exists(seed_ext):
 			changed += _deploy_extension(pi_dir, seed_ext, variables, backup)

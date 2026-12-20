@@ -403,9 +403,7 @@ async def handle_search_memory_research(arguments: Dict[str, Any]):
 			oracle = OracleMinion()
 			if collections:
 				oracle.collections = collections
-			results = await GruOrchestrator().deploy_swarm(
-				query, [oracle], trace=False, synthesize=bool(arguments.get("synthesize", False))
-			)
+			results = await GruOrchestrator().deploy_swarm(query, [oracle], trace=False, synthesize=bool(arguments.get("synthesize", False)))
 			res = results[0]
 			content = render_report(res.result) if res.status == "success" else f"Research Failed: {res.error}"
 
@@ -590,6 +588,14 @@ async def handle_search_memento(arguments: Dict[str, Any]):
 	if not results:
 		return [types.TextContent(type="text", text=f"No Memento matches for '{arguments['query']}'.")]
 	root = get_memento_root()
+	# MEM-015 S-01: recuperación profunda desde Memento -> ledger por sesión.
+	try:
+		from red_pill.memento.deep_recall import record_hits
+
+		if getattr(cfg, "SW_DEEP_RECALL_LEDGER_ENABLED", True):
+			await asyncio.to_thread(record_hits, root, results, arguments["query"])
+	except Exception as exc:
+		logger.debug(f"[DEEP_RECALL] no se pudo registrar el ledger: {exc}")
 	lines = [f"{len(results)} Memento hit(s) for '{arguments['query']}' (root: {root}):"]
 	for r in results:
 		lines.append(f"- {r['path']}#l{r['line']} [{r['session_id']}] {r['snippet']}")
@@ -1358,6 +1364,7 @@ async def handle_set_inbound(arguments: Dict[str, Any]):
 
 # Tope de señales que enseña el lector oficial; por encima, se avisa del recorte.
 _MAX_VISIBLE_SIGNALS = 20
+
 
 @registry.register_action(
 	parent="metabolism_health_api",
@@ -2404,11 +2411,33 @@ async def handle_interceptor_rp(arguments: Dict[str, Any]):
 	prompt = arguments.get("user_prompt", "")
 	mode = arguments.get("mode", "full")
 
+	# El reloj es por sesión: `interceptor_rp` es el handshake de los arneses sin
+	# hook (Telegram, CLI, …). El proxy ya fija el session_id por petición en
+	# `IdentityMiddleware`; aquí sólo cubrimos el fallback directo y registramos
+	# la interacción con esa sesión para que el heartbeat tenga el id correcto.
+	from red_pill.utils.pulse import get_current_session, record_interaction, session_id_from_originator, set_current_session
+
+	session_id = session_id_from_originator(arguments.get("originator")) or session_id_from_originator(arguments.get("caller_leg"))
+	if session_id and not get_current_session():
+		set_current_session(session_id)
+	effective_session = get_current_session() or session_id
+	if effective_session:
+		try:
+			record_interaction(session_id=effective_session)
+		except Exception:  # noqa: BLE001 — el reloj no puede tumbar el interceptor
+			pass
+
 	if "[AUTONOMOUS AWAKENING]" not in prompt:
 		try:
 			activity_file = get_state_dir() / "last_user_activity.txt"
 			activity_file.parent.mkdir(parents=True, exist_ok=True)
 			activity_file.touch()
+			# AD-201: interacción no autónoma = día activo del Operador.
+			from red_pill.core.activity_clocks import is_operator_activity, record_day
+
+			originator = arguments.get("originator")
+			if not originator or is_operator_activity(originator):
+				record_day("operator")
 		except Exception as e:
 			logger.warning(f"Failed to touch last_user_activity.txt: {e}")
 

@@ -156,6 +156,7 @@ class RedPillConfig(BaseSettings):
 	# -----------------------------------------------------------------------
 	MLX_LM_URL: str = "http://127.0.0.1:8760/v1/chat/completions"
 	DUAL_BIND_PROXY_URL: str = "http://127.0.0.1:8760"  # Base URL of the dual-bind proxy (VRAM unload endpoint)
+	LOCAL_ROUTER_URL: str = "http://127.0.0.1:8780"  # Router local S-06/S-04: árbitro del lease de GPU y swap de modelos
 	LLM_GENERATE_TIMEOUT: int = 600  # Cota por llamada generate() al LLM local — un proxy mudo no puede congelar el sueño
 
 	# -----------------------------------------------------------------------
@@ -796,8 +797,8 @@ class RedPillConfig(BaseSettings):
 	# Default OFF: nada cambia hasta encender cada pieza por separado.
 	SW_AFFINITY_ENABLED: bool = False  # captura session_id+affinity (memory_queue → interaction_memories)
 	SW_PURGE_GATE_ENABLED: bool = False  # interaction_ttl purga solo sesiones ya renderizadas en Memento
-	INTERACTION_MAX_AGE_DAYS: int = 30  # tope duro: lo no renderizado más viejo se purga (con señal)
-	# Aviso previo a la purga: nunca soltar turnos en silencio (2026-11-02).
+	INTERACTION_MAX_AGE_DAYS: int = 30  # tope duro en días activos: lo no renderizado más viejo se purga (con señal)
+	# Aviso previo a la purga: nunca soltar turnos en silencio (2026-11-02); días activos.
 	INTERACTION_WARN_BEFORE_DAYS: int = 7
 	SW_DEDUP_ENABLED: bool = False  # dedup-at-ascension: un solo ganador por grupo (session_id, source_lines)
 	SW_HUBS_ENABLED: bool = False  # hub synthesis sobre engramas existentes (agrupa por sesión)
@@ -823,6 +824,8 @@ class RedPillConfig(BaseSettings):
 	# redactados y recortadas). Apagarlo no cambia el recall.
 	SW_RECALL_DEMAND_LOG_ENABLED: bool = True
 	SW_RECALL_DEMAND_MAX_CHARS: int = 240
+	# MEM-015 S-01: ledger deep_recall.log por sesión. Apagarlo no cambia el recall.
+	SW_DEEP_RECALL_LEDGER_ENABLED: bool = True
 	# ── Hub como índice recuperable (HUB-RECALL-001, D-13) ──
 	# Flags independientes, default OFF: con ellos OFF el ranking de recall es
 	# byte-idéntico al baseline. `hub_members`/`traverse` no cambian el ranking;
@@ -1126,6 +1129,44 @@ class RedPillConfig(BaseSettings):
 	# RFC-OLV-001 · la escalera del olvido. Una sola política de borrado, en
 	# días ACTIVOS (nunca calendario). off | dry_run (informe) | enforce.
 	SW_FORGETTING_LADDER_MODE: str = "off"
+	# AD-201: etiqueta de reloj para la memoria curada (sueño, Memento,
+	# engramas, olvido). operator por defecto: una ausencia del Operador no
+	# cobra edad y la memoria se acumula antes de purgarse.
+	# Valores: operator | agent | system | natural (o vacío/None).
+	MEMORY_CLOCK: str = "operator"
+	# AD-202: reloj de los buffers de interacción (`interaction_memories` y
+	# `memory_queue`). Sus datos los genera la interacción del agente (por su
+	# cuenta o con el Operador), así que por defecto envejecen con `agent`:
+	# solo cuentan días en que el agente trabajó. Parametrizable igual.
+	BUFFER_CLOCK: str = "agent"
+
+	# AD-203: el espejo canónico guarda turnos generados por la interacción del
+	# agente (por su cuenta o con el Operador) → `agent`. Parametrizable.
+	SESSION_MIRROR_CLOCK: str = "agent"
+	# AD-203: los semáforos de situación los deriva el metabolismo del sistema
+	# sin intervención del agente/operador → `system`. Parametrizable.
+	SITUATION_CLOCK: str = "system"
+	# AD-204: artefactos operativos generados por el sistema (logs, events.db,
+	# latidos de sesión) → `system`; generados por el agente (scratch, estado de
+	# turnos/resultados, logs de despertar) → `agent`. Override `clock` por plugin.
+	SYSTEM_OPS_CLOCK: str = "system"
+	AGENT_OPS_CLOCK: str = "agent"
+
+	@field_validator(
+		"MEMORY_CLOCK",
+		"BUFFER_CLOCK",
+		"SESSION_MIRROR_CLOCK",
+		"SITUATION_CLOCK",
+		"SYSTEM_OPS_CLOCK",
+		"AGENT_OPS_CLOCK",
+		mode="before",
+	)
+	@classmethod
+	def _validate_activity_clock(cls, v: Any) -> str:
+		from red_pill.core.activity_clocks import normalize_clock
+
+		return normalize_clock(v, strict=True)
+
 	# El reaper de ramas tiene su propio interruptor: decide sobre 86 ramas sin
 	# hojas (24 work + 62 social) y no debe ir atado al de las hojas.
 	SW_BRANCH_REAPER_MODE: str = "dry_run"

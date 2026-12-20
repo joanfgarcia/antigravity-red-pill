@@ -102,9 +102,13 @@ class ScriptJobDriver(ResumableJobDriver):
 
 		pre = payload.get("preflight") or {}
 
-		# Preferente: pedir al proxy dual-bind que vacíe la VRAM sin tumbar el
-		# servicio (recarga bajo demanda). Fallback histórico: parar unidades.
-		if pre.get("vram_unload"):
+		# F0 (RFC-S04): lease de GPU en el router + admisión por medida. Si el
+		# job declara `gpu_lease`, el unload/restauración va por el router; el
+		# proxy dual-bind queda solo para recetas legadas sin lease.
+		state = self._gpu_lease_enter(payload)
+		if state is not None:
+			self._gpu_admission_and_unload(payload, state)
+		elif pre.get("vram_unload"):
 			self._request_vram_unload(str(cfg.DUAL_BIND_PROXY_URL))
 
 		for service in pre.get("stop_services") or []:
@@ -128,7 +132,8 @@ class ScriptJobDriver(ResumableJobDriver):
 				raise JobDeferred(f"LLM local no responde (puerto {llm_port}) — se difiere hasta que la GPU/LLM se libere")
 
 	def teardown(self, payload: Dict[str, Any]) -> None:
-		"""Restaura servicios en TODAS las salidas (incluido el deferral nocturno)."""
+		"""Restaura servicios y libera el lease en TODAS las salidas (incluido el deferral)."""
+		self._gpu_lease_teardown(payload)
 		for service in (payload.get("teardown") or {}).get("restore_services") or []:
 			self._systemctl("start", service)
 
@@ -281,6 +286,8 @@ class ScriptJobDriver(ResumableJobDriver):
 		# Media: el env adaptado (RP_MEDIA_*) que dejó `validate_media_payload`. Va aparte porque el sanitizador
 		# de arriba borra los `RP_*`; aquí, tras él, sí llega al hijo (harness de imagen/audio).
 		env.update({str(k): str(v) for k, v in (payload.get("media_env") or {}).items()})
+		# Lease de GPU del job (F0): el hijo no debe tocar VRAM por su cuenta.
+		env.update(self._gpu_lease_env())
 		# AD-030: el bloque `llm:` del recipe → env RP_LLM_*.
 		try:
 			from red_pill.jobs.drivers.base import inject_llm_env

@@ -23,10 +23,12 @@ Salida: <out>/<modelo>_<fecha>_s<seed>.png
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -231,15 +233,85 @@ def _default_out() -> str:
 	return console_out_dir()
 
 
-def _unload_vram(base_url: str) -> None:
+# ── swap de GPU vía router local (RFC-S04 F0) ──────────────────────────────
+# En un job el swap lo gobierna el Job Manager con su lease (RP_GPU_LEASE_ID);
+# gen_cli no toca la VRAM. En CLI interactivo pide lease → unload → release al
+# router (127.0.0.1:8780), que restaura el modelo previo al liberar.
+
+_CLI_LEASE: dict = {"lease_id": None}
+
+
+def _local_router_url() -> str:
+	return (os.environ.get("REDPILL_LOCAL_ROUTER_URL") or os.environ.get("LOCAL_ROUTER_URL") or "http://127.0.0.1:8780").rstrip("/")
+
+
+def _router_json(method: str, path: str, payload: dict | None = None, timeout: float = 10.0) -> dict:
+	req = urllib.request.Request(
+		f"{_local_router_url()}{path}",
+		data=json.dumps(payload if payload is not None else {}).encode("utf-8"),
+		method=method,
+		headers={"Content-Type": "application/json", "Accept": "application/json"},
+	)
 	try:
-		req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/unload", method="POST")
-		with urllib.request.urlopen(req, timeout=5) as resp:
-			if resp.status == 200:
-				print("[gen] VRAM del LLM residente liberada.", file=sys.stderr)
-				time.sleep(2.0)
-	except Exception as e:  # noqa: BLE001 — no romper si el daemon no está
-		print(f"[gen] aviso: no se pudo pedir el unload ({e})", file=sys.stderr)
+		with urllib.request.urlopen(req, timeout=timeout) as resp:
+			raw = resp.read().decode("utf-8", "replace")
+	except urllib.error.HTTPError as exc:
+		body = exc.read().decode("utf-8", "replace")
+		try:
+			err = (json.loads(body) or {}).get("error") or {}
+			detail = f"{err.get('code') or exc.code}: {err.get('message') or body[:200]}"
+		except Exception:  # noqa: BLE001
+			detail = f"HTTP {exc.code}: {body[:200]}"
+		raise RuntimeError(detail) from None
+	except (urllib.error.URLError, OSError, TimeoutError) as exc:
+		raise RuntimeError(f"router local inalcanzable ({_local_router_url()}): {exc}") from None
+	try:
+		data = json.loads(raw)
+	except ValueError:
+		return {"ok": True, "_raw": raw}
+	return data if isinstance(data, dict) else {"ok": True, "_raw": data}
+
+
+def _release_cli_lease() -> None:
+	lease_id = _CLI_LEASE.get("lease_id")
+	if not lease_id:
+		return
+	_CLI_LEASE["lease_id"] = None
+	try:
+		data = _router_json("POST", "/admin/lease/release", {"lease_id": lease_id}, timeout=300)
+		if data.get("restored"):
+			print(f"[gen] modelo restaurado tras generar: {data['restored']}", file=sys.stderr)
+	except Exception as e:  # noqa: BLE001 — el watchdog del router recupera si falla
+		print(f"[gen] aviso: no se pudo liberar el lease {lease_id} ({e})", file=sys.stderr)
+
+
+atexit.register(_release_cli_lease)
+
+
+def _acquire_and_unload_cli() -> str | None:
+	"""(CLI interactivo) lease + unload por el router; el job lo hace por su cuenta."""
+	if os.environ.get("RP_GPU_LEASE_ID"):
+		print("[gen] swap gestionado por el job (RP_GPU_LEASE_ID); gen_cli no toca la VRAM.", file=sys.stderr)
+		return None
+	if _CLI_LEASE.get("lease_id"):
+		return _CLI_LEASE["lease_id"]
+	try:
+		lease = _router_json("POST", "/admin/lease", {"owner": "media-gen:cli", "purpose": "image generation"}, timeout=10)
+		lease_id = lease.get("lease_id")
+		if not lease_id:
+			raise RuntimeError("respuesta sin lease_id")
+		_CLI_LEASE["lease_id"] = lease_id
+		_router_json("POST", "/admin/unload", {"lease_id": lease_id}, timeout=120)
+		print(f"[gen] VRAM del LLM residente liberada (lease {lease_id}).", file=sys.stderr)
+		return lease_id
+	except Exception as e:  # noqa: BLE001
+		_CLI_LEASE["lease_id"] = None
+		raise SystemExit(f"[error] no se pudo preparar la GPU con el router local: {e}") from None
+
+
+def _unload_vram(base_url: str) -> None:
+	"""Compatibilidad: el unload ya no va a `base_url` (proxy 8760) sino al router."""
+	_acquire_and_unload_cli()
 
 
 def _model_available(prof: dict) -> tuple:
@@ -308,7 +380,7 @@ def _run_batch(args, config: dict, requests: list) -> int:
 	out_base = Path(args.out or general.get("out") or _default_out())
 	out_base.mkdir(parents=True, exist_ok=True)
 	if not args.no_unload and not args.dry_run:
-		_unload_vram(os.environ.get("DUAL_BIND_PROXY_URL") or "http://127.0.0.1:8760")
+		_acquire_and_unload_cli()
 
 	policy = os.environ.get("RP_MEDIA_COMPOSITION_POLICY", "compatible")
 	loaded_model = None
@@ -361,6 +433,7 @@ def _run_batch(args, config: dict, requests: list) -> int:
 		n_img += 1
 		print(f"[ok] {out}")
 	print(f"[batch] {n_img} imagen(es), {n_load} carga(s) de modelo (peticiones={len(requests)})")
+	_release_cli_lease()
 	return 0
 
 
@@ -509,7 +582,7 @@ def main() -> int:
 		raise SystemExit('[error] falta el prompt — entrécomíllalo: media-gen --model <ID> "<prompt>"')
 
 	if not args.no_unload:
-		_unload_vram(os.environ.get("DUAL_BIND_PROXY_URL") or "http://127.0.0.1:8760")
+		_acquire_and_unload_cli()
 
 	kind, pipe = B._load(model)
 	# VRAM pico medida en el DISPOSITIVO (el asignador de torch no ve sd-cli, que es subproceso):
@@ -550,6 +623,7 @@ def main() -> int:
 	out = outdir / f"{model}_{time.strftime('%Y%m%d-%H%M%S')}_s{args.seed}.png"
 	img.save(out)
 	print(f"[ok] {out}")
+	_release_cli_lease()
 	return 0
 
 

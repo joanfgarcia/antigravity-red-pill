@@ -209,7 +209,14 @@ red-pill job submit --recipe <recipe.yaml> --kick
 Measured on the reference box (RTX 5070 Laptop 8 GB): **~32 s/image at 1024²**,
 DiT 4.7 GB in VRAM, encoder 8.3 GB in RAM. `min_free_vram_mb` must be ≥ the
 DiT+VAE footprint; the runner **defers** the job while VRAM is occupied (it does
-not evict a resident LLM).
+not evict a resident LLM). Con RFC-S04 F0 la receta declara `gpu_lease: true`,
+`vram_admission: true` y `vram_unload: true`: si no cabe, el router local
+descarga Qwen4 con lease exclusivo y lo restaura al liberar el lease; si cabe,
+no toca nada. Con RFC-S04 F1 el swap además congela la KV de la conversación
+activa (`SAVE` antes del unload, `RESTORE` tras el load, fallback replay con
+aviso si no cuadra el manifiesto); F2 la extiende a varias sesiones/subagentes
+con checkpoints cifrados AES-256-GCM, TTL/LRU y presupuesto de disco, restore
+bajo demanda y cola de chat con prioridades mientras dura el lease.
 
 **Composición multi-referencia y `ref_image_args`** — el bloque `sd_cpp:` admite
 `ref_image_args` (cadena o dict `k=v`), que el harness añade como `--ref-image-args`

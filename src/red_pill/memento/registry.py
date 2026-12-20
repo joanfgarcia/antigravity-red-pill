@@ -17,12 +17,70 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from red_pill.memento.render import update_frontmatter_links
 
 
 def _default_state() -> Dict[str, Any]:
 	return {"registry": {}, "last_run": None, "stats": {"total_sessions": 0}}
+
+
+def _is_uuid(value: str) -> bool:
+	try:
+		UUID(value)
+		return True
+	except (ValueError, AttributeError, TypeError):
+		return False
+
+
+def _session_key_matches(key: Any, session_id: str) -> bool:
+	"""¿La clave del registro (puede ser compuesta) representa `session_id`?
+
+	El buffer guarda el id crudo (`ses_x`, uuid de `pi`), mientras el registro
+	usa prefijo de fuente (`opencode:ses_x`) y, en `pi`, claves compuestas
+	`pi:<cwd>/<timestamp>_<uuid>`. El sufijo uuid solo se acepta si parsea como
+	UUID, para no confundir ids con `_` (p.ej. `ses_abc` → `abc`).
+	"""
+	raw = str(key)
+	sid = str(session_id)
+	if raw == sid:
+		return True
+	body = raw.split(":", 1)[1] if ":" in raw else raw
+	if body == sid:
+		return True
+	leaf = body.rsplit("/", 1)[-1]
+	if leaf == sid:
+		return True
+	if "_" in leaf:
+		tail = leaf.rsplit("_", 1)[-1]
+		if tail == sid and _is_uuid(tail):
+			return True
+	return False
+
+
+def registry_session_aliases(registry_state: Optional[Dict[str, Any]]) -> set[str]:
+	"""Alias con los que una sesión renderizada puede aparecer en el buffer."""
+	aliases: set[str] = set()
+	reg = (registry_state or {}).get("registry") or {}
+	if not isinstance(reg, dict):
+		return aliases
+	for source, sessions in reg.items():
+		if not isinstance(sessions, dict):
+			continue
+		for key in sessions:
+			raw = str(key)
+			aliases.add(raw)
+			aliases.add(f"{source}:{raw}")
+			body = raw.split(":", 1)[1] if ":" in raw else raw
+			aliases.add(body)
+			leaf = body.rsplit("/", 1)[-1]
+			aliases.add(leaf)
+			if "_" in leaf:
+				tail = leaf.rsplit("_", 1)[-1]
+				if _is_uuid(tail):
+					aliases.add(tail)
+	return aliases
 
 
 class MementoRegistry:
@@ -72,7 +130,7 @@ class MementoRegistry:
 		for source, sessions in items:
 			if not isinstance(sessions, dict):
 				continue
-			if sid in sessions or f"{source}:{sid}" in sessions:
+			if sid in sessions or any(_session_key_matches(key, sid) for key in sessions):
 				return True
 		return False
 
