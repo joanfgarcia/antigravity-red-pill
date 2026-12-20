@@ -1,4 +1,17 @@
-## [Unreleased]
+## [8.8.0] - 2026-12-20 (Los relojes de actividad frenan el olvido en ausencia y el router local congela la conversación)
+
+> Sección cerrada sobre `next` para `8.8.0` (2026-12-20), cubriendo todo el
+> trabajo posterior a `8.7.0`: relojes de actividad etiquetables para memoria,
+> buffers, espejo, semáforos y artefactos operativos; ventana caliente del
+> buffer; reconciliación del dolor activada, calibración y fallback de
+> deep-recall, sello de títulos legacy, fase `deep_sleep`, router local
+> F0–F2 con catálogo estándar, progreso fino de hubs, backup cloud nocturno y
+> reloj de sesión por petición. El merge `next → main` solo publica; el número
+> y la fecha ya están fijados aquí.
+
+### 📚 Documentación — relojes de actividad (AD-200 → AD-204)
+
+- **[NEW] `docs/TECHNICAL/ACTIVITY_CLOCKS.md`** fija el contrato completo: los cuatro relojes (`natural`/vacío/`null`, `operator`, `agent`, `system`), qué evidencia avanza cada uno, esquema y garantías del estado `state/activity_clocks.json` (monótono, backfill ignorado, atómico con lock, migración del legado `olvido_active_days.json`), semántica exacta de `cutoff_for`/`cutoff_from_snapshot` (día local, `ceil`, fail-closed), tabla de las seis claves `.env` con su consumidor y origen del dato, override `clock` por plugin, qué queda en reloj natural (timeouts/leases/deadlines), la garantía de ausencia/retorno con la auditoría del 27-dic, y un checklist para etiquetar cualquier TTL nuevo. Enlazado desde `docs/README.md`; `ARCHITECTURE.md` y `ENV_REFERENCE.md` actualizados a 8.8.0.
 
 ### 🛬 Retorno del 27 — nada envejece por ausencia; ventana caliente del buffer y artefactos operativos etiquetados (AD-204)
 

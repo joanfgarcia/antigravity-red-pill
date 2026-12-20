@@ -2637,7 +2637,7 @@ wheels = [
 
 [[package]]
 name = "red-pill"
-version = "8.7.0"
+version = "8.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "argon2-cffi" },
