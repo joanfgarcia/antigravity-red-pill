@@ -171,6 +171,13 @@ You are actively receiving this telemetry via IDE rule injection (`00_bunker_tel
 		"""Heavy polling loop: runs nvidia-smi with timeout and checks SQLite sizes."""
 		while self.running:
 			t0 = time.time()
+			# AD-201: latido del daemon → día activo del reloj `system`.
+			try:
+				from red_pill.core.activity_clocks import record_day
+
+				record_day("system")
+			except Exception:
+				pass
 
 			# 1. Hardware Sentinel
 			try:

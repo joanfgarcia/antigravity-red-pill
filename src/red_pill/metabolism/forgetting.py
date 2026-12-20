@@ -62,114 +62,25 @@ DEFAULTS = LadderParams()
 # Reloj de días activos
 
 
-def _state_path():
-	from red_pill.core.paths import get_state_dir
+def active_clock_name() -> str:
+	"""Etiqueta de reloj de la memoria (`MEMORY_CLOCK`, AD-201)."""
+	from red_pill.core import activity_clocks as clocks
 
-	return get_state_dir() / "olvido_active_days.json"
-
-
-def _read_state() -> Optional[Dict[str, Any]]:
-	import json
-
-	try:
-		with open(_state_path(), encoding="utf-8") as fh:
-			data = json.load(fh)
-		return data if isinstance(data, dict) else None
-	except FileNotFoundError:
-		return None
-	except Exception as exc:
-		# Un fichero corrupto NO puede reiniciar el reloj en silencio (R3-C-09).
-		logger.error(f"[OLVIDO] Estado del reloj ilegible ({_state_path()}): {exc}")
-		return None
-
-
-def _write_state(data: Dict[str, Any]) -> bool:
-	"""Escritura atómica: un corte a medias no puede mover el reloj."""
-	import json
-	import os
-	import tempfile
-
-	path = _state_path()
-	try:
-		path.parent.mkdir(parents=True, exist_ok=True)
-		fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".olvido-", suffix=".json")
-		with os.fdopen(fd, "w", encoding="utf-8") as fh:
-			json.dump(data, fh)
-		os.replace(tmp, path)
-		return True
-	except Exception as exc:
-		logger.error(f"[OLVIDO] No se pudo escribir el estado del reloj: {exc}")
-		return False
-
-
-def _mirror_days(after_date: Optional[str] = None) -> Optional[List[float]]:
-	"""Días con actividad según `session_mirror` (solo los posteriores a `after_date`)."""
-	import sqlite3
-
-	from red_pill.core.paths import get_session_db
-
-	sql = "SELECT DISTINCT date(ts,'unixepoch','localtime') FROM session_mirror"
-	args: tuple = ()
-	if after_date:
-		sql += " WHERE date(ts,'unixepoch','localtime') > ?"
-		args = (after_date,)
-	try:
-		with sqlite3.connect(str(get_session_db())) as conn:
-			rows = conn.execute(sql + " ORDER BY 1", args).fetchall()
-	except Exception as exc:
-		logger.warning(f"[OLVIDO] Reloj de días activos ilegible: {exc}")
-		return None
-	out: List[float] = []
-	for (day,) in rows:
-		try:
-			out.append(time.mktime(time.strptime(str(day), "%Y-%m-%d")))
-		except Exception:
-			continue
-	return out
+	return clocks.memory_clock_name()
 
 
 def active_day_clock(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-	"""Reloj monótono de días activos: `{"epoch": N, "days": [...], "started_epoch": M}`.
+	"""Reloj monótono de días activos de la memoria (AD-201).
 
-	El contador **solo avanza** y lo lleva el propio olvido, no la tabla: un
-	índice posicional sobre `session_mirror` se rompía con la retención (30 días)
-	o con un backfill, cobrando olvido que nunca ocurrió (R3-C-04). Aquí los días
-	nuevos se suman al epoch y los viejos que reaparezcan se ignoran.
-
-	Devuelve `None` si no se puede leer o escribir: sin reloj no se decide nada
-	(fail-closed), en vez de inventarse un `0` que marcaría todo como viejísimo.
+	`{"clock": ..., "epoch": N, "days": [...], "started_epoch": M}`. El
+	contador sólo avanza y lo lleva `core/activity_clocks.py`: un índice
+	posicional sobre `session_mirror` se rompía con la retención (30 días) o un
+	backfill (R3-C-04), y una ausencia no debe cobrar edad. Devuelve `None` si
+	no se puede leer o escribir: sin reloj no se decide nada (fail-closed).
 	"""
-	now = time.time() if now is None else now
-	state = _read_state()
-	if state is None:
-		# Arranque: semilla con el histórico disponible (una vez).
-		seed = _mirror_days()
-		if seed is None:
-			return None
-		days = sorted(seed)[-500:]
-		state = {
-			"epoch": len(days),
-			"days": days,
-			"last_date": time.strftime("%Y-%m-%d", time.localtime(days[-1])) if days else "",
-			"started_epoch": len(days),
-		}
-		if not _write_state(state):
-			return None
-		return state
+	from red_pill.core import activity_clocks as clocks
 
-	new = _mirror_days(state.get("last_date") or None)
-	if new is None:
-		return None
-	days = sorted(list(state.get("days") or []) + list(new))[-500:]
-	if new:
-		state["epoch"] = int(state.get("epoch") or 0) + len(new)
-		state["last_date"] = time.strftime("%Y-%m-%d", time.localtime(max(new)))
-		state["days"] = days
-		state.setdefault("started_epoch", state["epoch"])
-		if not _write_state(state):
-			return None
-	state["days"] = days
-	return state
+	return clocks.refresh_clock(active_clock_name(), now)
 
 
 def active_days_between(days: List[float], since: float, now: Optional[float] = None) -> int:
@@ -183,12 +94,14 @@ def active_days_between(days: List[float], since: float, now: Optional[float] = 
 
 
 def read_active_day_clock() -> Optional[Dict[str, Any]]:
-	"""Lectura PURA del reloj: no lo siembra ni lo avanza.
+	"""Lectura PURA del reloj de memoria: no lo siembra ni lo avanza.
 
 	`active_day_clock()` es la ruta de la escalera (puede escribir el estado).
 	Un diagnóstico read-only no debe mover el reloj por el hecho de mirar.
 	"""
-	return _read_state()
+	from red_pill.core import activity_clocks as clocks
+
+	return clocks.read_clock(active_clock_name())
 
 
 def _window_start(days: List[float], window: int, now: float) -> float:
@@ -239,14 +152,22 @@ def _promotion_stamps(payload: Dict[str, Any], days: List[float], now: float, pa
 
 def _since_days(payload: Dict[str, Any], clock: Dict[str, Any], now: float) -> int:
 	"""Días activos sin usar (la magnitud que decide). Extraído para ordenar."""
+	from red_pill.core.activity_clocks import normalize_clock
+
 	epoch = int(clock.get("epoch") or 0)
 	days = list(clock.get("days") or [])
+	clock_name = normalize_clock(clock.get("clock")) if clock.get("clock") else "operator"
 	idx = payload.get("active_days_at_recall")
+	# AD-201: el índice `active_days_at_recall` sólo vale en el reloj que lo
+	# escribió. Sin campo (legacy) se asume `operator`, el reloj histórico. Si
+	# `MEMORY_CLOCK` cambia a otro reloj, se ignora el índice y se mide por
+	# timestamps en el reloj nuevo (no se mezclan escalas).
+	stored_clock = normalize_clock(payload.get("active_days_clock")) if payload.get("active_days_clock") else "operator"
 	# D-16: 0 no es «el día activo 0», es «no escrito». `_reinforce_points` solo
 	# persiste el campo con epoch > 0, así que un 0 guardado es un payload previo
 	# al fix o un default: se degrada a la rama legacy en vez de leerlo como
 	# `since = epoch` y firmar un borrado por un uso que sí ocurrió.
-	if isinstance(idx, int) and 0 < idx <= epoch:
+	if isinstance(idx, int) and 0 < idx <= epoch and stored_clock == clock_name:
 		return epoch - idx
 	last = _ts(payload.get("last_recalled_at")) or _ts(payload.get("created_at")) or now
 	started = clock.get("started_epoch")
@@ -319,7 +240,11 @@ def historical_since(payload: Dict[str, Any], clock: Dict[str, Any], now: Option
 	Solo tiene sentido para puntos SIN contador: para el resto, el planificado ya
 	es el histórico y duplicar el cálculo no aportaba nada (R3-C-05).
 	"""
-	if isinstance(payload.get("active_days_at_recall"), int):
+	from red_pill.core.activity_clocks import normalize_clock
+
+	clock_name = normalize_clock(clock.get("clock")) if clock.get("clock") else "operator"
+	stored_clock = normalize_clock(payload.get("active_days_clock")) if payload.get("active_days_clock") else "operator"
+	if isinstance(payload.get("active_days_at_recall"), int) and stored_clock == clock_name:
 		return -1
 	night = _ts(payload.get("last_recalled_at")) or _ts(payload.get("created_at"))
 	if night is None:
@@ -528,9 +453,19 @@ def reap_leafless_branches(memory_manager, mode: str = "dry_run", params: Ladder
 
 	from qdrant_client import models as qm
 
+	from red_pill.core import activity_clocks as clocks
+
 	client = memory_manager.client
 	now = time.time()
 	min_age = params.hub_reap_min_age_hours * 3600.0
+	clock = active_day_clock(now)
+	if not clock or not clock.get("epoch"):
+		logger.warning("[OLVIDO] Reaper sin reloj de memoria fiable: no se borra ninguna rama (fail-closed).")
+		return {"mode": mode, "reaped": 0, "candidates": 0}
+	cutoff = clocks.cutoff_from_snapshot(clock, params.hub_reap_min_age_hours / 24.0, now)
+	if cutoff is None:
+		logger.warning("[OLVIDO] Reaper sin días activos suficientes para la guarda anti-carrera: no se borra nada (fail-closed).")
+		return {"mode": mode, "reaped": 0, "candidates": 0}
 	total_candidates = total_reaped = 0
 
 	for collection in sorted(LADDER_COLLECTIONS):
@@ -570,7 +505,7 @@ def reap_leafless_branches(memory_manager, mode: str = "dry_run", params: Ladder
 				if members.get(str(hub.id), 0) > 0:
 					continue
 				last_write = float(payload.get("hub_members_checked_at") or payload.get("created_at") or 0)
-				if now - last_write < min_age:
+				if now - last_write < min_age or last_write >= cutoff:
 					continue
 				reap.append(str(hub.id))
 				logger.info(

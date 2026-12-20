@@ -1129,6 +1129,19 @@ class RedPillConfig(BaseSettings):
 	# RFC-OLV-001 · la escalera del olvido. Una sola política de borrado, en
 	# días ACTIVOS (nunca calendario). off | dry_run (informe) | enforce.
 	SW_FORGETTING_LADDER_MODE: str = "off"
+	# AD-201: etiqueta de reloj para todo lo de memoria (sueño, Memento,
+	# engramas, buffers/retenciones de memoria). operator por defecto: una
+	# ausencia del Operador no cobra edad y la memoria se acumula antes de
+	# purgarse. Valores: operator | agent | system | natural (o vacío/None).
+	MEMORY_CLOCK: str = "operator"
+
+	@field_validator("MEMORY_CLOCK", mode="before")
+	@classmethod
+	def _validate_memory_clock(cls, v: Any) -> str:
+		from red_pill.core.activity_clocks import normalize_clock
+
+		return normalize_clock(v, strict=True)
+
 	# El reaper de ramas tiene su propio interruptor: decide sobre 86 ramas sin
 	# hojas (24 work + 62 social) y no debe ir atado al de las hojas.
 	SW_BRANCH_REAPER_MODE: str = "dry_run"

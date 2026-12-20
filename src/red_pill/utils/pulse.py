@@ -42,6 +42,13 @@ def get_current_session() -> str | None:
 def record_interaction(session_id: str | None = None) -> Dict[str, Any]:
 	"""Records current interaction time and returns cadence stats."""
 	now = time.time()
+	# AD-201: un turno del agente es día activo del reloj `agent`.
+	try:
+		from red_pill.core.activity_clocks import record_day
+
+		record_day("agent", now)
+	except Exception:
+		pass
 	# `session_start`: desde cuándo va esta sesión. Se reinicia cuando el hueco
 	# con el turno anterior es de AUSENCIA (no de una pausa dentro de la charla)
 	# o cuando cambia el `session_id` del arnés (sesión nueva del mismo Bünker).

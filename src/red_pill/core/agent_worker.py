@@ -157,6 +157,12 @@ def _record_awakening_state(status: str, *, started_at: float, ended_at: Optiona
 		if response_len is not None:
 			payload["response_len"] = response_len
 		(get_state_dir() / "last_awakening.json").write_text(json.dumps(payload))
+		# AD-201: un despertar que trabajó (o falló trabajando) es día activo del
+		# agente; el Derecho al Silencio no cuenta como trabajo.
+		if status in ("worked", "error"):
+			from red_pill.core.activity_clocks import record_day
+
+			record_day("agent", ended_at if ended_at is not None else started_at)
 	except Exception as exc:  # nunca romper el despertar por telemetría
 		logger.debug(f"[AWAKENING] no se pudo registrar el estado del despertar: {exc}")
 
@@ -1355,6 +1361,10 @@ class IDEWorker:
 			activity_file = get_state_dir() / "last_user_activity.txt"
 			activity_file.parent.mkdir(parents=True, exist_ok=True)
 			activity_file.touch()
+			# AD-201: mensaje no-despertar = día activo del Operador.
+			from red_pill.core.activity_clocks import record_day
+
+			record_day("operator")
 		except Exception:
 			pass
 

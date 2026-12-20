@@ -1,0 +1,209 @@
+"""AD-201 — relojes de actividad (`natural` / `operator` / `agent` / `system`)."""
+
+import json
+import sqlite3
+import time
+
+import pytest
+
+from red_pill.core import activity_clocks as clocks
+
+DAY = 86400.0
+
+
+def _install_paths(monkeypatch, tmp_path):
+	state = tmp_path / "activity_clocks.json"
+	legacy = tmp_path / "olvido_active_days.json"
+	monkeypatch.setattr(clocks, "_state_path", lambda: state)
+	monkeypatch.setattr(clocks, "_legacy_operator_path", lambda: legacy)
+	return state, legacy
+
+
+def _days_back(n: int, now: float) -> list:
+	today = clocks._day_start(now)
+	out = []
+	for i in range(n - 1, -1, -1):
+		day = time.strftime("%Y-%m-%d", time.localtime(today - i * DAY))
+		out.append(time.mktime(time.strptime(day, "%Y-%m-%d")))
+	return out
+
+
+class TestNormalizacion:
+	def test_etiquetas_y_aliases(self):
+		assert clocks.normalize_clock(None) == "natural"
+		assert clocks.normalize_clock("") == "natural"
+		assert clocks.normalize_clock("null") == "natural"
+		assert clocks.normalize_clock("operator") == "operator"
+		assert clocks.normalize_clock("AGENT") == "agent"
+		assert clocks.normalize_clock("system") == "system"
+		assert clocks.normalize_clock("natural") == "natural"
+		with pytest.raises(ValueError):
+			clocks.normalize_clock("operater", strict=True)
+
+	def test_config_memory_clock_parametrizable_y_validada(self):
+		from red_pill.config import RedPillConfig
+
+		assert RedPillConfig().MEMORY_CLOCK == "operator"
+		assert RedPillConfig(MEMORY_CLOCK="agent").MEMORY_CLOCK == "agent"
+		assert RedPillConfig(MEMORY_CLOCK="").MEMORY_CLOCK == "natural"
+		with pytest.raises(Exception):
+			RedPillConfig(MEMORY_CLOCK="inventado")
+
+	def test_memory_clock_override(self, monkeypatch):
+		import red_pill.config as cfg
+
+		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "agent", raising=False)
+		assert clocks.memory_clock_name() == "agent"
+		assert clocks.resolve_memory_clock("system") == "system"
+		assert clocks.resolve_memory_clock("natural") == "natural"
+
+
+class TestRelojesActividad:
+	def test_record_day_monotono_ignora_backfill_y_futuros(self, monkeypatch, tmp_path):
+		_install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		yesterday = now - DAY
+		older = now - 10 * DAY
+		assert clocks.record_day("system", yesterday) is True
+		snap = clocks.read_clock("system")
+		assert snap["epoch"] == 1 and len(snap["days"]) == 1
+		# Repetir el mismo día no avanza.
+		assert clocks.record_day("system", yesterday + 3600) is True
+		assert clocks.read_clock("system")["epoch"] == 1
+		# Backfill de un día antiguo no infla el epoch.
+		assert clocks.record_day("system", older) is True
+		assert clocks.read_clock("system")["epoch"] == 1
+		# Un día nuevo sí avanza una vez.
+		assert clocks.record_day("system", now) is True
+		assert clocks.read_clock("system")["epoch"] == 2
+
+	def test_ausencia_no_avanza_y_regreso_solo_un_dia(self, monkeypatch, tmp_path):
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		days = _days_back(40, now - 8 * DAY)  # último día activo hace 8 días
+		state.write_text(
+			json.dumps({"operator": {"epoch": 40, "days": days, "last_date": clocks._date_of(days[-1]), "started_epoch": 40}}),
+			encoding="utf-8",
+		)
+		cut_abs = clocks.cutoff_for("operator", 30, now)
+		assert cut_abs == days[-30]
+		# La ausencia (sin días nuevos) no mueve el corte, por mucho calendario que pase.
+		assert clocks.cutoff_for("operator", 30, now + 7 * DAY) == cut_abs
+		# El primer día de regreso suma UN día activo, no los 8 de calendario.
+		assert clocks.record_day("operator", now) is True
+		cut_back = clocks.cutoff_for("operator", 30, now)
+		assert cut_back == days[-29]
+		assert cut_back - cut_abs == DAY
+
+	def test_sin_estado_fail_closed(self, monkeypatch, tmp_path):
+		_install_paths(monkeypatch, tmp_path)
+		assert clocks.read_clock("operator")["epoch"] == 0
+		assert clocks.cutoff_for("operator", 30) is None
+		import red_pill.config as cfg
+
+		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "operator", raising=False)
+		assert clocks.memory_cutoff(30) is None
+		# Natural no necesita estado: tiempo exacto de calendario.
+		now = time.time()
+		assert clocks.cutoff_for("natural", 30, now) == now - 30 * DAY
+
+	def test_memoria_usa_memory_clock(self, monkeypatch, tmp_path):
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		agent_days = _days_back(35, now)
+		state.write_text(
+			json.dumps(
+				{
+					"agent": {"epoch": 35, "days": agent_days, "last_date": clocks._date_of(agent_days[-1]), "started_epoch": 35},
+					"operator": {"epoch": 1, "days": [agent_days[-1]], "last_date": clocks._date_of(agent_days[-1]), "started_epoch": 1},
+				}
+			),
+			encoding="utf-8",
+		)
+		import red_pill.config as cfg
+
+		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "agent", raising=False)
+		assert clocks.memory_cutoff(30, now) == agent_days[-30]
+		assert clocks.memory_cutoff(30, now, override="operator") is None
+
+	def test_migracion_reloj_legado_del_olvido(self, monkeypatch, tmp_path):
+		state, legacy = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		days = _days_back(2, now)
+		legacy.write_text(
+			json.dumps({"epoch": 2, "days": days, "last_date": clocks._date_of(days[-1]), "started_epoch": 1}),
+			encoding="utf-8",
+		)
+		snap = clocks.read_clock("operator")
+		assert snap["epoch"] == 2 and len(snap["days"]) == 2 and snap["clock"] == "operator"
+		assert not state.exists(), "leer no debe escribir el estado"
+
+	def test_origenes_operador_filtran_autonomos(self):
+		origins = {
+			"opencode": {
+				"ses_user": {"origin": "user"},
+				"ses_tg": {"origin": "telegram"},
+				"ses_awk": {"origin": "awakening"},
+				"ses_job": {"origin": "job"},
+			}
+		}
+		assert clocks._is_operator_originator("opencode:ses_user", origins) is True
+		assert clocks._is_operator_originator("opencode:ses_tg", origins) is True
+		assert clocks._is_operator_originator("opencode:ses_nuevo", origins) is True
+		assert clocks._is_operator_originator("opencode:ses_awk", origins) is False
+		assert clocks._is_operator_originator("opencode:ses_job", origins) is False
+
+	def test_mirror_days_operator_solo_mensajes_de_usuario_no_autonomos(self, monkeypatch, tmp_path):
+		db = tmp_path / "session.db"
+		con = sqlite3.connect(db)
+		con.execute("CREATE TABLE session_mirror (ts REAL, originator TEXT, role TEXT)")
+		now = time.time()
+		con.executemany(
+			"INSERT INTO session_mirror (ts, originator, role) VALUES (?,?,?)",
+			[
+				(now, "opencode:ses_user", "user"),
+				(now, "opencode:ses_user", "assistant"),
+				(now - DAY, "opencode:ses_user", "user"),
+				(now, "opencode:ses_awk", "user"),
+				(now, "pi:01abc", "user"),
+			],
+		)
+		con.commit()
+		con.close()
+		monkeypatch.setattr("red_pill.core.paths.get_session_db", lambda: db)
+		monkeypatch.setattr(
+			"red_pill.core.origins.read_origins",
+			lambda: {"opencode": {"ses_awk": {"origin": "awakening"}}},
+		)
+		op = sorted(clocks._mirror_days("operator"))
+		assert len(op) == 2  # hoy y ayer del usuario; excluye awakening
+		agent = sorted(clocks._mirror_days("agent"))
+		assert len(agent) == 2  # cualquier sesión del agente, incluida awakening
+
+	def test_refresh_avanza_una_vez_y_es_atomico(self, monkeypatch, tmp_path):
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		d1, d2 = _days_back(2, now - DAY)
+		monkeypatch.setattr(clocks, "_mirror_days", lambda clock, after=None: [d1, d2] if not after else [])
+		first = clocks.refresh_clock("operator", now)
+		assert first["epoch"] == 2 and state.exists()
+		# Releer sin días nuevos no cambia.
+		assert clocks.refresh_clock("operator", now)["epoch"] == 2
+
+
+class TestIdentidadRelojEnPayload:
+	def test_indice_de_otro_reloj_se_ignora(self):
+		from red_pill.metabolism.forgetting import since_active_days
+
+		now = time.time()
+		days = _days_back(60, now)
+		clock_agent = {"clock": "agent", "epoch": 60, "days": days, "started_epoch": 60}
+		payload_operador = {
+			"active_days_at_recall": 10,
+			"active_days_clock": "operator",
+			"last_recalled_at": now - 5 * DAY,
+		}
+		# El índice 10 era del reloj operator: en agent no se usa; manda el ts (~5d).
+		assert since_active_days(payload_operador, clock_agent, now) <= 6
+		payload_agent = dict(payload_operador, active_days_clock="agent")
+		assert since_active_days(payload_agent, clock_agent, now) == 50

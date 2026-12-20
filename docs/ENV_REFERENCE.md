@@ -285,7 +285,7 @@ Plugins 05–10. Each is independently toggleable.
 | `MEMENTO_SPLIT_MAX_CHARS` | `12000` | Split trigger + per-chunk budget. **Hardware-derived — recalculate per deployment (see below).** |
 | `MEMENTO_EXTRA_SOURCES` | `["memory_queue"]` | Memento-only sources: capture to the tree without touching the Qdrant archive. `memory_queue` = MCP-only turns (MUST 10). `antigravity_export` = frozen early-era snapshot (47 MD, `conversations_export`, operator legacy) — **opt-in**: `MEMENTO_EXTRA_SOURCES=memory_queue,antigravity_export` — absent by default because the path is a local snapshot, not a live store, and clean installs don't have it. |
 | `INTERACTION_MEMORIES_TTL_HOURS` | `72` | Janitor TTL backstop over the interaction buffer. Must exceed `PRE_HEATING_LOOKBACK_HOURS` (the plugin refuses otherwise). |
-| `MEMENTO_QUEUE_RETENTION_DAYS` | `7` | Safety margin before purging completed memory_queue rows whose group is already rendered. |
+| `MEMENTO_QUEUE_RETENTION_DAYS` | `7` | Safety margin (in `MEMORY_CLOCK` activity days, `operator` by default) before purging completed `memory_queue` rows whose group is already rendered. Rows without the Operator's voice still leave without age. |
 | `MEMENTO_REFINE_MIN_SIGNIFICANCE` | `0.3` | Below this, refine writes no file for the section (permissive selection). |
 | `MEMENTO_GATE_MIN_SIGNIFICANCE` | `0.5` | **Provisional (Q4 open)**: threshold of the shadow would-ingest decision. |
 | `MEMENTO_AGENTIC_NIGHT_LIMIT` | `0` | Tope de **sesiones** por ciclo nocturno. **0 = sin tope** (política desde 2026-11-28: procesar todo lo pendiente, tarde lo que tarde). Antes 30; acumuló 79 pendientes en dos meses porque el orden stale-first ponía delante los monstruos y el `break` dejaba la noche a medias. El runner es secuencial y el nightly `--singleton`. |
@@ -324,7 +324,8 @@ Plugins 05–10. Each is independently toggleable.
 | `SW_THREAD_ENABLED` | `False` | Micro-hilo de Ariadna (`prev_member`/`next_member` por sesión, orden de refine). |
 | `SW_ABSENCE_GUARD_CONDITIONAL` | `False` | **DEPRECATED** (RFC-OLV-001 D-08). El guard se retiró: la ausencia cuesta 0 en días activos. |
 | `SW_EROSION_DEMOTE_ENABLED` | `False` | **DEPRECATED** (RFC-OLV-001 D-03). El demote de curados se retiró: los curados siguen la escalera. |
-| `SW_FORGETTING_LADDER_MODE` | `off` | Escalera del olvido (RFC-OLV-001): `off` · `dry_run` · `enforce`. Mide en **días activos**. En `enforce`, la primera purga espera a que pasen los días activos desde el arranque (D-16). |
+| `MEMORY_CLOCK` | `operator` | **AD-201.** Reloj que envejece **toda la memoria** (escalera/reaper/erosión del olvido, buffer `interaction_memories`, cola Memento, `session_mirror`, semáforos): `operator` (días con interacción real del Operador; la ausencia acumula, no purga) · `agent` (días en que el agente trabajó) · `system` (días con el sistema arriba) · `natural`/vacío/`null` (calendario; avanza siempre). Valor inválido → error de config (no degrada a calendario). |
+| `SW_FORGETTING_LADDER_MODE` | `off` | Escalera del olvido (RFC-OLV-001): `off` · `dry_run` · `enforce`. Mide en **días activos** del reloj `MEMORY_CLOCK` (`operator` por defecto). En `enforce`, la primera purga espera a que pasen los días activos desde el arranque (D-16). |
 | `SW_FORGETTING_MAX_PURGES_PER_CYCLE` | `50` | Rampa: máximo de purgas por pasada y colección (0 = sin tope). Se purga primero lo más parado. Sin tope, el día que se agota la gracia D-16 caen 7.657 de golpe. |
 | `SW_BRANCH_REAPER_MODE` | `dry_run` | Reaper de ramas sin hojas (RFC-OLV-001, D-02). Interruptor **independiente**: `off` · `dry_run` · `enforce`. |
 | `SW_SITUATION_ENABLED` | `False` | Semáforo de situación global (`situation_memories`) + pre-heating. |
@@ -607,7 +608,7 @@ Code-default value shown; override by the field name via env.
 | `SIP_SOCKET_PATH` | `os.path.join(os.getenv("XDG_RUNTIME_DIR", "/tmp"), "red-pill", "red_pill.sock")` |
 | `SITUATION_MAX_AFFINITIES_PER_CYCLE` | `10` |
 | `SITUATION_SOLERA_RATIO` | `0.2  # peso de lo previo en el merge solera (0.2 = 20/80)` |
-| `SITUATION_TTL_DAYS` | `30  # evicción de semáforos inactivos` |
+| `SITUATION_TTL_DAYS` | `30` | Evicción de semáforos inactivos, en días del reloj `MEMORY_CLOCK` (`operator` por defecto; sin reloj legible no se purga). |
 | `SLEEP_CULL_THRESHOLD` | `0.1` |
 | `SLEEP_MAX_LLM_FAILURES` | `5  # Thermal breaker: abort sleep after N consecutive LLM failures` |
 | `SLEEP_SCROLL_LIMIT` | `50  # Max engrams fetched per scroll batch (loop drains until empty)` |

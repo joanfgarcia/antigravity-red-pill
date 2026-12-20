@@ -936,19 +936,43 @@ class SessionMirror:
 			"retention_cutoff_ts": cutoff,
 		}
 
-	def purge(self, registry: Optional[SessionRegistry] = None, *, retention_days: Optional[float] = None) -> dict:
+	def purge(
+		self,
+		registry: Optional[SessionRegistry] = None,
+		*,
+		retention_days: Optional[float] = None,
+		clock: Optional[str] = None,
+	) -> dict:
 		"""Purga CONSERVADORA: solo almas sin ningún leg activo y más viejas que el TTL.
 
 		Un alma activa no pierde turnos (ni antiguos): el coste de un purgado
 		demasiado agresivo es mayor que el de esperar métricas. Los turnos sin `ts`
 		fiable se conservan y se reportan (`unknown_age_souls`). Nunca toca el
 		registro ni `mission_events`.
+
+		AD-201: `clock` elige el reloj que envejece la retención (`operator` etc.).
+		Sin reloj legible/suficiente no se purga (fail-closed); sin `clock` se
+		mantiene el reloj natural de calendario para llamadas de bajo nivel.
 		"""
 		import red_pill.config as cfg
 
 		reg = registry or SessionRegistry(self.db_path)
 		days = float(retention_days) if retention_days is not None else float(getattr(cfg.get_config(), "SESSION_MIRROR_RETENTION_DAYS", 30))
-		cutoff = time.time() - max(0.0, days) * 86400.0
+		if clock is not None:
+			from red_pill.core import activity_clocks as clocks
+
+			cutoff = clocks.cutoff_for(clock, max(0.0, days))
+			if cutoff is None:
+				return {
+					"rows_purged": 0,
+					"souls_purged": 0,
+					"retention_days": days,
+					"retention_cutoff_ts": None,
+					"clock": clocks.normalize_clock(clock),
+					"skipped_clock": True,
+				}
+		else:
+			cutoff = time.time() - max(0.0, days) * 86400.0
 		active = set(reg.active_continuities())
 		purged_rows = purged_souls = 0
 		with connect_session_db(self.db_path) as conn:
@@ -1000,7 +1024,13 @@ class SessionMirror:
 				pass
 		return total
 
-	def stub_tool_results(self, *, retention_days: Optional[float] = None, keep_per_soul: Optional[int] = None) -> dict:
+	def stub_tool_results(
+		self,
+		*,
+		retention_days: Optional[float] = None,
+		keep_per_soul: Optional[int] = None,
+		clock: Optional[str] = None,
+	) -> dict:
 		"""Sustituye el CONTENIDO de resultados de tools viejos por un marcador.
 
 		Conserva `tool_calls` (qué se ejecutó) y el `tool_call_id` (pareja válida):
@@ -1013,7 +1043,14 @@ class SessionMirror:
 		app_cfg = cfg.get_config()
 		days = float(retention_days) if retention_days is not None else float(getattr(app_cfg, "SESSION_MIRROR_TOOL_RETENTION_DAYS", 7))
 		keep = int(keep_per_soul) if keep_per_soul is not None else int(getattr(app_cfg, "SESSION_MIRROR_KEEP_TOOL_RESULTS", 200))
-		cutoff = time.time() - max(0.0, days) * 86400.0
+		if clock is not None:
+			from red_pill.core import activity_clocks as clocks
+
+			cutoff = clocks.cutoff_for(clock, max(0.0, days))
+			if cutoff is None:
+				return {"rows_stubbed": 0, "chars_saved": 0, "skipped_clock": True}
+		else:
+			cutoff = time.time() - max(0.0, days) * 86400.0
 		stubbed = 0
 		saved = 0
 		with connect_session_db(self.db_path) as conn:
@@ -1045,7 +1082,13 @@ class SessionMirror:
 					pass
 		return {"rows_stubbed": stubbed, "chars_saved": saved}
 
-	def enforce_budget(self, *, max_bytes: Optional[int] = None, min_turns_per_soul: Optional[int] = None) -> dict:
+	def enforce_budget(
+		self,
+		*,
+		max_bytes: Optional[int] = None,
+		min_turns_per_soul: Optional[int] = None,
+		clock: Optional[str] = None,
+	) -> dict:
 		"""Garantiza el techo: stub → purga de muertos → recorte de viejos activos.
 
 		Nunca recorta por debajo de `min_turns_per_soul` en un alma activa. Si aun
@@ -1067,8 +1110,8 @@ class SessionMirror:
 		}
 		if before <= budget:
 			return result
-		result["stub"] = self.stub_tool_results()
-		result["purge"] = self.purge()
+		result["stub"] = self.stub_tool_results(clock=clock)
+		result["purge"] = self.purge(clock=clock)
 		after = self._db_bytes()
 		if after > budget:
 			result["emergency"] = True

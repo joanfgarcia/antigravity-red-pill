@@ -59,6 +59,13 @@ class TelemetryPlugin(DaemonPlugin):
 	async def tick(self) -> None:
 		import asyncio
 
+		# AD-201: el daemon arriba marca día activo del reloj `system`.
+		try:
+			from red_pill.core.activity_clocks import record_day
+
+			await asyncio.to_thread(record_day, "system")
+		except Exception:
+			pass
 		# 1. Hardware
 		await asyncio.to_thread(self._poll_hardware)
 		# 2. Inbox + Swarm traffic light

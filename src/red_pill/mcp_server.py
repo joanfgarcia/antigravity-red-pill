@@ -2432,6 +2432,12 @@ async def handle_interceptor_rp(arguments: Dict[str, Any]):
 			activity_file = get_state_dir() / "last_user_activity.txt"
 			activity_file.parent.mkdir(parents=True, exist_ok=True)
 			activity_file.touch()
+			# AD-201: interacción no autónoma = día activo del Operador.
+			from red_pill.core.activity_clocks import is_operator_activity, record_day
+
+			originator = arguments.get("originator")
+			if not originator or is_operator_activity(originator):
+				record_day("operator")
 		except Exception as e:
 			logger.warning(f"Failed to touch last_user_activity.txt: {e}")
 

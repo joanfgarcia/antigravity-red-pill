@@ -8,14 +8,14 @@ selladas quedan bloqueadas aunque su título exista.
 
 Qué hace (una pasada, idempotente):
 - Solo toca notas `annotate/` cuyo frontmatter NO tiene la clave `title_version`
-  (legacy pre-AD-148) y cuyo `title` es no vacío.
+	(legacy pre-AD-148) y cuyo `title` es no vacío.
 - Añade `title_version: legacy-annotate-v1` y `title_engine: legacy_annotate`
-  al final del frontmatter, sin tocar el cuerpo ni el nombre del fichero.
+	al final del frontmatter, sin tocar el cuerpo ni el nombre del fichero.
 - No toca las notas nuevas con `title_version: ""` (título provisional; esas las
-  debe titular el pase de títulos con LLM).
+	debe titular el pase de títulos con LLM).
 - Valida el round-trip YAML y que el cuerpo sea byte-idéntico antes de escribir.
 - Con `--dry-run` informa sin escribir ni copiar nada; en escritura deja backup
-  de cada nota tocada en `--backup-dir` (ruta relativa a la raíz Memento).
+	de cada nota tocada en `--backup-dir` (ruta relativa a la raíz Memento).
 
 Uso:
 	scripts/memento_seal_legacy_titles.py --dry-run

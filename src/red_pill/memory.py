@@ -483,12 +483,14 @@ class MemoryManager:
 		# Si el reloj no es fiable (`None`), no se escribe contador: un 0 falso
 		# marcaría el recuerdo recién usado como el más viejo posible (R3-C-02).
 		_active_epoch = None
+		_active_clock = None
 		try:
-			from red_pill.metabolism.forgetting import active_day_clock
+			from red_pill.metabolism.forgetting import active_clock_name, active_day_clock
 
 			_clock = active_day_clock()
 			if _clock:
 				_active_epoch = int(_clock.get("epoch") or 0)
+				_active_clock = active_clock_name()
 		except Exception:
 			_active_epoch = None
 
@@ -531,6 +533,9 @@ class MemoryManager:
 						if _active_epoch is not None and _active_epoch > 0:
 							p.payload["active_days_at_recall"] = _active_epoch
 							reinforced_updates["active_days_at_recall"] = _active_epoch
+							if _active_clock:
+								p.payload["active_days_clock"] = _active_clock
+								reinforced_updates["active_days_clock"] = _active_clock
 						# RFC-OLV-001 D-21: `last_reinforced_at` era una copia literal de
 						# `last_recalled_at` y su único lector era el demote retirado.
 

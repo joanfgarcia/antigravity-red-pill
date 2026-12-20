@@ -221,28 +221,30 @@ def test_active_day_counter_changes_the_verdict():
 
 def test_clock_is_monotonic_and_atomic(monkeypatch, tmp_path):
 	"""El epoch solo avanza, ignora días viejos y escribe de forma atómica."""
-	state = tmp_path / "olvido_active_days.json"
-	monkeypatch.setattr(fog, "_state_path", lambda: state)
+	from red_pill.core import activity_clocks as clocks
+
+	state = tmp_path / "activity_clocks.json"
+	monkeypatch.setattr(clocks, "_state_path", lambda: state)
+	monkeypatch.setattr(clocks, "_legacy_operator_path", lambda: tmp_path / "olvido_active_days.json")
 
 	now = time.time()
 	first = [now - DAY * 2, now - DAY]
-	monkeypatch.setattr(fog, "_mirror_days", lambda after=None: first if not after else [])
+	monkeypatch.setattr(clocks, "_mirror_days", lambda clock, after=None: first if not after else [])
 	clock = fog.active_day_clock(now)
 	assert clock and clock["epoch"] == 2 and state.exists()
 
-	# Backfill de días ANTIGUOS: no inflan el epoch.
+	# Backfill de días ANTIGUOS: no inflan el epoch (el contrato SQL ya los filtra).
 	older = [now - DAY * 30, now - DAY * 20]
 
-	def _only_newer(after=None):
-		# Contrato real: la consulta filtra por `after` en SQL.
+	def _only_newer(clock, after=None):
 		return [d for d in older if after is None or time.strftime("%Y-%m-%d", time.localtime(d)) > after]
 
-	monkeypatch.setattr(fog, "_mirror_days", _only_newer)
+	monkeypatch.setattr(clocks, "_mirror_days", _only_newer)
 	clock = fog.active_day_clock(now)
 	assert clock["epoch"] == 2, "un backfill no cobra olvido que no ocurrió"
 
 	# Día nuevo: avanza.
-	monkeypatch.setattr(fog, "_mirror_days", lambda after=None: [now])
+	monkeypatch.setattr(clocks, "_mirror_days", lambda clock, after=None: [now])
 	clock = fog.active_day_clock(now)
 	assert clock["epoch"] == 3
 

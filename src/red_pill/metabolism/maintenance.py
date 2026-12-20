@@ -99,12 +99,21 @@ def erode_work_hubs(memory_manager) -> dict:
 		return {"eroded": 0, "decayed": 0, "kept_with_leaves": 0}
 
 	now = time.time()
+	# Cycle duration threshold: 1 cycle is approx 12 hours.
+	threshold_seconds = 12 * 3600
+	from red_pill.core import activity_clocks as clocks
+
+	# AD-201: la erosión de ramas (memoria) envejece en el reloj de memoria
+	# (`operator` por defecto): una ausencia no añade días activos y no acelera
+	# el deterioro. Sin reloj legible o sin días suficientes, fail-closed.
+	clock_state = clocks.read_clock(clocks.memory_clock_name(), now)
+	clock_cutoff = clocks.cutoff_from_snapshot(clock_state, threshold_seconds / 86400.0, now)
+	if clock_cutoff is None:
+		logger.warning("[SLEEP ENGINE] Erosion sin reloj de memoria fiable: no se erosiona ninguna rama (fail-closed).")
+		return {"eroded": 0, "decayed": 0, "kept_with_leaves": 0}
 	update_operations = []
 	points_to_delete = []
 	kept_with_leaves = 0
-
-	# Cycle duration threshold: 1 cycle is approx 12 hours.
-	threshold_seconds = 12 * 3600
 
 	for hub in hubs:
 		payload = hub.payload or {}
@@ -118,8 +127,8 @@ def erode_work_hubs(memory_manager) -> dict:
 
 		last_recalled = float(payload.get("last_recalled_at", now))
 
-		# If it hasn't been recalled recently
-		if now - last_recalled > threshold_seconds:
+		# If it hasn't been recalled recently (reloj de memoria)
+		if now - last_recalled > threshold_seconds and last_recalled < clock_cutoff:
 			alpha = float(payload.get("utility_alpha", 1.0))
 			beta = float(payload.get("utility_beta", 1.0))
 			intensity = float(payload.get("intensity", 0.5))

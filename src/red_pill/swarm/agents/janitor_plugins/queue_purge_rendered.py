@@ -24,7 +24,7 @@ cubierto por el pase `mcp:` de v1.
 
 import logging
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 from red_pill.swarm.agents.janitor_plugins.base import JanitorPlugin
@@ -59,8 +59,13 @@ class QueuePurgeRenderedPlugin(JanitorPlugin):
 			if entry.get("dir") and session_id.startswith("mcp:"):
 				rendered_groups.add(session_id[len("mcp:") :])  # "<originator>:<AAAA-MM-DD>"
 
-		cutoff_day = (datetime.now(timezone.utc) - timedelta(days=margin_days)).date().isoformat()
-		cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=margin_days)).timestamp()
+		from red_pill.core import activity_clocks as clocks
+
+		# AD-201: margen de retención en el reloj de memoria (operator por
+		# defecto): una ausencia no cobra edad. Sin reloj legible, fail-closed:
+		# no se purga por edad (la falta de voz del Operador sigue fuera).
+		cutoff_ts = clocks.memory_cutoff(margin_days, override=plugin_cfg.get("clock"))
+		cutoff_day = datetime.fromtimestamp(cutoff_ts, timezone.utc).date().isoformat() if cutoff_ts is not None else None
 		purged_groups = 0
 		purged_no_voice = 0
 		purged_expired = 0
@@ -68,18 +73,19 @@ class QueuePurgeRenderedPlugin(JanitorPlugin):
 			con = sqlite3.connect(str(db_path), timeout=30.0)
 			try:
 				# Pase A — grupos MCP-only: su única copia ES el Memento renderizado.
-				for group in sorted(rendered_groups):
-					originator, _, day = group.rpartition(":")
-					if not day or day >= cutoff_day:
-						continue  # margen de seguridad: solo días ya fríos
-					where = "originator IS NULL" if originator == UNKNOWN_ORIGINATOR else "originator = ?"
-					params = [] if originator == UNKNOWN_ORIGINATOR else [originator]
-					sql = "SELECT COUNT(*)" if dry_run else "DELETE"
-					sql += f" FROM memory_queue WHERE status = 'completed' AND ({where}) AND date(created_at, 'unixepoch') = ?"
-					if dry_run:
-						purged_groups += con.execute(sql, params + [day]).fetchone()[0]
-					else:
-						purged_groups += con.execute(sql, params + [day]).rowcount
+				if cutoff_ts is not None and cutoff_day is not None:
+					for group in sorted(rendered_groups):
+						originator, _, day = group.rpartition(":")
+						if not day or day >= cutoff_day:
+							continue  # margen de seguridad: solo días ya fríos
+						where = "originator IS NULL" if originator == UNKNOWN_ORIGINATOR else "originator = ?"
+						params = [] if originator == UNKNOWN_ORIGINATOR else [originator]
+						sql = "SELECT COUNT(*)" if dry_run else "DELETE"
+						sql += f" FROM memory_queue WHERE status = 'completed' AND ({where}) AND date(created_at, 'unixepoch') = ?"
+						if dry_run:
+							purged_groups += con.execute(sql, params + [day]).fetchone()[0]
+						else:
+							purged_groups += con.execute(sql, params + [day]).rowcount
 
 				# Pase B — la voz del Operador: sin ella no es una fila del mood.
 				rows = con.execute("SELECT id, prompt, created_at FROM memory_queue WHERE status = 'completed'").fetchall()
@@ -87,7 +93,7 @@ class QueuePurgeRenderedPlugin(JanitorPlugin):
 				for row_id, prompt, created_at in rows:
 					if extract_operator_voice(prompt) is None:
 						sin_voz.append(str(row_id))
-					elif float(created_at or 0) < cutoff_ts:
+					elif cutoff_ts is not None and float(created_at or 0) < cutoff_ts:
 						caducadas.append(str(row_id))
 				purged_no_voice, purged_expired = len(sin_voz), len(caducadas)
 				if not dry_run:

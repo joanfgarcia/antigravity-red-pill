@@ -24,6 +24,7 @@ class SessionMirrorPurgePlugin(JanitorPlugin):
 
 	async def execute(self, janitor: Any, config_dict: dict, **kwargs) -> Dict[str, Any]:
 		import red_pill.config as cfg
+		from red_pill.core import activity_clocks as clocks
 		from red_pill.session.mirror import SessionMirror
 
 		app_cfg = cfg.get_config()
@@ -31,8 +32,10 @@ class SessionMirrorPurgePlugin(JanitorPlugin):
 		retention_days = float(plugin_cfg.get("retention_days", getattr(app_cfg, "SESSION_MIRROR_RETENTION_DAYS", 30)))
 		growth_rows = int(plugin_cfg.get("growth_rows", getattr(app_cfg, "SESSION_MIRROR_GROWTH_ROWS", 200000)))
 		growth_bytes = int(plugin_cfg.get("growth_bytes", getattr(app_cfg, "SESSION_MIRROR_GROWTH_BYTES", 536870912)))
+		# AD-201: retención del espejo (memoria) en el reloj de memoria.
+		clock_name = clocks.resolve_memory_clock(plugin_cfg.get("clock"))
 
-		janitor.log(f"[Janitor] Running session_mirror_purge (retention={retention_days}d)...")
+		janitor.log(f"[Janitor] Running session_mirror_purge (retention={retention_days}d, clock={clock_name})...")
 		mirror = SessionMirror()
 		from red_pill.session.store import SessionRegistry
 
@@ -41,9 +44,9 @@ class SessionMirrorPurgePlugin(JanitorPlugin):
 		before = mirror.stats(retention_days=retention_days)
 		pending_ttl_s = int(float(getattr(app_cfg, "SESSION_PENDING_TTL_MIN", 30)) * 60)
 		pending_expired = mirror.expire_pending_turns(max_age_s=pending_ttl_s)
-		stubbed = mirror.stub_tool_results()
-		purged = mirror.purge(registry, retention_days=retention_days)
-		budget = mirror.enforce_budget()
+		stubbed = mirror.stub_tool_results(clock=clock_name)
+		purged = mirror.purge(registry, retention_days=retention_days, clock=clock_name)
+		budget = mirror.enforce_budget(clock=clock_name)
 		after = mirror.stats(retention_days=retention_days)
 		# `orphan_rows` sin denominador miente por exageración: el registro solo
 		# conserva las almas VIVAS, así que «huérfana» es la forma normal de toda
@@ -78,6 +81,7 @@ class SessionMirrorPurgePlugin(JanitorPlugin):
 			"session_mirror_rows_trimmed": int(budget.get("rows_trimmed") or 0),
 			"session_registry_expired": expired,
 			"session_mirror_retention_days": int(retention_days),
+			"session_mirror_clock": clock_name,
 		}
 		janitor.log(f"[Janitor] session_mirror_purge: {json.dumps(metrics, ensure_ascii=False)}")
 		_emit_signals(kwargs.get("memory_manager"), metrics, after, growth_rows, growth_bytes)

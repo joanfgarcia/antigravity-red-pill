@@ -310,7 +310,13 @@ def evict_situation(memory_manager: Any) -> int:
 		return 0
 	from qdrant_client import models as _m
 
-	cutoff = time.time() - int(getattr(cfg, "SITUATION_TTL_DAYS", 30)) * 86400
+	from red_pill.core import activity_clocks as clocks
+
+	# AD-201: la evicción de `situation_memories` envejece en el reloj de
+	# memoria (operator por defecto); ausencia no cobra edad.
+	cutoff = clocks.memory_cutoff(int(getattr(cfg, "SITUATION_TTL_DAYS", 30)))
+	if cutoff is None:
+		return 0
 	flt = _m.Filter(must=[_m.FieldCondition(key="updated_at", range=_m.Range(lt=cutoff))])
 	try:
 		res, _ = client.scroll(COLLECTION, scroll_filter=flt, limit=1000, with_payload=False)
