@@ -15,7 +15,7 @@ default_class: necesidad
 # cualquiera de estos valores no requiere tocar código.
 reconcile:
   enabled: true
-  report_only: true   # P0: calcula y registra, no borra (P1 lo apaga)
+  report_only: false  # P1 activado 2026-12-20: evapora huérfanas con guardas y gracia (RFC-OBS-005)
   absences: 2         # rondas consecutivas sin emisión antes de evaporar
   grace_hours: 24     # ventana que conserva edad y acuse tras evaporar
 

@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### 🩺 Observabilidad — reconciliación del dolor activada (P1, RFC-OBS-005)
+
+- **[NEW] `reconcile.report_only: false` (P1) en `configs/signals/signal_profiles.yaml`.** Cumplidas las dos semanas de observación de P0 (vencieron el 2026-11-16) y con la ventana de gracia ya en `next` (`signal_grace`/`restore_within_grace`, 24 h para conservar edad y acuse), el reconciliador del auditor evapora ya solo las señales `SentinelAuditor` reconciliables que llevan `absences: 2` rondas seguidas sin emisión (ronda completa, todos los segmentos con veredicto; los eventos `fallo` no se tocan y `vitals` queda fuera). Es **configuración, no código**: hot reload por mtime, sin reinicio; los tests `test_signal_reconcile.py` fijan su modo informe con `policy={"report_only": True}` en vez de depender del YAML vivo y `test_politica_desde_yaml` verifica `report_only is False` (82 passed). Ronda medida antes de activar (`20261220T060156`): 0 candidatas, 0 ausentes, 0 `would_evaporate`; las huérfanas se limpiarán solas a partir de ahora. `AD-109` actualizado.
+
+### 🔍 Planner — el id en evidencia exige token suelto
+
+- **[FIX] El pre-pase deja de leer `OBS-004` dentro de `JOBS-004`.** `scripts/planner_state_audit.py` usaba `git log --grep` y pathspecs como subcadena: un `draft` salía promocionado a `in-progress` por trabajo de otro id. Ahora `_token_pattern`/`_has_token` exigen bordes no alfanuméricos en asuntos, ramas y ficheros (tolerando `-`/`_` en paths); aterrizado en `next` (`3f1eddf5`) con 2 tests nuevos (`tests/test_planner_state_audit.py`: 34 passed) y `ruff` limpio.
+
 ### 🧠 Memento — MEM-015 cerrado: reascensión, sueño profundo y S-06 títulos legacy
 
 - **[NEW] `deep_recall.log` por sesión + reascensión de notas selladas (MEM-015 S-01/S-02).** Ledger append-only por sesión con peso decaimiento τ=90d (sin TTL de calendario), compactación atómica y presupuesto nocturno 20-30 notas; escritores en `search_memento` (`source=deep_recall`) y marca del Operador (`scripts/deep_recall_mark.py`). `reascend_missing` detecta notas `ascended: true` sin punto vivo en Qdrant y las devuelve con el mismo `point_id` determinista (dry-run por defecto, presupuesto, filtros de calidad).

@@ -3526,7 +3526,7 @@ Con la ley actual, un fin de semana sin turnos suma +0.6/h a `necesidad` (≈ +2
 
 ## [AD-109] Dolor reconciliado: la señal del auditor muere cuando muere su causa (P0)
 **Date**: 2026-11-02
-**Status**: ACCEPTED & IMPLEMENTED (P0, report-only).
+**Status**: ACCEPTED & IMPLEMENTED (P0 report-only → P1 activo 2026-12-20).
 **Context**: Cuatro señales de intensidad 9–10 sobrevivieron horas o días a su causa (2026-11-02 12:00): `signal_service_down_failure` (10.0) con el proxy `active` y `/health` ok, `signal_sip_stuck_failure` (9.0) sin bucle, `signal_hung_service_failure` (9.0) con health 200 y `signal_memory_bloat_failure` (10.0) con 26 MB privados. `sync_to_thalamus` inyecta una señal por finding y **no existe el camino inverso** salvo el del journal (`auditor.py:461`); las curas evaporan a mano dentro de su propia rama y, a veces, nombres que no son suyos (`check_sip.py:125` evapora `hypervisor_unreachable`, que emite `drive_evaluator.py:251`).
 
 **Decision**: reconciliación declarativa al cerrar la ronda del auditor, con estas piezas:
@@ -3550,6 +3550,7 @@ Con la ley actual, un fin de semana sin turnos suma +0.6/h a `necesidad` (≈ +2
 - `evaporate_signals` ahora devuelve cuántos puntos borró (antes se tragaba la excepción y el log no probaba nada); `signals_by_source` expone las señales por emisor.
 - Deuda asumida: el janitor emite cuatro señales y no evapora ninguna (shard aparte); `vitals` queda fuera del alcance (eventos).
 - Cuando P1 se active, `report_only: false` en el YAML y nada más: no hay código que tocar.
+- **P1 activado (2026-12-20):** `reconcile.report_only: false` en `configs/signals/signal_profiles.yaml` (solo configuración, hot reload). Antes de activar, ronda `20261220T060156`: 0 candidatas, 0 ausentes, 0 `would_evaporate`. La evaporación automática queda limitada a señales `SentinelAuditor` reconciliables con 2 ausencias seguidas y ventana de gracia de 24 h.
 
 ## [AD-110] `REVIEW` y `CANCELLED`: reservar un frustrado de la purga y cerrar lo revisado
 **Date**: 2026-11-03
