@@ -92,6 +92,22 @@ def memory_clock_name() -> str:
 	return resolve_memory_clock()
 
 
+def resolve_buffer_clock(override: Any = None) -> str:
+	"""Reloj de los buffers de interacción: override explícito o `BUFFER_CLOCK`."""
+	if override is not None and str(override).strip() != "":
+		return normalize_clock(override)
+	try:
+		import red_pill.config as cfg
+
+		return normalize_clock(getattr(cfg, "BUFFER_CLOCK", AGENT))
+	except Exception:
+		return AGENT
+
+
+def buffer_clock_name() -> str:
+	return resolve_buffer_clock()
+
+
 def _state_path():
 	from red_pill.core.paths import get_state_dir
 
@@ -406,7 +422,14 @@ def record_day(clock: Any, ts: Optional[float] = None) -> bool:
 			if state is None:
 				return False
 			entry = state[name]
-			changed = _merge_new_days(entry, [ts])
+			changed = False
+			# El primer día del agente siembra su histórico desde `session_mirror`
+			# para no nacer sin pasado (si no hubiera filas, empieza vacío).
+			if name == AGENT and not entry.get("days"):
+				seed = _mirror_days(AGENT)
+				if seed:
+					changed = _seed_entry(entry, seed)
+			changed = _merge_new_days(entry, [ts]) or changed
 			if not changed:
 				return True
 			return _write_state(state)
@@ -451,15 +474,23 @@ def cutoff_for(clock: Any, units_days: float, now: Optional[float] = None) -> Op
 
 def memory_cutoff(units_days: float, now: Optional[float] = None, override: Any = None) -> Optional[float]:
 	"""Corte para una retención de memoria según `MEMORY_CLOCK` (parametrizable)."""
-	name = resolve_memory_clock(override)
-	return cutoff_for(name, units_days, now)
+	return cutoff_for(resolve_memory_clock(override), units_days, now)
+
+
+def buffer_cutoff(units_days: float, now: Optional[float] = None, override: Any = None) -> Optional[float]:
+	"""Corte para un buffer de interacción según `BUFFER_CLOCK` (parametrizable)."""
+	return cutoff_for(resolve_buffer_clock(override), units_days, now)
 
 
 def status(now: Optional[float] = None) -> Dict[str, Any]:
 	"""Resumen legible de los relojes (día más reciente y días conocidos)."""
 	now = time.time() if now is None else now
 	state = _read_state_readonly() or {}
-	out: Dict[str, Any] = {"memory_clock": resolve_memory_clock(), "clocks": {}}
+	out: Dict[str, Any] = {
+		"memory_clock": resolve_memory_clock(),
+		"buffer_clock": resolve_buffer_clock(),
+		"clocks": {},
+	}
 	for name in ACTIVE_CLOCKS:
 		entry = state.get(name) or _empty_entry()
 		days = list(entry.get("days") or [])

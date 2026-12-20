@@ -51,7 +51,11 @@ def _run(mm, tmp_path):
 
 
 def _clock(monkeypatch, days):
-	monkeypatch.setattr(ttl_mod, "read_active_day_clock", lambda: {"epoch": len(days), "days": list(days)})
+	monkeypatch.setattr(
+		ttl_mod,
+		"_read_buffer_day_clock",
+		lambda plugin_cfg=None: {"clock": "agent", "epoch": len(days), "days": list(days), "started_epoch": len(days)},
+	)
 
 
 class TestDiasActivos:
@@ -91,7 +95,7 @@ class TestDiasActivos:
 		assert memory_manager.has_signal("interaction_expiring_soon") is False
 
 	def test_sin_reloj_fail_closed_no_purga(self, memory_manager, config, monkeypatch, tmp_path):
-		monkeypatch.setattr(ttl_mod, "read_active_day_clock", lambda: None)
+		monkeypatch.setattr(ttl_mod, "_read_buffer_day_clock", lambda plugin_cfg=None: None)
 		pid = _seed(memory_manager, 100, session_id="ses_viejo")
 
 		res = _run(memory_manager, tmp_path)

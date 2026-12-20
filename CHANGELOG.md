@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### 🧺 Buffers de interacción → reloj `agent`, memoria curada → `operator` (AD-202)
+
+- **[FIX] La etiqueta de los buffers depende del origen de sus datos.** `interaction_memories` (turnos `USER`/`ASSISTANT` de sesiones opencode/pi/Gemini) y `memory_queue` (pares prompt/respuesta de esas mismas sesiones) son datos generados por la interacción del agente —por su cuenta (awakenings) o con el Operador—, no por el sistema. Nuevo `BUFFER_CLOCK` (default `agent`, validado estricto, override `clock` por plugin) y `buffer_cutoff()` en `core/activity_clocks.py`; `interaction_ttl` y `queue_purge_rendered` lo usan. La memoria curada (escalera/reaper/erosión, Memento, `session_mirror`, semáforos) sigue en `MEMORY_CLOCK=operator`. `record_day("agent")` siembra su histórico desde `session_mirror` la primera vez.
+- Tests: `tests/test_activity_clocks.py` ampliado (BUFFER_CLOCK/validación, memoria vs buffer, siembra histórica de agent) + fixtures de TTL/cola; suites dirigidas 89 passed; `ruff` limpio.
+
 ### 🕰️ Relojes de actividad — etiqueta `clock` y toda la memoria en `operator` (AD-201)
 
 - **[NEW] Cuatro relojes con una etiqueta (`core/activity_clocks.py`).** `natural`/vacío/`null` (calendario, avanza siempre), `operator` (días con interacción real del Operador), `agent` (días en que el agente trabajó) y `system` (días con el sistema inicializado). Estado persistido monótono `state/activity_clocks.json` por reloj, atómico y con lock entre procesos; backfills de días viejos no inflan el epoch; el histórico `olvido_active_days.json` migra como `operator`. Los relojes de actividad sin estado/días suficientes devuelven `None` (fail-closed).

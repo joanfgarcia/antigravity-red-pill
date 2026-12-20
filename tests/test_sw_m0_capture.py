@@ -167,7 +167,9 @@ async def test_purge_gate_cap_de_edad_purga_no_renderizados(tmp_path, monkeypatc
 
 	now = time.time()
 	days = [now - (39 - i) * 86400 for i in range(40)]
-	monkeypatch.setattr(ttl_mod, "read_active_day_clock", lambda: {"epoch": len(days), "days": days})
+	monkeypatch.setattr(
+		ttl_mod, "_read_buffer_day_clock", lambda plugin_cfg=None: {"clock": "agent", "epoch": len(days), "days": days, "started_epoch": len(days)}
+	)
 	monkeypatch.setattr(cfgmod, "SW_PURGE_GATE_ENABLED", True, raising=False)
 	monkeypatch.setattr(cfgmod, "INTERACTION_MAX_AGE_DAYS", 1, raising=False)
 	result = await InteractionTTLPlugin().execute(FakeJanitor(), {}, memory_manager=mem)

@@ -5,9 +5,10 @@ drenaje deja atrás (failed_ids que hoy quedan para siempre, noches con la
 VRAM llena). El almacenamiento raw duradero es Memento — Qdrant conserva solo
 la ventana caliente.
 
-El aviso previo y el tope duro se miden en **días activos** (reloj de
-`metabolism/forgetting.py`): una ausencia del Operador no cobra edad ni dispara
-una purga al volver. Sin reloj legible, fail-closed: no se decide nada.
+Aviso y tope duro se miden en **días activos** del reloj `BUFFER_CLOCK`
+(`agent` por defecto: los datos de este buffer los genera la interacción del
+agente, por su cuenta o con el Operador). Una ausencia de ambos no cobra edad.
+Sin reloj legible, fail-closed: no se decide nada.
 
 Guardarraíl: el TTL debe superar la ventana del pre-heating
 (PRE_HEATING_LOOKBACK_HOURS, única fuente de verdad desde que el hardcode 48h
@@ -20,10 +21,16 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from red_pill.metabolism.forgetting import read_active_day_clock
 from red_pill.swarm.agents.janitor_plugins.base import JanitorPlugin, bury_signal
 
 logger = logging.getLogger(__name__)
+
+
+def _read_buffer_day_clock(plugin_cfg: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+	"""Snapshot del reloj del buffer (`BUFFER_CLOCK`, override `clock` del plugin)."""
+	from red_pill.core import activity_clocks as clocks
+
+	return clocks.read_clock(clocks.resolve_buffer_clock((plugin_cfg or {}).get("clock")))
 
 
 def _active_day_cutoff(days: List[float], active_days: int) -> Optional[float]:
@@ -106,7 +113,7 @@ class InteractionTTLPlugin(JanitorPlugin):
 			# legible, fail-closed: no se decide nada sobre el buffer.
 			warn_days = int(getattr(cfg, "INTERACTION_WARN_BEFORE_DAYS", 7))
 			max_age_days = int(getattr(cfg, "INTERACTION_MAX_AGE_DAYS", 30))
-			clock = read_active_day_clock()
+			clock = _read_buffer_day_clock(plugin_cfg)
 			days: List[float] = []
 			if isinstance(clock, dict):
 				days = sorted(float(d) for d in (clock.get("days") or []) if isinstance(d, (int, float)))

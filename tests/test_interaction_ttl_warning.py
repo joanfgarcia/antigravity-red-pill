@@ -34,7 +34,9 @@ def clock(monkeypatch):
 
 	now = time.time()
 	days = [now - (39 - i) * 86400 for i in range(40)]
-	monkeypatch.setattr(ttl_mod, "read_active_day_clock", lambda: {"epoch": len(days), "days": days})
+	monkeypatch.setattr(
+		ttl_mod, "_read_buffer_day_clock", lambda plugin_cfg=None: {"clock": "agent", "epoch": len(days), "days": days, "started_epoch": len(days)}
+	)
 	return days
 
 

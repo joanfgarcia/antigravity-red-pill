@@ -44,18 +44,26 @@ class TestNormalizacion:
 		from red_pill.config import RedPillConfig
 
 		assert RedPillConfig().MEMORY_CLOCK == "operator"
+		assert RedPillConfig().BUFFER_CLOCK == "agent"
 		assert RedPillConfig(MEMORY_CLOCK="agent").MEMORY_CLOCK == "agent"
 		assert RedPillConfig(MEMORY_CLOCK="").MEMORY_CLOCK == "natural"
+		assert RedPillConfig(BUFFER_CLOCK="system").BUFFER_CLOCK == "system"
 		with pytest.raises(Exception):
 			RedPillConfig(MEMORY_CLOCK="inventado")
+		with pytest.raises(Exception):
+			RedPillConfig(BUFFER_CLOCK="inventado")
 
 	def test_memory_clock_override(self, monkeypatch):
 		import red_pill.config as cfg
 
 		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "agent", raising=False)
+		monkeypatch.setattr(cfg, "BUFFER_CLOCK", "system", raising=False)
 		assert clocks.memory_clock_name() == "agent"
 		assert clocks.resolve_memory_clock("system") == "system"
 		assert clocks.resolve_memory_clock("natural") == "natural"
+		assert clocks.buffer_clock_name() == "system"
+		assert clocks.resolve_buffer_clock() == "system"
+		assert clocks.resolve_buffer_clock("operator") == "operator"
 
 
 class TestRelojesActividad:
@@ -111,11 +119,17 @@ class TestRelojesActividad:
 		state, _ = _install_paths(monkeypatch, tmp_path)
 		now = time.time()
 		agent_days = _days_back(35, now)
+		operator_days = _days_back(35, now - 10 * DAY)
 		state.write_text(
 			json.dumps(
 				{
 					"agent": {"epoch": 35, "days": agent_days, "last_date": clocks._date_of(agent_days[-1]), "started_epoch": 35},
-					"operator": {"epoch": 1, "days": [agent_days[-1]], "last_date": clocks._date_of(agent_days[-1]), "started_epoch": 1},
+					"operator": {
+						"epoch": 35,
+						"days": operator_days,
+						"last_date": clocks._date_of(operator_days[-1]),
+						"started_epoch": 35,
+					},
 				}
 			),
 			encoding="utf-8",
@@ -123,8 +137,31 @@ class TestRelojesActividad:
 		import red_pill.config as cfg
 
 		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "agent", raising=False)
+		monkeypatch.setattr(cfg, "BUFFER_CLOCK", "operator", raising=False)
 		assert clocks.memory_cutoff(30, now) == agent_days[-30]
-		assert clocks.memory_cutoff(30, now, override="operator") is None
+		assert clocks.memory_cutoff(30, now, override="operator") == operator_days[-30]
+		assert clocks.buffer_cutoff(30, now) == operator_days[-30]
+		# Por defecto el buffer es `agent`; la memoria, `operator`.
+		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "operator", raising=False)
+		monkeypatch.setattr(cfg, "BUFFER_CLOCK", "agent", raising=False)
+		assert clocks.memory_cutoff(30, now) == operator_days[-30]
+		assert clocks.buffer_cutoff(30, now) == agent_days[-30]
+
+	def test_record_day_agent_siembra_historico_del_espejo(self, monkeypatch, tmp_path):
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		hist = _days_back(3, now - DAY)[:2]  # dos días anteriores al de hoy
+		calls = []
+
+		def _mirror(clock, after=None):
+			calls.append((clock, after))
+			return hist
+
+		monkeypatch.setattr(clocks, "_mirror_days", _mirror)
+		assert clocks.record_day("agent", now) is True
+		snap = clocks.read_clock("agent")
+		assert calls and calls[0][0] == "agent"
+		assert snap["epoch"] == 3 and len(snap["days"]) == 3 and snap["days"][-1] == clocks._day_start(now)
 
 	def test_migracion_reloj_legado_del_olvido(self, monkeypatch, tmp_path):
 		state, legacy = _install_paths(monkeypatch, tmp_path)

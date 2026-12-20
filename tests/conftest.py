@@ -341,7 +341,7 @@ def _memory_clock_operador_activo(monkeypatch, tmp_path_factory):
 		"last_date": clocks._date_of(days[-1]),
 		"started_epoch": len(days),
 	}
-	state = {name: (dict(entry) if name == "operator" else clocks._empty_entry()) for name in clocks.ACTIVE_CLOCKS}
+	state = {name: (dict(entry) if name in ("operator", "agent") else clocks._empty_entry()) for name in clocks.ACTIVE_CLOCKS}
 	clocks._write_state(state)
 
 

@@ -61,10 +61,11 @@ class QueuePurgeRenderedPlugin(JanitorPlugin):
 
 		from red_pill.core import activity_clocks as clocks
 
-		# AD-201: margen de retención en el reloj de memoria (operator por
-		# defecto): una ausencia no cobra edad. Sin reloj legible, fail-closed:
-		# no se purga por edad (la falta de voz del Operador sigue fuera).
-		cutoff_ts = clocks.memory_cutoff(margin_days, override=plugin_cfg.get("clock"))
+		# AD-202: margen de retención en el reloj del buffer (`BUFFER_CLOCK`,
+		# `agent` por defecto: filas generadas por interacción del agente). Una
+		# ausencia no cobra edad. Sin reloj legible, fail-closed: no se purga por
+		# edad (la falta de voz del Operador sigue fuera).
+		cutoff_ts = clocks.buffer_cutoff(margin_days, override=plugin_cfg.get("clock"))
 		cutoff_day = datetime.fromtimestamp(cutoff_ts, timezone.utc).date().isoformat() if cutoff_ts is not None else None
 		purged_groups = 0
 		purged_no_voice = 0
