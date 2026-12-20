@@ -1129,9 +1129,9 @@ class RedPillConfig(BaseSettings):
 	# RFC-OLV-001 · la escalera del olvido. Una sola política de borrado, en
 	# días ACTIVOS (nunca calendario). off | dry_run (informe) | enforce.
 	SW_FORGETTING_LADDER_MODE: str = "off"
-	# AD-201: etiqueta de reloj para todo lo de memoria curada (sueño, Memento,
-	# engramas, espejo, semáforos). operator por defecto: una ausencia del
-	# Operador no cobra edad y la memoria se acumula antes de purgarse.
+	# AD-201: etiqueta de reloj para la memoria curada (sueño, Memento,
+	# engramas, olvido). operator por defecto: una ausencia del Operador no
+	# cobra edad y la memoria se acumula antes de purgarse.
 	# Valores: operator | agent | system | natural (o vacío/None).
 	MEMORY_CLOCK: str = "operator"
 	# AD-202: reloj de los buffers de interacción (`interaction_memories` y
@@ -1140,7 +1140,14 @@ class RedPillConfig(BaseSettings):
 	# solo cuentan días en que el agente trabajó. Parametrizable igual.
 	BUFFER_CLOCK: str = "agent"
 
-	@field_validator("MEMORY_CLOCK", "BUFFER_CLOCK", mode="before")
+	# AD-203: el espejo canónico guarda turnos generados por la interacción del
+	# agente (por su cuenta o con el Operador) → `agent`. Parametrizable.
+	SESSION_MIRROR_CLOCK: str = "agent"
+	# AD-203: los semáforos de situación los deriva el metabolismo del sistema
+	# sin intervención del agente/operador → `system`. Parametrizable.
+	SITUATION_CLOCK: str = "system"
+
+	@field_validator("MEMORY_CLOCK", "BUFFER_CLOCK", "SESSION_MIRROR_CLOCK", "SITUATION_CLOCK", mode="before")
 	@classmethod
 	def _validate_activity_clock(cls, v: Any) -> str:
 		from red_pill.core.activity_clocks import normalize_clock

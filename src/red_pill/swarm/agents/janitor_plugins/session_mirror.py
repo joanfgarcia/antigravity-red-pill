@@ -32,8 +32,9 @@ class SessionMirrorPurgePlugin(JanitorPlugin):
 		retention_days = float(plugin_cfg.get("retention_days", getattr(app_cfg, "SESSION_MIRROR_RETENTION_DAYS", 30)))
 		growth_rows = int(plugin_cfg.get("growth_rows", getattr(app_cfg, "SESSION_MIRROR_GROWTH_ROWS", 200000)))
 		growth_bytes = int(plugin_cfg.get("growth_bytes", getattr(app_cfg, "SESSION_MIRROR_GROWTH_BYTES", 536870912)))
-		# AD-201: retención del espejo (memoria) en el reloj de memoria.
-		clock_name = clocks.resolve_memory_clock(plugin_cfg.get("clock"))
+		# AD-203: el espejo guarda turnos generados por la interacción del agente
+		# (por su cuenta o con el Operador): reloj `agent` por defecto.
+		clock_name = clocks.resolve_session_mirror_clock(plugin_cfg.get("clock"))
 
 		janitor.log(f"[Janitor] Running session_mirror_purge (retention={retention_days}d, clock={clock_name})...")
 		mirror = SessionMirror()

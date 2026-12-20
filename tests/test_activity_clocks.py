@@ -48,10 +48,18 @@ class TestNormalizacion:
 		assert RedPillConfig(MEMORY_CLOCK="agent").MEMORY_CLOCK == "agent"
 		assert RedPillConfig(MEMORY_CLOCK="").MEMORY_CLOCK == "natural"
 		assert RedPillConfig(BUFFER_CLOCK="system").BUFFER_CLOCK == "system"
+		assert RedPillConfig().SESSION_MIRROR_CLOCK == "agent"
+		assert RedPillConfig(SESSION_MIRROR_CLOCK="operator").SESSION_MIRROR_CLOCK == "operator"
+		assert RedPillConfig().SITUATION_CLOCK == "system"
+		assert RedPillConfig(SITUATION_CLOCK="operator").SITUATION_CLOCK == "operator"
 		with pytest.raises(Exception):
 			RedPillConfig(MEMORY_CLOCK="inventado")
 		with pytest.raises(Exception):
 			RedPillConfig(BUFFER_CLOCK="inventado")
+		with pytest.raises(Exception):
+			RedPillConfig(SESSION_MIRROR_CLOCK="inventado")
+		with pytest.raises(Exception):
+			RedPillConfig(SITUATION_CLOCK="inventado")
 
 	def test_memory_clock_override(self, monkeypatch):
 		import red_pill.config as cfg
@@ -64,6 +72,10 @@ class TestNormalizacion:
 		assert clocks.buffer_clock_name() == "system"
 		assert clocks.resolve_buffer_clock() == "system"
 		assert clocks.resolve_buffer_clock("operator") == "operator"
+		assert clocks.resolve_session_mirror_clock() == "agent"
+		assert clocks.resolve_session_mirror_clock("operator") == "operator"
+		assert clocks.resolve_situation_clock() == "system"
+		assert clocks.resolve_situation_clock("agent") == "agent"
 
 
 class TestRelojesActividad:
@@ -226,6 +238,48 @@ class TestRelojesActividad:
 		assert first["epoch"] == 2 and state.exists()
 		# Releer sin días nuevos no cambia.
 		assert clocks.refresh_clock("operator", now)["epoch"] == 2
+
+
+class TestEviccionSituation:
+	def test_evict_situation_usa_reloj_system(self, memory_manager, monkeypatch, tmp_path):
+		from qdrant_client.http import models
+
+		from red_pill.metabolism import situation_semaphore as ss
+
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		days = _days_back(40, now)
+		state.write_text(
+			json.dumps(
+				{
+					"system": {
+						"epoch": 40,
+						"days": days,
+						"last_date": clocks._date_of(days[-1]),
+						"started_epoch": 40,
+					}
+				}
+			),
+			encoding="utf-8",
+		)
+		memory_manager._ensure_collection(ss.COLLECTION)
+		old = "00000000-0000-0000-0000-00000000ef01"
+		fresh = "00000000-0000-0000-0000-00000000ef02"
+		memory_manager.client.upsert(
+			collection_name=ss.COLLECTION,
+			points=[
+				models.PointStruct(id=old, vector=[0.1] * 384, payload={"updated_at": now - 35 * DAY}),
+				models.PointStruct(id=fresh, vector=[0.2] * 384, payload={"updated_at": now}),
+			],
+		)
+		assert ss.evict_situation(memory_manager) == 1
+		assert memory_manager.client.retrieve(collection_name=ss.COLLECTION, ids=[old]) == []
+		assert memory_manager.client.retrieve(collection_name=ss.COLLECTION, ids=[fresh])
+
+	def test_sin_reloj_system_es_fail_closed(self, memory_manager, monkeypatch, tmp_path):
+		_install_paths(monkeypatch, tmp_path)
+		assert clocks.resolve_situation_clock() == "system"
+		assert clocks.cutoff_for("system", 30) is None
 
 
 class TestIdentidadRelojEnPayload:

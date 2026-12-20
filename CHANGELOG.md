@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### 🪞 Espejo canónico → `agent` y semáforos de situación → `system` (AD-203)
+
+- **[FIX] Clasificación por origen del dato completada en los dos casos que quedaban.** `SESSION_MIRROR_CLOCK=agent` para la retención/purga/stub del espejo de turnos (los genera la interacción del agente, por su cuenta o con el Operador); `SITUATION_CLOCK=system` para la evicción de `situation_memories` (los deriva automáticamente el metabolismo del sistema sin intervención directa). Ambos validados estrictos en config y con override `clock` por plugin en `session_mirror_purge`; `MEMORY_CLOCK=operator` queda solo para la memoria curada (escalera/reaper/erosión del olvido, Memento, engramas). `evict_situation` pasa a fail-closed sin reloj `system` legible. Tests nuevos en `test_activity_clocks.py` (config y evicción de situación con reloj `system`) + suites de espejo/situación/config/TTL: 96 passed; `ruff` limpio.
+
 ### 🧺 Buffers de interacción → reloj `agent`, memoria curada → `operator` (AD-202)
 
 - **[FIX] La etiqueta de los buffers depende del origen de sus datos.** `interaction_memories` (turnos `USER`/`ASSISTANT` de sesiones opencode/pi/Gemini) y `memory_queue` (pares prompt/respuesta de esas mismas sesiones) son datos generados por la interacción del agente —por su cuenta (awakenings) o con el Operador—, no por el sistema. Nuevo `BUFFER_CLOCK` (default `agent`, validado estricto, override `clock` por plugin) y `buffer_cutoff()` en `core/activity_clocks.py`; `interaction_ttl` y `queue_purge_rendered` lo usan. La memoria curada (escalera/reaper/erosión, Memento, `session_mirror`, semáforos) sigue en `MEMORY_CLOCK=operator`. `record_day("agent")` siembra su histórico desde `session_mirror` la primera vez.

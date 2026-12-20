@@ -108,6 +108,30 @@ def buffer_clock_name() -> str:
 	return resolve_buffer_clock()
 
 
+def resolve_session_mirror_clock(override: Any = None) -> str:
+	"""Reloj del espejo canónico de turnos: override o `SESSION_MIRROR_CLOCK`."""
+	if override is not None and str(override).strip() != "":
+		return normalize_clock(override)
+	try:
+		import red_pill.config as cfg
+
+		return normalize_clock(getattr(cfg, "SESSION_MIRROR_CLOCK", AGENT))
+	except Exception:
+		return AGENT
+
+
+def resolve_situation_clock(override: Any = None) -> str:
+	"""Reloj de los semáforos de situación: override o `SITUATION_CLOCK`."""
+	if override is not None and str(override).strip() != "":
+		return normalize_clock(override)
+	try:
+		import red_pill.config as cfg
+
+		return normalize_clock(getattr(cfg, "SITUATION_CLOCK", SYSTEM))
+	except Exception:
+		return SYSTEM
+
+
 def _state_path():
 	from red_pill.core.paths import get_state_dir
 
@@ -489,6 +513,8 @@ def status(now: Optional[float] = None) -> Dict[str, Any]:
 	out: Dict[str, Any] = {
 		"memory_clock": resolve_memory_clock(),
 		"buffer_clock": resolve_buffer_clock(),
+		"session_mirror_clock": resolve_session_mirror_clock(),
+		"situation_clock": resolve_situation_clock(),
 		"clocks": {},
 	}
 	for name in ACTIVE_CLOCKS:
