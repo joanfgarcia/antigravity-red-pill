@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### 🌙 Nocturno — el backup cloud vuelve a encolarse como hijo del sueño
+
+- **[FIX] `schedule_pulse.py` regeneraba `redpill-nightly.service` llamando directo a `job submit --recipe nightly.yaml`, perdiendo el wrapper `scripts/nightly_cloud_backup.sh` que además encola `cloud_backup` con `--parent`.** Medido el 2026-12-20: la unit se reescribió el 2026-12-15 11:18 y ninguna noche del 16 al 19 tuvo job de backup cloud (último hijo, `3279649d`, padre `42314f4d`, 15-dic). Ahora Linux y macOS usan el wrapper (`_nightly_enqueue_command()`), y el backup de esta noche se encoló a mano como `e2f682cd` (`BLOCKED` hijo de `9964e751`). Test en `tests/test_nightly_cloud_backup.py`.
+
 ### 🩺 Observabilidad — reconciliación del dolor activada (P1, RFC-OBS-005)
 
 - **[NEW] `reconcile.report_only: false` (P1) en `configs/signals/signal_profiles.yaml`.** Cumplidas las dos semanas de observación de P0 (vencieron el 2026-11-16) y con la ventana de gracia ya en `next` (`signal_grace`/`restore_within_grace`, 24 h para conservar edad y acuse), el reconciliador del auditor evapora ya solo las señales `SentinelAuditor` reconciliables que llevan `absences: 2` rondas seguidas sin emisión (ronda completa, todos los segmentos con veredicto; los eventos `fallo` no se tocan y `vitals` queda fuera). Es **configuración, no código**: hot reload por mtime, sin reinicio; los tests `test_signal_reconcile.py` fijan su modo informe con `policy={"report_only": True}` en vez de depender del YAML vivo y `test_politica_desde_yaml` verifica `report_only is False` (82 passed). Ronda medida antes de activar (`20261220T060156`): 0 candidatas, 0 ausentes, 0 `would_evaporate`; las huérfanas se limpiarán solas a partir de ahora. `AD-109` actualizado.
