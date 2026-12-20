@@ -148,6 +148,18 @@ class SleepPhaseMinion(Minion):
 		start = time.time()
 		try:
 			prev_total, prev_metrics = _read_state()
+			# Progreso fino in-process: el dag_job pasa `RP_PROGRESS_FILE` en
+			# `kwargs["env"]` (no en os.environ); exponerlo como callback permite
+			# que `job list` muestre "· hubs … k/N" dentro de la etapa.
+			progress_cb = None
+			env = kwargs.get("env") or {}
+			progress_file = env.get("RP_PROGRESS_FILE") if isinstance(env, dict) else None
+			if progress_file:
+				from red_pill.core.progress import report_stage_progress_to
+
+				def progress_cb(label, current, total, **extra):  # noqa: ANN001
+					report_stage_progress_to(progress_file, label=label, current=current, total=total, **extra)
+
 			ctx = SleepContext(
 				memory_manager=MemoryManager(),
 				mode=mode,
@@ -158,6 +170,7 @@ class SleepPhaseMinion(Minion):
 				# la etapa es `pausable`): el drenaje la consulta por batch y lanza
 				# JobPauseRequested si el operador pausó el job a medias.
 				pause_probe=kwargs.get("pause_probe"),
+				progress_cb=progress_cb,
 			)
 			run_sleep_phase(ctx, phase_index)
 			metrics = dict(getattr(ctx, "metrics", {}) or {})

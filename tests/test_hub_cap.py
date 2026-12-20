@@ -9,7 +9,7 @@ from red_pill.metabolism.phases import consolidation as cons
 
 
 def _patch(monkeypatch, captured):
-	def fake_synth(mm, collections=("work_memories", "social_memories"), limit_sessions=None, synthesizer=None, affect_fn=None):
+	def fake_synth(mm, collections=("work_memories", "social_memories"), limit_sessions=None, synthesizer=None, affect_fn=None, progress_cb=None):
 		captured["limit"] = limit_sessions
 		return {"enabled": True, "hubs_written": 1}
 

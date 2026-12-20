@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### 😴 Sueño — avance fino en la síntesis de hubs (`job list` ya no se congela)
+
+- **[NEW] Progreso fino dentro de `consolidation`.** `synthesize_session_hubs` acepta `progress_cb` y publica por sesión `hubs <colección>` `k/N` (con `session`, `members`, `state`/`result`) en el `RP_PROGRESS_FILE` del job; `job list` lo muestra como `· hubs work_memories 263/950`. `SleepPhaseMinion` lo conecta leyendo `RP_PROGRESS_FILE` de `kwargs["env"]` (in-process, sin tocar `os.environ`), `SleepContext.progress_cb` lo pasa a `HubSynthesisPhase`, y `thread` publica su propio paso 0/1. Nuevo helper `report_stage_progress_to(path, **data)` en `core/progress.py`.
+- **[NEW] Journal con inicio/fin de cada síntesis LLM.** `_synthesize_one` registra `[HUBS] i/N sintetizando colección:sesión (miembros, chars)` justo antes de la llamada al sintetizador (incluye `parte <key>` en polaroids) y `[HUBS] i/N colección:sesión → written|failed|waiting|skipped (Xs)`; por colección se registra inicio (`N sesiones con ≥2 miembros`) y cierre con escritos/saltados/fallidos/espera y duración. Explica por qué la noche puede tardar: el backlog de reascensión de Memento (626 sesiones) cambia el `hub_input_hash` y obliga a resintetizar hubs.
+- Tests: `test_hubs_reporta_progreso_fino`, `test_report_stage_progress_to_ruta_explicita`, `test_phase_expone_progress_cb_desde_env`; 91 passed en las suites de hubs/progreso/sueño, `ruff` limpio.
+
 ### 🌙 Nocturno — el backup cloud vuelve a encolarse como hijo del sueño
 
 - **[FIX] `schedule_pulse.py` regeneraba `redpill-nightly.service` llamando directo a `job submit --recipe nightly.yaml`, perdiendo el wrapper `scripts/nightly_cloud_backup.sh` que además encola `cloud_backup` con `--parent`.** Medido el 2026-12-20: la unit se reescribió el 2026-12-15 11:18 y ninguna noche del 16 al 19 tuvo job de backup cloud (último hijo, `3279649d`, padre `42314f4d`, 15-dic). Ahora Linux y macOS usan el wrapper (`_nightly_enqueue_command()`), y el backup de esta noche se encoló a mano como `e2f682cd` (`BLOCKED` hijo de `9964e751`). Test en `tests/test_nightly_cloud_backup.py`.

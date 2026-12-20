@@ -18,6 +18,18 @@ def test_progress_file_roundtrip(tmp_path):
 	assert read_job_progress("no-existe") is None
 
 
+def test_report_stage_progress_to_ruta_explicita(tmp_path):
+	import json
+
+	from red_pill.core.progress import report_stage_progress_to
+
+	path = tmp_path / "job.progress.json"
+	report_stage_progress_to(path, label="hubs work_memories", current=3, total=9, session="work_memories:ses_a")
+	data = json.loads(path.read_text(encoding="utf-8"))
+	assert data["label"] == "hubs work_memories" and data["current"] == 3 and data["total"] == 9
+	assert data["session"] == "work_memories:ses_a" and "updated_at" in data
+
+
 def test_cli_merge_solo_processing():
 	write_job_progress("proc0001", {"label": "sesión", "current": 4, "total": 10})
 	prog = _progress_display({"id": "proc0001", "status": "PROCESSING", "progress": {"current": 2, "total": 5, "percent": 40}})

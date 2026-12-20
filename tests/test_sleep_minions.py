@@ -104,6 +104,32 @@ def test_phase_ok(monkeypatch):
 	assert res["total_processed"] == 42
 
 
+def test_phase_expone_progress_cb_desde_env(monkeypatch, tmp_path):
+	"""El minion in-process lee RP_PROGRESS_FILE de kwargs['env'] y lo pasa como callback."""
+	monkeypatch.setattr("red_pill.metabolism.phases.SLEEP_PHASES", [_FakePhase("consolidation")])
+	monkeypatch.setattr("red_pill.memory.MemoryManager", lambda: _FakeMM())
+
+	class _Ctx:
+		def __init__(self, **kw):
+			self.total_processed = 0
+			self.progress_cb = kw.get("progress_cb")
+
+	def _run_phase(ctx, phase_index):
+		assert callable(ctx.progress_cb)
+		ctx.progress_cb(label="hubs work_memories", current=2, total=5, session="work_memories:ses_a")
+
+	monkeypatch.setattr("red_pill.metabolism.phases.base.SleepContext", _Ctx)
+	monkeypatch.setattr("red_pill.metabolism.sleep.run_sleep_phase", _run_phase)
+
+	progress_file = tmp_path / "job.progress.json"
+	m = SleepPhaseMinion()
+	res = _run(m.execute("", phase_index=0, env={"RP_PROGRESS_FILE": str(progress_file)}))
+	assert res["status"] == "success"
+	data = json.loads(progress_file.read_text(encoding="utf-8"))
+	assert data["label"] == "hubs work_memories" and data["current"] == 2 and data["total"] == 5
+	assert data["session"] == "work_memories:ses_a"
+
+
 def test_phase_fuera_de_rango(monkeypatch):
 	monkeypatch.setattr("red_pill.metabolism.phases.SLEEP_PHASES", [_FakePhase("consolidation")])
 	m = SleepPhaseMinion()

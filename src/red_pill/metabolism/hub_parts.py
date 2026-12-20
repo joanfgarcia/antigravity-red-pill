@@ -437,6 +437,7 @@ def synthesize_parts(
 	budget: int,
 	force: bool = False,
 	failure_reasons: Optional[List[Tuple[str, str]]] = None,
+	progress_tag: str = "",
 ) -> str:
 	"""Escribe las partes y luego la raíz (MEM-011 F2). Devuelve el veredicto.
 
@@ -475,6 +476,7 @@ def synthesize_parts(
 				point_id=pid,
 				hub_role="part",
 				part_key=part.part_key,
+				progress_tag=progress_tag,
 			)
 		except HubBudgetError:
 			result = "summary_over_global"

@@ -283,6 +283,7 @@ def _synthesize_one(
 	point_id: Optional[str] = None,
 	hub_role: str = "root",
 	part_key: Optional[str] = None,
+	progress_tag: str = "",
 ) -> str:
 	"""Escribe (upsert) el hub de un grupo de sesión y marca sus miembros.
 
@@ -407,6 +408,14 @@ def _synthesize_one(
 		return _fail("summary_over_global", billable=False)
 
 	chunks = _members_to_chunks(members)
+	# Feedback en vivo: este es el punto donde empieza la llamada LLM (la que
+	# tarda minutos); sin esta línea el journal solo enseña escrituras de Qdrant.
+	_tag = f"{progress_tag} " if progress_tag else ""
+	_part = f" · parte {part_key}" if part_key else ""
+	logger.info(
+		f"[HUBS] {_tag}sintetizando {collection}:{session_id}{_part} "
+		f"({len(members)} miembros, {sum(len(str(c.get('summary') or '')) for c in chunks)} chars)"
+	)
 	try:
 		hub = synthesizer(chunks, cache_namespace=f"{collection}:{session_id}") or {}
 	except HubBudgetError as exc:
@@ -787,11 +796,16 @@ def synthesize_session_hubs(
 	synthesizer: Optional[Callable] = None,
 	affect_fn: Optional[Callable] = None,
 	force_sessions: Optional[Set[str]] = None,
+	progress_cb: Optional[Callable[..., None]] = None,
 ) -> Dict[str, Any]:
 	"""Sintetiza hubs de sesión sobre engramas existentes (tras SW_HUBS_ENABLED).
 
 	`force_sessions` re-sintetiza SOLO esas sesiones aunque su `hub_input_hash`
 	no haya cambiado (remediación de hubs truncados por el cap viejo).
+
+	`progress_cb` (opcional) recibe `label="hubs <colección>"`, `current`, `total`,
+	`session`, `state`/`result` — lo conecta la fase de sueño con el fichero de
+	progreso del job para que `job list` no parezca congelado durante horas.
 	"""
 	if not bool(getattr(cfg, "SW_HUBS_ENABLED", False)):
 		return {"hubs_written": 0, "hubs_skipped": 0, "hubs_failed": 0, "sessions": 0, "enabled": False}
@@ -829,16 +843,29 @@ def synthesize_session_hubs(
 		# diccionario: con el índice, un prefijo de sesiones de un solo miembro
 		# gastaba el cupo y la cola no se visitaba nunca (RFC-OLV-001, hallazgo
 		# lateral del despertar de las 20:00).
+		eligible = [(sid, members) for sid, members in groups.items() if len(members) >= HUB_MIN_SESSION_MEMBERS]
+		total_sessions = len(eligible)
+		before = dict(stats)
+		collection_started = time.monotonic()
+		logger.info(f"[HUBS] {collection}: {total_sessions} sesión(es) con ≥{HUB_MIN_SESSION_MEMBERS} miembros — revisando/sintetizando")
+
+		def _report(current: int, **extra) -> None:
+			if not callable(progress_cb):
+				return
+			try:
+				progress_cb(label=f"hubs {collection}", current=current, total=total_sessions, **extra)
+			except Exception:
+				pass
+
+		_report(0)
 		processed = 0
 		_cap = limit_sessions if limit_sessions and limit_sessions > 0 else None
-		for session_id, members in groups.items():
+		for session_index, (session_id, members) in enumerate(eligible, 1):
 			if _cap is not None and processed >= _cap:
 				break
-			if len(members) < HUB_MIN_SESSION_MEMBERS:
-				# Hub de una sola idea: el engrama ya es buscable; no se
-				# parafrasea ni se oculta (evita perder precisión).
-				continue
 			stats["sessions"] += 1
+			_session_label = f"{collection}:{session_id}"
+			_report(session_index - 1, session=_session_label, members=len(members), state="start")
 			force = bool(force_sessions and session_id in force_sessions)
 			# Un bloqueo determinista (body > esquema, sin split posible) no se
 			# re-paga cada noche: el input no cambia solo. El Operador puede
@@ -848,10 +875,12 @@ def synthesize_session_hubs(
 			if not force and (_is_blocked(collection, session_id) or _has_blocked_part(collection, session_id)):
 				stats["hubs_skipped"] += 1
 				logger.info(f"[HUBS] {collection}:{session_id} bloqueada; se omite (sin reintento determinista).")
+				_report(session_index, session=_session_label, result="skipped")
 				continue
 			# Fail-soft POR SESIÓN: un hub malo no puede abortar la colección
 			# (incidente 2026-11-09: una textura fuera de esquema se llevó por
 			# delante 7 grupos pendientes).
+			session_started = time.monotonic()
 			try:
 				if bool(getattr(cfg, "SW_HUB_POLAROID_ENABLED", False)):
 					from red_pill.metabolism.distiller import hub_budget
@@ -867,6 +896,7 @@ def synthesize_session_hubs(
 						budget=hub_budget(),
 						force=force,
 						failure_reasons=failure_reasons,
+						progress_tag=f"{session_index}/{total_sessions}",
 					)
 					if parts_result != "no_parts":
 						result = parts_result
@@ -874,10 +904,16 @@ def synthesize_session_hubs(
 							stats["hubs_written"] += 1
 						elif result == "failed":
 							stats["hubs_failed"] += 1
-							failed_sessions.append(f"{collection}:{session_id}")
+							failed_sessions.append(_session_label)
 						elif result == "skipped":
 							stats["hubs_skipped"] += 1
 						processed += 1
+						if result != "skipped":
+							logger.info(
+								f"[HUBS] {session_index}/{total_sessions} {_session_label} → {result} "
+								f"({time.monotonic() - session_started:.1f}s)"
+							)
+						_report(session_index, session=_session_label, result=result)
 						continue
 				result = _synthesize_one(
 					memory_manager,
@@ -889,28 +925,40 @@ def synthesize_session_hubs(
 					force=force,
 					failure_reasons=failure_reasons,
 					waiting_notes=waiting_notes,
+					progress_tag=f"{session_index}/{total_sessions}",
 				)
 			except Exception as e:
 				logger.error(f"[HUBS] fallo sintetizando hub {collection}:{session_id}: {e}")
 				stats["hubs_failed"] += 1
-				failed_sessions.append(f"{collection}:{session_id}")
-				failure_reasons.append((f"{collection}:{session_id}", f"exception:{type(e).__name__}"))
+				failed_sessions.append(_session_label)
+				failure_reasons.append((_session_label, f"exception:{type(e).__name__}"))
+				_report(session_index, session=_session_label, result="exception")
 				continue
 			if result != "skipped":
 				# El cupo cuenta trabajo real (escritura/espera/fallo): un skip por
 				# `hub_input_hash` no gasta la noche, o el mismo prefijo ya sintetizado
 				# se comería el tope siempre (R4-04).
 				processed += 1
+				logger.info(
+					f"[HUBS] {session_index}/{total_sessions} {_session_label} → {result} ({time.monotonic() - session_started:.1f}s)"
+				)
 			if result == "written":
 				stats["hubs_written"] += 1
 			elif result == "waiting":
 				stats["hubs_waiting"] += 1
-				waiting_sessions.append(f"{collection}:{session_id}")
+				waiting_sessions.append(_session_label)
 			elif result == "failed":
 				stats["hubs_failed"] += 1
-				failed_sessions.append(f"{collection}:{session_id}")
+				failed_sessions.append(_session_label)
 			else:
 				stats["hubs_skipped"] += 1
+			_report(session_index, session=_session_label, result=result)
+		logger.info(
+			f"[HUBS] {collection}: fin — escritos {stats['hubs_written'] - before['hubs_written']} · "
+			f"saltados {stats['hubs_skipped'] - before['hubs_skipped']} · "
+			f"fallidos {stats['hubs_failed'] - before['hubs_failed']} · "
+			f"espera {stats['hubs_waiting'] - before['hubs_waiting']} ({time.monotonic() - collection_started:.1f}s)"
+		)
 	# Dos canales, dos significados (2026-11-12). El DOLOR es solo del fallo: un
 	# hub que no se pudo escribir pide atención. La ESPERA es una cita: invisible
 	# como herida, visible como INFO con su fecha de caducidad. Antes compartían

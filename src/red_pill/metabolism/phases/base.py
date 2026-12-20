@@ -52,6 +52,11 @@ class SleepContext:
 	# inyecta el dag_job (SleepPhaseMinion); las fases
 	# pesadas (drenaje de consolidación) la invocan en cada frontera de batch.
 	pause_probe: Any = None
+	# Canal de progreso fino de la etapa (callable `progress_cb(label=…, current=…, total=…)`).
+	# Lo inyecta SleepPhaseMinion si el dag_job habilitó `RP_PROGRESS_FILE`; las
+	# fases con trabajo largo (hubs de consolidación) lo usan para que `job list`
+	# muestre avance real dentro de la etapa en vez de la barra congelada.
+	progress_cb: Any = None
 
 	def record(self, phase: str, produced: int = 0, **detail: int) -> None:
 		"""Registra la producción real de una fase.

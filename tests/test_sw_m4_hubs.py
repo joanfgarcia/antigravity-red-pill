@@ -85,6 +85,32 @@ def test_hubs_flag_off_no_hace_nada(monkeypatch):
 	assert stats["enabled"] is False and not mm.added
 
 
+def test_hubs_reporta_progreso_fino(monkeypatch):
+	import red_pill.config as cfgmod
+
+	monkeypatch.setattr(cfgmod, "SW_HUBS_ENABLED", True, raising=False)
+	points = [
+		_member("opencode:ses_a", "idea 1", "m1"),
+		_member("opencode:ses_a", "idea 2", "m2"),
+		_member("opencode:ses_b", "idea 3", "m3"),
+		_member("opencode:ses_b", "idea 4", "m4"),
+	]
+	mm = FakeMM(FakeClient(points))
+	seen = []
+	stats = synthesize_session_hubs(
+		mm,
+		collections=("work_memories",),
+		synthesizer=lambda c, **kw: {"title": "T", "summary": "S"},
+		affect_fn=lambda c: ("gray", 0.5),
+		progress_cb=lambda **kw: seen.append(kw),
+	)
+	assert stats["hubs_written"] == 2
+	starts = [e for e in seen if e.get("state") == "start"]
+	assert [e["current"] for e in starts] == [0, 1]
+	assert all(e["label"] == "hubs work_memories" and e["total"] == 2 for e in seen)
+	assert seen[-1]["current"] == 2 and seen[-1].get("result") == "written"
+
+
 def test_hubs_escribe_marca_e_idempotente(monkeypatch):
 	import red_pill.config as cfgmod
 
