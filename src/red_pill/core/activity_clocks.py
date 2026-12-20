@@ -132,6 +132,30 @@ def resolve_situation_clock(override: Any = None) -> str:
 		return SYSTEM
 
 
+def resolve_system_ops_clock(override: Any = None) -> str:
+	"""Reloj de artefactos operativos generados por el sistema (`SYSTEM_OPS_CLOCK`)."""
+	if override is not None and str(override).strip() != "":
+		return normalize_clock(override)
+	try:
+		import red_pill.config as cfg
+
+		return normalize_clock(getattr(cfg, "SYSTEM_OPS_CLOCK", SYSTEM))
+	except Exception:
+		return SYSTEM
+
+
+def resolve_agent_ops_clock(override: Any = None) -> str:
+	"""Reloj de artefactos operativos generados por el agente (`AGENT_OPS_CLOCK`)."""
+	if override is not None and str(override).strip() != "":
+		return normalize_clock(override)
+	try:
+		import red_pill.config as cfg
+
+		return normalize_clock(getattr(cfg, "AGENT_OPS_CLOCK", AGENT))
+	except Exception:
+		return AGENT
+
+
 def _state_path():
 	from red_pill.core.paths import get_state_dir
 
@@ -515,6 +539,8 @@ def status(now: Optional[float] = None) -> Dict[str, Any]:
 		"buffer_clock": resolve_buffer_clock(),
 		"session_mirror_clock": resolve_session_mirror_clock(),
 		"situation_clock": resolve_situation_clock(),
+		"system_ops_clock": resolve_system_ops_clock(),
+		"agent_ops_clock": resolve_agent_ops_clock(),
 		"clocks": {},
 	}
 	for name in ACTIVE_CLOCKS:

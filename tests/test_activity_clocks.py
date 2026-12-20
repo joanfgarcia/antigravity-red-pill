@@ -52,6 +52,8 @@ class TestNormalizacion:
 		assert RedPillConfig(SESSION_MIRROR_CLOCK="operator").SESSION_MIRROR_CLOCK == "operator"
 		assert RedPillConfig().SITUATION_CLOCK == "system"
 		assert RedPillConfig(SITUATION_CLOCK="operator").SITUATION_CLOCK == "operator"
+		assert RedPillConfig().SYSTEM_OPS_CLOCK == "system"
+		assert RedPillConfig(AGENT_OPS_CLOCK="operator").AGENT_OPS_CLOCK == "operator"
 		with pytest.raises(Exception):
 			RedPillConfig(MEMORY_CLOCK="inventado")
 		with pytest.raises(Exception):
@@ -60,22 +62,34 @@ class TestNormalizacion:
 			RedPillConfig(SESSION_MIRROR_CLOCK="inventado")
 		with pytest.raises(Exception):
 			RedPillConfig(SITUATION_CLOCK="inventado")
+		with pytest.raises(Exception):
+			RedPillConfig(SYSTEM_OPS_CLOCK="inventado")
+		with pytest.raises(Exception):
+			RedPillConfig(AGENT_OPS_CLOCK="inventado")
 
 	def test_memory_clock_override(self, monkeypatch):
 		import red_pill.config as cfg
 
 		monkeypatch.setattr(cfg, "MEMORY_CLOCK", "agent", raising=False)
 		monkeypatch.setattr(cfg, "BUFFER_CLOCK", "system", raising=False)
+		monkeypatch.setattr(cfg, "SESSION_MIRROR_CLOCK", "operator", raising=False)
+		monkeypatch.setattr(cfg, "SITUATION_CLOCK", "agent", raising=False)
+		monkeypatch.setattr(cfg, "SYSTEM_OPS_CLOCK", "operator", raising=False)
+		monkeypatch.setattr(cfg, "AGENT_OPS_CLOCK", "system", raising=False)
 		assert clocks.memory_clock_name() == "agent"
 		assert clocks.resolve_memory_clock("system") == "system"
 		assert clocks.resolve_memory_clock("natural") == "natural"
 		assert clocks.buffer_clock_name() == "system"
 		assert clocks.resolve_buffer_clock() == "system"
 		assert clocks.resolve_buffer_clock("operator") == "operator"
-		assert clocks.resolve_session_mirror_clock() == "agent"
+		assert clocks.resolve_session_mirror_clock() == "operator"
 		assert clocks.resolve_session_mirror_clock("operator") == "operator"
-		assert clocks.resolve_situation_clock() == "system"
+		assert clocks.resolve_situation_clock() == "agent"
 		assert clocks.resolve_situation_clock("agent") == "agent"
+		assert clocks.resolve_system_ops_clock() == "operator"
+		assert clocks.resolve_system_ops_clock("natural") == "natural"
+		assert clocks.resolve_agent_ops_clock() == "system"
+		assert clocks.resolve_agent_ops_clock("system") == "system"
 
 
 class TestRelojesActividad:
@@ -158,6 +172,43 @@ class TestRelojesActividad:
 		monkeypatch.setattr(cfg, "BUFFER_CLOCK", "agent", raising=False)
 		assert clocks.memory_cutoff(30, now) == operator_days[-30]
 		assert clocks.buffer_cutoff(30, now) == agent_days[-30]
+
+	def test_ausencia_ocho_dias_no_mueve_cortes_y_regreso_suma_un_dia_activo(self, monkeypatch, tmp_path):
+		state, _ = _install_paths(monkeypatch, tmp_path)
+		now = time.time()
+		departure = _days_back(40, now)  # 40 días activos consecutivos, el último hoy
+		body = {
+			name: {
+				"epoch": 40,
+				"days": list(departure),
+				"last_date": clocks._date_of(departure[-1]),
+				"started_epoch": 40,
+			}
+			for name in clocks.ACTIVE_CLOCKS
+		}
+		state.write_text(json.dumps(body), encoding="utf-8")
+		ret = now + 8 * DAY
+		cases = {
+			"operator": (30, 0.5),
+			"agent": (3, 7, 30),
+			"system": (30,),
+		}
+		for name, units in cases.items():
+			for unit in units:
+				before = clocks.cutoff_for(name, unit, now)
+				frozen = clocks.cutoff_for(name, unit, ret)
+				assert frozen == before, f"{name}/{unit} no debe envejecer durante la ausencia"
+		# Natural sí avanza (por eso no se usa en memoria/buffers).
+		assert clocks.cutoff_for("natural", 30, ret) - clocks.cutoff_for("natural", 30, now) == 8 * DAY
+		# Al volver y sumar UN día activo, el corte de 30d avanza un eslabón de la
+		# lista activa (un día), no ocho de calendario.
+		for name in clocks.ACTIVE_CLOCKS:
+			old_cut = clocks.cutoff_for(name, 30, now)
+			with_ret = sorted(set(departure) | {clocks._day_start(ret)})
+			snap = {"clock": name, "epoch": 41, "days": with_ret, "started_epoch": 40}
+			new_cut = clocks.cutoff_from_snapshot(snap, 30, ret)
+			assert new_cut == departure[-29]
+			assert new_cut - old_cut == DAY
 
 	def test_record_day_agent_siembra_historico_del_espejo(self, monkeypatch, tmp_path):
 		state, _ = _install_paths(monkeypatch, tmp_path)

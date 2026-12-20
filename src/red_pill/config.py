@@ -1146,8 +1146,21 @@ class RedPillConfig(BaseSettings):
 	# AD-203: los semáforos de situación los deriva el metabolismo del sistema
 	# sin intervención del agente/operador → `system`. Parametrizable.
 	SITUATION_CLOCK: str = "system"
+	# AD-204: artefactos operativos generados por el sistema (logs, events.db,
+	# latidos de sesión) → `system`; generados por el agente (scratch, estado de
+	# turnos/resultados, logs de despertar) → `agent`. Override `clock` por plugin.
+	SYSTEM_OPS_CLOCK: str = "system"
+	AGENT_OPS_CLOCK: str = "agent"
 
-	@field_validator("MEMORY_CLOCK", "BUFFER_CLOCK", "SESSION_MIRROR_CLOCK", "SITUATION_CLOCK", mode="before")
+	@field_validator(
+		"MEMORY_CLOCK",
+		"BUFFER_CLOCK",
+		"SESSION_MIRROR_CLOCK",
+		"SITUATION_CLOCK",
+		"SYSTEM_OPS_CLOCK",
+		"AGENT_OPS_CLOCK",
+		mode="before",
+	)
 	@classmethod
 	def _validate_activity_clock(cls, v: Any) -> str:
 		from red_pill.core.activity_clocks import normalize_clock

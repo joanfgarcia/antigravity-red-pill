@@ -13,7 +13,7 @@ se conserva: puede reanudarse.
 
 import json
 import logging
-from datetime import datetime
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -60,13 +60,18 @@ class StateArtifactsPurgePlugin(JanitorPlugin):
 		return "state_artifacts_purge"
 
 	async def execute(self, janitor: Any, config_dict: dict, **kwargs) -> Dict[str, Any]:
+		from red_pill.core import activity_clocks as clocks
 		from red_pill.core.paths import get_state_dir
 
 		plugin_cfg = config_dict.get("plugins", {}).get(self.name, {})
 		days = float(plugin_cfg.get("days_to_keep", 30))
 		keep_per_mission = max(0, int(plugin_cfg.get("jobs_results_keep_per_mission", 1)))
 		state = get_state_dir()
-		cutoff = datetime.now().timestamp() - (days * 86400)
+		# AD-204: artefactos generados por turnos/jobs del agente → reloj agent.
+		clock_name = clocks.resolve_agent_ops_clock(plugin_cfg.get("clock"))
+		cutoff = clocks.cutoff_for(clock_name, days, time.time())
+		if cutoff is None:
+			janitor.log("[Janitor] state_artifacts_purge: sin reloj agent suficiente; purga omitida (fail-closed).")
 
 		janitor.log(f"[Janitor] Running state_artifacts_purge (retention={days}d)...")
 
@@ -77,7 +82,7 @@ class StateArtifactsPurgePlugin(JanitorPlugin):
 		if archive.is_dir():
 			for path in archive.glob("*.json"):
 				try:
-					if path.stat().st_mtime >= cutoff:
+					if cutoff is None or path.stat().st_mtime >= cutoff:
 						continue
 				except OSError:
 					continue
@@ -103,7 +108,7 @@ class StateArtifactsPurgePlugin(JanitorPlugin):
 				eligible: List[Tuple[Path, Dict[str, Any]]] = []
 				for path in results_dir.glob("*.json"):
 					try:
-						if path.stat().st_mtime >= cutoff:
+						if cutoff is None or path.stat().st_mtime >= cutoff:
 							continue
 					except OSError:
 						continue

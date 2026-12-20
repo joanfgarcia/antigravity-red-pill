@@ -112,7 +112,7 @@ def test_awakening_logs_cutoff_compares_dates(temp_dir, monkeypatch):
 	janitor = JanitorMinion()
 	object.__setattr__(janitor, "log", MagicMock())
 
-	res = asyncio.run(mod.AwakeningLogsPlugin().execute(janitor, {"plugins": {"awakening_logs": {"days_to_keep": 30}}}))
+	res = asyncio.run(mod.AwakeningLogsPlugin().execute(janitor, {"plugins": {"awakening_logs": {"days_to_keep": 30, "clock": "natural"}}}))
 
 	assert res["awakening_logs_purged"] == 1
 	assert keep.exists() and not drop.exists()

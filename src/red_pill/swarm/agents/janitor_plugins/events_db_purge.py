@@ -1,6 +1,7 @@
 import logging
 import sqlite3
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
@@ -28,11 +29,20 @@ class EventsDbPurgePlugin(JanitorPlugin):
 
 		if events_db_path.exists():
 			try:
+				from red_pill.core import activity_clocks as clocks
+
 				conn = sqlite3.connect(events_db_path)
 				cursor = conn.cursor()
-				now = datetime.now(timezone.utc)
-				cutoff_date = (now - timedelta(days=days_to_keep)).strftime("%Y-%m-%d %H:%M:%S")
-				dead_cutoff = (now - timedelta(days=dead_days)).strftime("%Y-%m-%d %H:%M:%S")
+				clock_name = clocks.resolve_system_ops_clock(plugin_cfg.get("clock"))
+				now = time.time()
+				keep_ts = clocks.cutoff_for(clock_name, float(days_to_keep), now)
+				dead_ts = clocks.cutoff_for(clock_name, float(dead_days), now)
+				if keep_ts is None or dead_ts is None:
+					conn.close()
+					janitor.log("[Janitor] events_db_purge: sin reloj system suficiente; purga omitida (fail-closed).")
+					return {"db_events_purged": 0, "skipped_clock": True}
+				cutoff_date = datetime.fromtimestamp(keep_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+				dead_cutoff = datetime.fromtimestamp(dead_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 				cursor.execute(
 					"DELETE FROM inbox WHERE status IN ('PROCESSED', 'DEAD', 'DELIVERED_BACKGROUND') AND created_at < ?",

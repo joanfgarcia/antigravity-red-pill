@@ -113,6 +113,23 @@ class TestDiasActivos:
 		assert res["purged"] == 1 and res["orphaned"] == 1
 		assert memory_manager.client.retrieve("interaction_memories", ids=[pid]) == []
 
+	def test_gate_ventana_caliente_enfriada_por_buffer_clock(self, memory_manager, config, monkeypatch, tmp_path):
+		from red_pill.memento.registry import MementoRegistry
+
+		now = time.time()
+		days = [now - (1 - i) * 86400 for i in range(2)]  # solo 2 días activos
+		_clock(monkeypatch, days)
+		pid = _seed(memory_manager, 10, session_id="ses_render", originator="opencode")
+		reg = MementoRegistry(path=tmp_path / "reg.json")
+		reg.upsert("opencode", "ses_render", {"dir": "2026-11/x"})
+		reg.save()
+
+		# Diez días de calendario, pero solo 5 días activos del buffer: el gate no
+		# purga la copia caliente (sigue siendo soltable cuando toque por reloj).
+		res = _run(memory_manager, tmp_path)
+		assert res["purged"] == 0
+		assert memory_manager.client.retrieve("interaction_memories", ids=[pid])
+
 	def test_pi_clave_compuesta_cuenta_como_renderizada(self, memory_manager, config, monkeypatch, tmp_path):
 		from red_pill.memento.registry import MementoRegistry
 

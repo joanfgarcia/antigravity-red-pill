@@ -2,7 +2,8 @@ import logging
 import os
 import re
 import subprocess
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -50,7 +51,14 @@ class AwakeningLogsPlugin(JanitorPlugin):
 			janitor.log(f"[Janitor] Awakening dir {awakening_dir} not found. Skipping.")
 			return {"awakening_logs_purged": 0}
 
-		cutoff = datetime.now().date() - timedelta(days=days_to_keep)
+		from red_pill.core import activity_clocks as clocks
+
+		epochs = clocks.resolve_agent_ops_clock(plugin_cfg.get("clock"))
+		cutoff_ts = clocks.cutoff_for(epochs, days_to_keep, time.time())
+		if cutoff_ts is None:
+			janitor.log("[Janitor] awakening_logs: sin reloj de días activos suficiente; purga omitida (fail-closed).")
+			return {"awakening_logs_purged": 0, "skipped_clock": True}
+		cutoff = datetime.fromtimestamp(cutoff_ts).date()
 		deleted: List[str] = []
 		for item in sorted(awakening_dir.glob("*.log")):
 			day = self._log_date(item)

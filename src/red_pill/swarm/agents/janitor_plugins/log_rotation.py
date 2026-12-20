@@ -1,5 +1,6 @@
 import logging
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict
@@ -21,7 +22,13 @@ class LogRotationPlugin(JanitorPlugin):
 		max_size_bytes = plugin_cfg.get("max_size_bytes", 10 * 1024 * 1024)
 		days_to_keep = plugin_cfg.get("days_to_keep", 7)
 
+		from red_pill.core import activity_clocks as clocks
 		from red_pill.core.paths import get_agent_dir, get_daemon_persistent_dir
+
+		clock_name = clocks.resolve_system_ops_clock(plugin_cfg.get("clock"))
+		cutoff = clocks.cutoff_for(clock_name, float(days_to_keep), time.time())
+		if cutoff is None:
+			janitor.log("[Janitor] log_rotation: sin reloj system suficiente; limpieza de rotados omitida (fail-closed).")
 
 		_daemon, _agent = get_daemon_persistent_dir(), get_agent_dir()
 		targets = [
@@ -45,12 +52,13 @@ class LogRotationPlugin(JanitorPlugin):
 						janitor.log(f"[Janitor] Error rotating {log_path.name}: {e}")
 
 				# 2. Clean up old rotated logs in the same directory
-				try:
-					purged = self._cleanup_old_rotated_logs(janitor, log_path.parent, log_path.name, days_to_keep)
-					purged_count += purged
-				except Exception as e:
-					logger.error(f"[Janitor] Failed to cleanup rotated logs for {log_path}: {e}")
-					janitor.log(f"[Janitor] Error cleaning up old logs for {log_path.name}: {e}")
+				if cutoff is not None:
+					try:
+						purged = self._cleanup_old_rotated_logs(janitor, log_path.parent, log_path.name, days_to_keep, cutoff_time=cutoff)
+						purged_count += purged
+					except Exception as e:
+						logger.error(f"[Janitor] Failed to cleanup rotated logs for {log_path}: {e}")
+						janitor.log(f"[Janitor] Error cleaning up old logs for {log_path.name}: {e}")
 
 		return {"logs_rotated": rotated_count, "old_logs_purged": purged_count}
 
@@ -102,9 +110,10 @@ class LogRotationPlugin(JanitorPlugin):
 			logger.error(f"[Janitor] Failed to truncate {log_path}: {e}")
 			raise e
 
-	def _cleanup_old_rotated_logs(self, janitor: Any, folder: Path, base_name: str, days: int) -> int:
+	def _cleanup_old_rotated_logs(self, janitor: Any, folder: Path, base_name: str, days: int, cutoff_time: float | None = None) -> int:
 		purged_count = 0
-		cutoff_time = datetime.now().timestamp() - (days * 86400)
+		if cutoff_time is None:
+			cutoff_time = datetime.now().timestamp() - (days * 86400)
 		for item in folder.iterdir():
 			if item.is_file() and item.name.startswith(base_name) and item.name != base_name:
 				# It is a rotated log file (e.g. log.1, log.2)

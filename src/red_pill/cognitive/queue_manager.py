@@ -20,6 +20,7 @@ OPERATOR_DISCARD_ERRORS = ("cancelled by operator", "parent cancelled")
 # para que recuento (`job_health`) y atribución (`frustrated_jobs`) no discrepen.
 _DISCARD_SQL = "COALESCE(error_log, '') NOT IN (%s)" % ",".join(["?"] * len(OPERATOR_DISCARD_ERRORS))
 
+
 # RFC-JOBDAG-003 / AD-183 / AD-186 — una deuda ya pagada no sigue doliendo.
 #
 # Un DEGRADED es un terminal CON deuda (`on_fail=warn` parcial → `degraded=True`
@@ -168,9 +169,7 @@ def _superseded_degraded_ids(conn: sqlite3.Connection, sources: Optional[List[st
 			# (caso `b6dc8343`: el ciclo limpio terminó antes de que el DEGRADED
 			# cerrara su último step, pero arrancó 12 h más tarde y ya había
 			# curado las partes durante la ventana de solape).
-			newer = (c_updated and d_updated and c_updated > d_updated) or (
-				c_created and d_created and c_created > d_created
-			)
+			newer = (c_updated and d_updated and c_updated > d_updated) or (c_created and d_created and c_created > d_created)
 			if not newer:
 				continue
 			if d["mission_id"] is not None and c_mission == d["mission_id"]:
@@ -863,7 +862,14 @@ class CognitiveQueueManager:
 			superseded = _superseded_degraded_ids(conn, sources)
 		return [dict(row) for row in rows if row["id"] not in superseded][: int(limit)]
 
-	def purge_hygiene(self, completed_days: int = 7, frustrated_days: int = 14, stale_processing_hours: int = 24) -> Dict[str, int]:
+	def purge_hygiene(
+		self,
+		completed_days: int = 7,
+		frustrated_days: int = 14,
+		stale_processing_hours: int = 24,
+		completed_before: Optional[str] = None,
+		frustrated_before: Optional[str] = None,
+	) -> Dict[str, int]:
 		"""Autolimpieza de la cola (invocada por el JanitorMinion nocturno):
 
 		- borra DEGRADED **superseded** por un COMPLETED limpio posterior de la
@@ -887,23 +893,44 @@ class CognitiveQueueManager:
 					f"DELETE FROM cognitive_tasks WHERE id IN ({placeholders})",
 					tuple(sorted(superseded_ids)),
 				).rowcount
-			completed = conn.execute(
-				"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < datetime('now', ?)",
-				(f"-{int(completed_days)} days",),
-			).rowcount
-			frustrated_ids = [
-				r["id"]
-				for r in conn.execute(
-					"SELECT id FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < datetime('now', ?)",
-					(f"-{int(frustrated_days)} days",),
-				).fetchall()
-			]
+			if completed_before is not None:
+				completed = conn.execute(
+					"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < ?",
+					(completed_before,),
+				).rowcount
+			else:
+				completed = conn.execute(
+					"DELETE FROM cognitive_tasks WHERE status IN ('COMPLETED', 'DEGRADED') AND updated_at < datetime('now', ?)",
+					(f"-{int(completed_days)} days",),
+				).rowcount
+			if frustrated_before is not None:
+				frustrated_ids = [
+					r["id"]
+					for r in conn.execute(
+						"SELECT id FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < ?",
+						(frustrated_before,),
+					).fetchall()
+				]
+			else:
+				frustrated_ids = [
+					r["id"]
+					for r in conn.execute(
+						"SELECT id FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < datetime('now', ?)",
+						(f"-{int(frustrated_days)} days",),
+					).fetchall()
+				]
 			for _r in frustrated_ids:
 				self._cancel_blocked_children(conn, _r)
-			frustrated = conn.execute(
-				"DELETE FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < datetime('now', ?)",
-				(f"-{int(frustrated_days)} days",),
-			).rowcount
+			if frustrated_before is not None:
+				frustrated = conn.execute(
+					"DELETE FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < ?",
+					(frustrated_before,),
+				).rowcount
+			else:
+				frustrated = conn.execute(
+					"DELETE FROM cognitive_tasks WHERE status = 'FRUSTRATED' AND updated_at < datetime('now', ?)",
+					(f"-{int(frustrated_days)} days",),
+				).rowcount
 			stuck_rows = conn.execute(
 				"SELECT id FROM cognitive_tasks WHERE status = 'PROCESSING' AND updated_at < datetime('now', ?)",
 				(f"-{int(stale_processing_hours)} hours",),

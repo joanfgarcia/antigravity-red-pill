@@ -312,12 +312,12 @@ _stub_fastembed()
 
 @pytest.fixture(autouse=True)
 def _memory_clock_operador_activo(monkeypatch, tmp_path_factory):
-	"""AD-201: relojes de actividad aislados por test con Operador activo diario.
+	"""AD-201/204: relojes de actividad aislados por test con actividad diaria.
 
-	Los tests de retención de memoria usaban días de calendario; ahora el reloj
-	de memoria por defecto es `operator`. Este fixture simula un Operador
-	presente todos los días (60 días activos hasta hoy) en un estado propio del
-	test, así la suite hermética conserva esas expectativas. Los tests que
+	Los tests de retención usaban días de calendario; ahora los relojes de
+	`operator`, `agent` y `system` envejecen artefactos. Este fixture simula
+	actividad diaria (60 días activos hasta hoy) de los tres en un estado propio
+	del test, así la suite hermética conserva esas expectativas. Los tests que
 	prueban fail-closed/ausencia sobreescriben `_state_path` o los helpers.
 	"""
 	import time
@@ -341,7 +341,7 @@ def _memory_clock_operador_activo(monkeypatch, tmp_path_factory):
 		"last_date": clocks._date_of(days[-1]),
 		"started_epoch": len(days),
 	}
-	state = {name: (dict(entry) if name in ("operator", "agent") else clocks._empty_entry()) for name in clocks.ACTIVE_CLOCKS}
+	state = {name: dict(entry) for name in clocks.ACTIVE_CLOCKS}
 	clocks._write_state(state)
 
 

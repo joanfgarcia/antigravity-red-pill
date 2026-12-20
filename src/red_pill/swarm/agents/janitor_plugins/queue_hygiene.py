@@ -22,13 +22,34 @@ class QueueHygienePlugin(JanitorPlugin):
 	async def execute(self, janitor: Any, config_dict: dict, **kwargs) -> Dict[str, Any]:
 		janitor.log("[Janitor] Running queue_hygiene plugin...")
 		plugin_cfg = config_dict.get("plugins", {}).get(self.name, {})
+		# AD-204: tareas de la cola (datos del sistema) envejecen con
+		# `SYSTEM_OPS_CLOCK` (system). La detección de PROCESSING colgado sigue
+		# siendo un timeout de ejecución/deadline (reloj natural).
+		import time
+		from datetime import datetime, timezone
+
+		from red_pill.core import activity_clocks as clocks
+
+		clock_name = clocks.resolve_system_ops_clock(plugin_cfg.get("clock"))
+		now = time.time()
+		completed_days = plugin_cfg.get("completed_days_to_keep", 7)
+		frustrated_days = plugin_cfg.get("frustrated_days_to_keep", 14)
+		cut_completed = clocks.cutoff_for(clock_name, float(completed_days), now)
+		cut_frustrated = clocks.cutoff_for(clock_name, float(frustrated_days), now)
+
+		def _iso(ts, fallback="1970-01-01 00:00:00"):
+			if ts is None:
+				return fallback
+			return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 		from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
 		hygiene = CognitiveQueueManager().purge_hygiene(
-			completed_days=plugin_cfg.get("completed_days_to_keep", 7),
-			frustrated_days=plugin_cfg.get("frustrated_days_to_keep", 14),
+			completed_days=completed_days,
+			frustrated_days=frustrated_days,
 			stale_processing_hours=plugin_cfg.get("stale_processing_hours", 24),
+			completed_before=_iso(cut_completed),
+			frustrated_before=_iso(cut_frustrated),
 		)
 		janitor.log(
 			f"[Janitor] Queue hygiene: {hygiene['completed_purged']} completed, "

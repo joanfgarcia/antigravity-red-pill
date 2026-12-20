@@ -63,18 +63,10 @@ class InteractionTTLPlugin(JanitorPlugin):
 			janitor.log(f"[Janitor] interaction_ttl SKIPPED: TTL {ttl_hours}h no supera la ventana del pre-heating ({floor}h).")
 			return {"purged": 0, "skipped": "ttl_below_preheating_window"}
 
-		cutoff = time.time() - ttl_hours * 3600
 		mem = kwargs.get("memory_manager") or MemoryManager()
 		collection = "interaction_memories"
 		if not mem.client.collection_exists(collection):
 			return {"purged": 0}
-
-		stale_filter = models.Filter(
-			should=[
-				models.FieldCondition(key="timestamp", range=models.Range(lt=cutoff)),
-				models.FieldCondition(key="created_at", range=models.Range(lt=cutoff)),
-			]
-		)
 
 		# Purge gate (SW_PURGE_GATE_ENABLED): once Sleep no longer drains the buffer,
 		# this TTL is the SOLE purger. Purge by age alone would drop raw turns whose
@@ -82,8 +74,15 @@ class InteractionTTLPlugin(JanitorPlugin):
 		# purge points whose session is present in `memento_registry`. Points without
 		# `session_id` are NOT purged (can't verify) — the max-age backstop handles them.
 		if bool(getattr(cfg, "SW_PURGE_GATE_ENABLED", False)):
+			from red_pill.core import activity_clocks as clocks
 			from red_pill.memento.registry import MementoRegistry, registry_session_aliases
 
+			now = time.time()
+			clock = _read_buffer_day_clock(plugin_cfg)
+			# AD-204: también la ventana caliente del gate envejece con el reloj del
+			# buffer (`BUFFER_CLOCK`): una ausencia sin actividad no purga copias
+			# renderizadas por el mero paso del calendario. Sin reloj, fail-closed.
+			cutoff = clocks.cutoff_from_snapshot(clock, ttl_hours / 24.0, now)
 			registry_path = kwargs.get("registry_path")
 			registry = MementoRegistry(path=registry_path) if registry_path else MementoRegistry()
 			# state["registry"] es anidado: {source: {session_id: entry}}, con claves
@@ -92,28 +91,35 @@ class InteractionTTLPlugin(JanitorPlugin):
 			rendered = registry_session_aliases(registry.state)
 
 			to_delete: set = set()
-			offset = None
-			while True:
-				points, offset = mem.client.scroll(collection, scroll_filter=stale_filter, limit=500, offset=offset, with_payload=True)
-				for p in points:
-					meta = (p.payload or {}).get("metadata") or {}
-					sid = meta.get("session_id")
-					if sid and str(sid) in rendered:
-						to_delete.add(p.id)
-				if offset is None:
-					break
+			if cutoff is None:
+				janitor.log("[Janitor] interaction_ttl: sin reloj de buffer legible; purga de ventana caliente omitida (fail-closed).")
+			else:
+				stale_filter = models.Filter(
+					should=[
+						models.FieldCondition(key="timestamp", range=models.Range(lt=cutoff)),
+						models.FieldCondition(key="created_at", range=models.Range(lt=cutoff)),
+					]
+				)
+				offset = None
+				while True:
+					points, offset = mem.client.scroll(collection, scroll_filter=stale_filter, limit=500, offset=offset, with_payload=True)
+					for p in points:
+						meta = (p.payload or {}).get("metadata") or {}
+						sid = meta.get("session_id")
+						if sid and str(sid) in rendered:
+							to_delete.add(p.id)
+					if offset is None:
+						break
 
 			# Nunca purgar en silencio (2026-11-02): antes del tope duro, avisa de lo
 			# que está a punto de perderse, con desglose por origen. Los turnos sin
 			# `session_id` (legacy) no se pueden renderizar: su pérdida es definitiva
 			# y hasta ahora ocurría sin que nadie se enterara (6 turnos el 00:22).
 			#
-			# Edad en DÍAS ACTIVOS (reloj de forgetting.py): una ausencia del
-			# Operador no cobra edad ni dispara purgas al volver. Si no hay reloj
-			# legible, fail-closed: no se decide nada sobre el buffer.
+			# Edad en DÍAS ACTIVOS del mismo reloj del buffer: una ausencia no cobra
+			# edad ni dispara purgas al volver. Sin reloj legible, fail-closed.
 			warn_days = int(getattr(cfg, "INTERACTION_WARN_BEFORE_DAYS", 7))
 			max_age_days = int(getattr(cfg, "INTERACTION_MAX_AGE_DAYS", 30))
-			clock = _read_buffer_day_clock(plugin_cfg)
 			days: List[float] = []
 			if isinstance(clock, dict):
 				days = sorted(float(d) for d in (clock.get("days") or []) if isinstance(d, (int, float)))
@@ -206,6 +212,14 @@ class InteractionTTLPlugin(JanitorPlugin):
 			janitor.log(f"[Janitor] interaction_ttl (gated): {len(ids)} purgados ({orphaned} sin renderizar).")
 			return {"purged": len(ids), "orphaned": orphaned, "ttl_hours": ttl_hours, "gate": True}
 
+		# Sin gate (modo legacy): TTL de calendario del buffer.
+		cutoff = time.time() - ttl_hours * 3600
+		stale_filter = models.Filter(
+			should=[
+				models.FieldCondition(key="timestamp", range=models.Range(lt=cutoff)),
+				models.FieldCondition(key="created_at", range=models.Range(lt=cutoff)),
+			]
+		)
 		stale = mem.client.count(collection, count_filter=stale_filter, exact=True).count
 		if stale:
 			mem.client.delete(collection, points_selector=models.FilterSelector(filter=stale_filter), wait=True)
