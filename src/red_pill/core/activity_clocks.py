@@ -191,7 +191,11 @@ def _normalize_entry(entry: Any) -> Dict[str, Any]:
 		days = sorted({float(d) for d in (entry.get("days") or []) if isinstance(d, (int, float)) and float(d) > 0})[-_MAX_DAYS:]
 		out["days"] = days
 		out["epoch"] = int(entry.get("epoch") or len(days))
-		out["started_epoch"] = int(entry.get("started_epoch") if entry.get("started_epoch") is not None else min(out["epoch"], len(days)))
+		raw_started = entry.get("started_epoch")
+		if isinstance(raw_started, (int, float)) and not isinstance(raw_started, bool):
+			out["started_epoch"] = int(raw_started)
+		else:
+			out["started_epoch"] = min(int(out["epoch"]), len(days))
 		out["last_date"] = str(entry.get("last_date") or (_date_of(days[-1]) if days else ""))
 	return out
 

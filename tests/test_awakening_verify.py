@@ -39,7 +39,9 @@ def _head(repo):
 
 
 def test_commit_real_pasa(repo):
-	res = verificar(f"HEAD {_head(repo)[:7]} arreglado", repo=repo, jobs_dir=None)
+	# Un prefijo de 7 hex puede ser todo dígitos (3,7 %) y el guardia lo descarta
+	# como cifra no-ancla; con el hash completo la colisión numérica es despreciable.
+	res = verificar(f"HEAD {_head(repo)} arreglado", repo=repo, jobs_dir=None)
 	assert res["ok"] and res["n_fallidas"] == 0 and res["n_verificadas"] == 1
 
 
