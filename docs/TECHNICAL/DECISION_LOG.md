@@ -3535,7 +3535,7 @@ Con la ley actual, un fin de semana sin turnos suma +0.6/h a `necesidad` (≈ +2
 3. **Álgebra**: `resto = candidatas(SentinelAuditor, reconcilable) - emitidas - preservadas`; se evapora a las `reconcile.absences` rondas consecutivas (2). `emitidas` sale del `audit()` crudo, no del report tras el heal (el report suprime lo curado, `auditor.py:516-529`).
 4. **Guardas**: sin veredicto no se borra (excepción, paso saltado por `_due()`, segmento deshabilitado → preservado); los eventos (`reconcilable: false`) no se reconcilian; solo `signal_source="SentinelAuditor"`; ronda incompleta no reconcilia.
 5. **P0 es report-only**: calcula, cuenta y escribe el artefacto; **no borra**. P1 activará la evaporación tras dos semanas de datos, con ventana de gracia de 24 h para no reiniciar `first_seen_at`/`acked_at` (AD-108).
-6. **Todo por config** (`configs/signals/signal_profiles.yaml`, hot reload por mtime): `reconcile.enabled`, `report_only`, `absences`, `grace_hours`, y `reconcilable`/`class` por nombre. En entorno solo quedan el kill switch y el modo report.
+6. **Todo por config** (`configs/signals/signal_profiles.yaml`, hot reload por mtime; override del Operador en `~/.config/red-pill/signal_profiles.yaml`): `reconcile.enabled`, `report_only`, `absences`, `grace_hours`, y `reconcilable`/`class` por nombre. No hay variables de entorno para la política: la única llave es el YAML (las `SIGNAL_RECONCILE_*` del RFC nunca se implementaron).
 
 **Alternatives rechazadas**: TTL por señal (ignora la causa), reconstruir el tablón cada ronda (rompe edad y acuse), que cada plugin evapore lo suyo (es lo que falla hoy), colgar la reconciliación de `sync_to_thalamus` (se llama cuatro veces por pasada: la primera fase borraría las de las otras tres).
 
