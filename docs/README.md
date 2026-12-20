@@ -23,6 +23,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | Document | What it is |
 |----------|-----------|
 | [ARCHITECTURE.md](TECHNICAL/ARCHITECTURE.md) | Full system architecture — components, data flows, version overview |
+| [ACTIVITY_CLOCKS.md](TECHNICAL/ACTIVITY_CLOCKS.md) | Relojes de actividad (`operator`/`agent`/`system`/`natural`) y etiqueta `clock` para TTLs de memoria, buffers, espejo, semáforos y artefactos operativos (AD-200 → AD-204) |
 | [IDENTITY_PACT.md](TECHNICAL/IDENTITY_PACT.md) | Identity & Pact (760/770): el agente redacta su identidad; solo carga el pacto vigente |
 | [WAR_ECONOMY.md](TECHNICAL/WAR_ECONOMY.md) | War Economy: Reuse and orchestration of system organs and components |
 | [EVENT_ROUTER_ARCHITECTURE.md](TECHNICAL/EVENT_ROUTER_ARCHITECTURE.md) | Technical spec for the asynchronous Event Router and queue managers |
