@@ -146,6 +146,30 @@ def get_policy(provider: str, session_id: str, *, db_path: Optional[Path] = None
 	return Policy()
 
 
+def allows_interaction(
+	provider: Optional[str],
+	session_id: Optional[str],
+	*,
+	db_path: Optional[Path] = None,
+	allow_env: bool = True,
+) -> bool:
+	"""¿Los turnos de esta sesión pueden entrar al buffer de interacción (MEM-014 Q4)?
+
+	`interaction_memories` (TTL 72 h), el ánimo y el pre-heating leen turnos
+	crudos de `memory_queue`: una sesión `skip` o `artifacts` no es diálogo
+	natural y no debe colarse por esa puerta. Default dialog/full → True.
+	Fail-open ante error: perder memoria es peor que una fila de más.
+	"""
+	if not provider or not session_id:
+		return True
+	try:
+		pol = get_policy(str(provider), str(session_id), db_path=db_path, allow_env=allow_env)
+	except Exception as exc:
+		logger.warning("[MEM-014] sin política de interacción para %s:%s: %s", provider, session_id, exc)
+		return True
+	return pol.ingest == "full"
+
+
 def _registry_hint(provider: str, session_id: str, *, db_path: Optional[Path] = None) -> Optional[Policy]:
 	"""Kind inferido del registro (cwd de banco o misión `bench`) si no hay marca.
 

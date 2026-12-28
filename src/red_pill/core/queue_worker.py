@@ -568,6 +568,21 @@ def drain_memory_queue(queue: MemoryQueueManager, memory: MemoryManager, limit: 
 			logger.info(f"Processing queued memory {item['id']} (Prompt: {item['prompt'][:20]}...).")
 			queue.update_status(item["id"], "processing")
 			try:
+				# MEM-014 Q4: si la sesión se marcó `skip`/`artifacts` después de
+				# encolar, el drenaje tampoco la mete en el buffer crudo.
+				_item_sid = item.get("session_id")
+				if _item_sid:
+					from red_pill.chronicle_sources import policy as _ingest_policy
+
+					_item_provider = item.get("originator") or ""
+					_item_pid = _ingest_policy.session_id_for(_item_provider, _item_sid)
+					if not _ingest_policy.allows_interaction(_item_provider, _item_pid, allow_env=False):
+						queue.update_status(item["id"], "completed")
+						logger.info(
+							"[MEM-014] turno %s de %s:%s descartado al drenar (ingest != full)",
+							item["id"], _item_provider, _item_pid,
+						)
+						continue
 				# Noise filtering lives HERE, at the single drain point, instead of
 				# in each capture surface: the editor hooks are deliberately dumb
 				# (and the JS one cannot call Python at all), so cleaning once on

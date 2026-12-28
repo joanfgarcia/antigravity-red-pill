@@ -120,6 +120,15 @@ class MemoryQueueManager:
 		if not (prompt or "").strip() and not (response or "").strip() and not affinity:
 			logger.debug("Turno vacío descartado (filtro D2)")
 			return 0
+		# MEM-014 Q4: una sesión marcada `skip`/`artifacts` no es diálogo.
+		# No entra al buffer crudo (`interaction_memories`/ánimo/pre-heating).
+		if session_id:
+			from red_pill.chronicle_sources import policy as _ingest_policy
+
+			_pid = _ingest_policy.session_id_for(originator or "", session_id)
+			if not _ingest_policy.allows_interaction(originator, _pid):
+				logger.info("[MEM-014] turno de sesión %s:%s no entra al buffer (ingest != full)", originator, _pid)
+				return 0
 		# Voz del Operador (2026-11-14): la cola solo alimenta el mood, y el mood
 		# solo debe leer lo que escribe él. Avisos de job/coro, bloques del arnés,
 		# encargos de subagente y despertares headless entran por este mismo
