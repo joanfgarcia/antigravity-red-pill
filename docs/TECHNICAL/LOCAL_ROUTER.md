@@ -459,10 +459,11 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
    - una petición de chat por el router (`127.0.0.1:8780/v1`) devuelve 200;
    - `red-pill local-model check` confirma que los providers apuntan al router.
 
-Caso medido (2026-12-20): `qwen4-35b-a3b-swift-gsq-rco-iq2_s`, unidad
+Caso medido (2026-12-28): `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs`, unidad
 `polystrata-qwen4-swift.service` (puerto 8089), aparece en el catálogo estándar
-sin tocar los plugins más allá de refrescar la caché y añadirlo a `enabledModels`
-de Pi; el `model_name` del backend y el id del router coinciden.
+sin tocar los plugins más allá de refrescar la caché; el `model_name` del
+backend y el id del router coinciden. Sustituye a `…-swift-gsq-rco-iq2_s`
+(medido el 2026-12-20 y descartado al adoptar IQ3_XXS).
 
 ## Tests
 

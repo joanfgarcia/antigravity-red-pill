@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### 🧬 Modelos locales — Swift Qwen4 GSQ-RCO IQ3_XXS (2026-12-28)
+
+- **Swift Qwen4 IQ3_XXS sustituye a IQ2_S.** El shard 1 nuevo (15,54 GB, SHA256 `f16bc2bd…`) reutiliza el shard 2 PLE BF16 del antiguo IQ2_S por hardlink (mismo SHA256 `7acac59c…`), que se descarta y borra (54,3 GB liberados en parte). Medido en este puesto (GPU libre): carga 8,5 s, 3.613/10.496 expertos en VRAM, 7,3 GiB VRAM, pico de cgroup 19,1 GB; NIAH PASS a 32K/128K/256K (prefill 1.461/761/487 t/s; decode ~87-100 t/s); BENCHSET local v1 5/5 (vs 5/5 IQ2_S; síntesis 7/8 vs 6/8). Router actualizado a `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs` (unidad `polystrata-qwen4-swift.service`, puerto 8089); docs (`LOCAL_MODELS_RECIPE.md`, `LOCAL_ROUTER.md`, `docs/MODELS/INVENTORY.md`) al día. Revisadas opciones abliterated de Swift (SC117, OS-Software Heretic, CreeJee Multilingual-Fix); no descargadas, decisión pendiente.
+
 ### 🧬 Modelos locales — Swift Qwen4 GSQ-RCO IQ2_S y alta de sesión nueva por hook (AD-205, AD-206)
 
 - **[NEW] Ficha y receta de Swift Qwen4-35B-A3B GSQ-RCO IQ2_S (AD-205).** Fine-tune de razonamiento de ukisai (no abliterado), misma arquitectura `qwen4exp`, mismo tokenizer y BasinKV `sphere/wht_int4` a 256K. Trampa documentada: su shard 2 (40,96 GB) es la tabla PLE BF16 `per_layer_token_embd.weight`; el pack normal la lleva cuantizada a IQ2_XS (11,5 GB). Se carga con **`--ple-direct`** (lectura de filas PLE desde SSD sin mapear 41 GB en RAM de 29 GB), expert-profile sembrado del pack normal y tokenizer reutilizado. Medido: carga 22,8 s, 4.603/10.496 expertos en VRAM, pico de cgroup 21,5 GB, 108–120 tok/s en turnos cortos; tool_call y ciclo CORO inbox/reply verificados.

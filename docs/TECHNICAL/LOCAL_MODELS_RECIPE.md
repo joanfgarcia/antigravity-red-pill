@@ -11,11 +11,14 @@
 > sustituye la vía canónica. La integración con el router del IDE es un puente
 > opcional aparte: ver [LOCAL_ROUTER.md](./LOCAL_ROUTER.md).
 
-## Estado de instalación (2026-12-20)
+## Estado de instalación (2026-12-28)
 
 En este equipo están instalados **Qwen4-35B-A3B** normal y abliterado (23 GB
-cada uno, 2 shards cada pack) y, desde el 2026-12-20, **Swift Qwen4-35B-A3B
-GSQ-RCO IQ2_S** (54,3 GB en disco, 2 ficheros). El router los sirve bajo demanda;
+cada uno, 2 shards cada pack) y, desde el 2026-12-28, **Swift Qwen4-35B-A3B
+GSQ-RCO IQ3_XXS** (56,5 GB en disco, 2 ficheros; el shard 2 PLE es el mismo
+inodo por hardlink que usaba el antiguo IQ2_S). El **Swift IQ2_S (54,3 GB) se
+descartó el 2026-12-28**: se borraron sus pesos y pack al adoptar IQ3_XXS; el
+UD-IQ2_XS normal/abliterado se queda de momento. El router los sirve bajo demanda;
 solo uno vive en la GPU a la vez. **Gemma 4 (14 GB) e Inkling 2 Mini (13 GB) se
 purgaron** el 2026-12-11 para recuperar disco tras medirlos: se borraron los
 pesos, los expert-profiles, sus unidades systemd y sus run-configs, y se
@@ -143,21 +146,23 @@ moviendo el histórico a RAM pinned (`--basinkv-resident 3072`, `sphere/wht_int4
 nativo (1M), pero no se recomienda como default: duplica el prefill, el KV pinned
 crece y la calidad a 512K no está medida; solo como experimento.
 
-## Ficha 4 — Swift Qwen4-35B-A3B GSQ-RCO IQ2_S
+## Ficha 4 — Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS
 
 Fine-tune de **ukisai** sobre Qwen4-35B-A3B: destilado para razonar más corto
 (la ficha del autor reporta ~-54 % de tokens de pensamiento con benchmark igual
 o mejor). **No es abliterado.** Misma arquitectura `qwen4exp` y mismo tokenizer
 que Qwen4 (41 bloques, 256 expertos, 8 activos, 912 tensores en 2 shards).
+Adoptado el **2026-12-28** en lugar de IQ2_S (medido a 32K/128K/256K y con el
+benchset local; ver más abajo).
 
 | Campo | Valor |
 |---|---|
-| Repo | `ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF` (tier `IQ2_S`) |
-| Descarga | shard 1: 13,38 GB · shard 2: 40,96 GB · **total 54,3 GB** |
+| Repo | `ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF` (tier `IQ3_XXS`) |
+| Descarga | shard 1: 15,54 GB · shard 2: 40,96 GB · **total 56,5 GB** (shard 2 idéntico al de IQ2_S: SHA256 `7acac59c…`) |
 | Contexto nativo | 1.048.576 (se arranca a 262.144 como los demás) |
-| RAM/cgroup estimada | **~21,5 GB** de pico (límite 24G high / 27G max) |
-| VRAM | ~7,3 GB (el resto de expertos va a RAM pinned) |
-| Cuantización | GSQ-RCO-IQ2_S (mezcla mixta: IQ2_S/IQ4_XS/Q8_0/K-quants/IQ1_S/IQ1_M/BF16) |
+| RAM/cgroup | **19,1 GB de pico medido** en NIAH 32K/128K/256K (límite 24G high / 27G max; estimación inicial ~21,5 GB) |
+| VRAM | ~7,3 GB observado (el resto de expertos va a RAM pinned) |
+| Cuantización | GSQ-RCO-IQ3_XXS (mezcla mixta, 3,25 bpw) |
 | KV | BasinKV `sphere/wht_int4` (mismo que Qwen4) |
 
 ### La trampa: el shard 2 es la tabla PLE, no un n-gram opcional
@@ -166,8 +171,10 @@ El shard 2 **no es un aditivo que se pueda ignorar**: es un único tensor
 `per_layer_token_embd.weight` `[128 × 160.003.584]` en **BF16** (40,96 GB), la
 tabla PLE que `qwen4exp` consulta por n-grama. El pack normal/abliterado tiene
 exactamente el mismo tensor, pero cuantizado a IQ2_XS: ocupa 11,52 GB (por eso
-su pack completo pesa 24,5 GB). De ahí que Swift ocupe 54,3 GB en total pese a
-que su shard de pesos (13,38 GB) sea casi igual que el del abliterado (12,95 GB).
+su pack completo pesa 24,5 GB). De ahí que Swift ocupe 56,5 GB en total pese a
+que su shard de pesos (15,54 GB) sea casi igual que el del abliterado (12,95 GB).
+El shard 2 es el mismo fichero que usaba IQ2_S: al adoptar IQ3_XXS se conservó
+por hardlink (`7acac59c…f70ad49`, idéntico al `ngram/Qwen4-35B-A3B-ngram-BF16.gguf_file`).
 
 En una máquina de 29 GB de RAM, mapear 41 GB de tabla PLE en memoria junto al
 motor ya residente (17-20 GB) lleva a swap thrash y OOM (se observaron kills del
@@ -180,33 +187,43 @@ la vez.
 
 - El **tokenizer** se reutiliza del pack `qwen4-ud-iq2_xs/tokenizer` (misma
   familia/vocab `qwen4exp`); no hace falta duplicarlo.
-- El **expert-profile** se siembra con una copia del de `qwen4-ud-iq2_xs`
-  (`packs/qwen4-swift-iq2_s/expert-profile.txt`); el motor lo reescribe con el
-  uso real. No es un requisito duro.
-- SHA256 verificados: shard 1 `ede972df…e605c351`; shard 2 `7acac59c…f70ad49`
-  (el shard 2 coincide con `ngram/Qwen4-35B-A3B-ngram-BF16.gguf_file` del repo).
+- El **expert-profile** vive en `packs/qwen4-swift-iq3_xxs/expert-profile.txt`
+  (sembrado con una copia del de Qwen4); el motor lo reescribe con el uso real.
+  No es un requisito duro.
+- SHA256 verificados: shard 1 `f16bc2bd…3ec1a8c`; shard 2 `7acac59c…f70ad49`.
 
-### Medido (2026-12-20, smoke test)
+### Medido (2026-12-28)
 
-| Flavor | Flags | Prompt | Prefill | Decode | VRAM | RAM/cgroup | Extra |
-|---|---|---:|---:|---:|---:|---:|---|
-| 256K BasinKV sphere/wht_int4 + `--ple-direct` | `--max-context 262144 --basinkv --basinkv-index sphere --basinkv-kv-quant wht_int4 --vram-pool --vram-reserve-mib 256 --ple-direct` | 200 | 473,8 t/s | **109,9 t/s** | ~7,3 GB | **21,5 GB pico** | carga 22,8 s; 4.603/10.496 expertos en VRAM (4,1 GiB); 7.120 fuera en 6,9 GiB pinned; tool_call `ping` correcto; CORO inbox+reply correcto |
+Run-config: `--max-context 262144 --basinkv --basinkv-index sphere
+--basinkv-kv-quant wht_int4 --vram-pool --vram-reserve-mib 512 --ple-direct`.
+GPU libre al arrancar; carga 8,5 s; 3.613/10.496 expertos en VRAM (3,9 GiB);
+VRAM pool 3.952 MiB; ~7,3 GB observado; 14 hilos de CPU; cgroup pico 19,1 GB.
 
-**Lectura:** el decode en turnos cortos va a ~110-120 t/s, comparable o algo por
-encima del abliterado (~95-115 t/s en el mismo tipo de turno). El prefill de
-200 tokens no dice nada del prefill largo; **NIAH y 256K completos no están
-medidos**. La carga del motor tarda ~23 s; el switch completo por el router
-(parar el actual + arrancar Swift) tardó ~27 s. El identity del arnés se inyecta
-bien: en sesión real respondió como Aleth y usó `shell`, `redpill_call` y
-`coro_api` (vía `redpill_search` → `redpill_call`; al principio adivinó mal dos
-nombres de tool y se autocorrigió).
+| Prueba | Prompt | Prefill | Decode | Resultado |
+|---|---:|---:|---:|---|
+| NIAH 32K | 32.006 | 1.460,8 t/s (21,9 s) | 99,9 t/s | PASS |
+| NIAH 128K | 128.007 | 760,6 t/s (146,8 s; 16.384 reusados) | 86,8 t/s | PASS |
+| NIAH 256K | 239.967 | 487,1 t/s (404,4 s; 43.008 reusados) | 95,4 t/s | PASS |
+| BENCHSET local v1 (quick) | — | — | — | **5/5** (síntesis 7/8 hechos) |
+
+Comparado con IQ2_S en las mismas condiciones: IQ2_S 32K prefill 1.635,0 t/s /
+decode 125,5 t/s y benchset 5/5 (síntesis 6/8 hechos); IQ3_XXS es ~10-15 % más
+lento en prompt corto y no se discrimina en este benchset. El 256K completo de
+IQ3_XXS se midió con 43K de prefijo reutilizado; los resultados detallados y
+scripts están en el desk (`planner/research/strata_polystrata/iq3_xxs_20261228/`).
+
+**Lectura:** IQ3_XXS mantiene el contexto largo (NIAH PASS hasta 256K) con la
+misma mecánica `--ple-direct` y un pico de memoria algo menor que IQ2_S;
+calidad equivalente en el benchset sintético. **Decisión 2026-12-28: adoptar
+IQ3_XXS, descartar IQ2_S**; medir calidad más dura o rutas abliterated queda
+como siguiente paso separado.
 
 ### Ficha para el selector
 
 ```json
 {
-  "id": "qwen4-35b-a3b-swift-gsq-rco-iq2_s",
-  "quantization": "GSQ-RCO-IQ2_S",
+  "id": "qwen4-35b-a3b-swift-gsq-rco-iq3_xxs",
+  "quantization": "GSQ-RCO-IQ3_XXS",
   "context": 262144,
   "max_output": 16384,
   "capabilities": {"tools": true, "vision": false, "reasoning": true},
@@ -214,11 +231,12 @@ nombres de tool y se autocorrigió).
              "note": "medium se mapea a high"},
   "role": "experimental",
   "flavor": {"kv": "basinkv", "index": "sphere", "kv_quant": "wht_int4",
-             "vram_pool": true, "vram_reserve_mib": 256, "ple_direct": true},
-  "measured": {"prompt_tokens": 200, "prefill_tps": 473.8,
-               "decode_tps": 109.9, "vram_gib": 7.3,
-               "ram_pinned_mib": 1452, "ram_cgroup_gib": 21.5,
-               "note": "smoke test 2026-12-20; NIAH largo no medido"}
+             "vram_pool": true, "vram_reserve_mib": 512, "ple_direct": true},
+  "measured": {"prompt_tokens": 239967, "prefill_tps": 487.1,
+               "decode_tps": 95.4, "vram_gib": 7.3,
+               "ram_pinned_mib": 1452, "ram_cgroup_gib": 19.1,
+               "niah": true,
+               "note": "medido 2026-12-28: NIAH PASS 32K/128K/256K; benchset 5/5; carga 8,5 s"}
 }
 ```
 
@@ -290,19 +308,20 @@ strata-poly --serve --model <gemma4-gguf> --max-context 131072
 strata-poly --serve --model <inkling-gguf> --max-context 131072
 
 # Swift Qwen4 256K BasinKV (obligatorio --ple-direct para su tabla PLE BF16)
-strata-poly --serve --model <swift-iq2_s-00001-of-00002.gguf> --max-context 262144 \
-  --expert-profile <packs>/qwen4-swift-iq2_s/expert-profile.txt \
+strata-poly --serve --model <swift-iq3_xxs-00001-of-00002.gguf> --max-context 262144 \
+  --expert-profile <packs>/qwen4-swift-iq3_xxs/expert-profile.txt \
   --basinkv --basinkv-index sphere --basinkv-kv-quant wht_int4 \
-  --vram-pool --vram-reserve-mib 256 --ple-direct
+  --vram-pool --vram-reserve-mib 512 --ple-direct
 ```
 
-Para descargar Swift IQ2_S (repo `ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF`):
-bajar los dos shards `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf` y
-`...-00002-of-00002.gguf` (54,3 GB) y verificar sus SHA256 antes de cargar; el
-shard 2 es la tabla PLE BF16 (ver Ficha 4). El pack de tokenizer del Qwen4 normal
-sirve tal cual. Si se prueba en un servicio de prueba, **parar antes la unidad
-del modelo actual** y controlar el arranque con `systemd-run --user` o una unit
-con `MemoryHigh=24G`/`MemoryMax=27G`; no lanzarlo con el otro motor vivo.
+Para descargar Swift IQ3_XXS (repo `ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF`):
+bajar `Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf` (15,54 GB) y
+`...-00002-of-00002.gguf` (40,96 GB; SHA256 `7acac59c…`, idéntico al de IQ2_S y
+al `ngram` BF16 del repo) y verificar sus SHA256 antes de cargar
+(`f16bc2bd…` / `7acac59c…`). El pack de tokenizer del Qwen4 normal sirve tal
+cual. Si se prueba en un servicio de prueba, **parar antes la unidad del modelo
+actual** y controlar el arranque con `systemd-run --user` o una unit con
+`MemoryHigh=24G`/`MemoryMax=27G`; no lanzarlo con el otro motor vivo.
 
 En la práctica se lanza con `terminal/serve/server.py --engine strata --config
 <run-config> --port <puerto>`; el `run-config` lo genera `setup.py`. Los flags
@@ -326,16 +345,26 @@ una config y un proceso distintos.
 - Gemma 256K como entrada de flavor (ya medido; falta la unidad/config).
 - Líneas de flavor de Qwen4 32K/128K (ya medidas; unidades creadas en local).
 - Inkling 512K: experimento opcional, no recomendado como default.
-- Swift Qwen4: medir prefill/NIAH a 256K y comparar calidad/tono dentro del
-  arnés (no es abliterado); bake-off Swift vs actual para distill/annotate del
-  sueño queda pospuesto. Decidir si se purga el Qwen4 normal (23 GB) cuando el
-  Operador lo confirme.
-- Swift Qwen4 + abliterado: se evaluó `SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF`
-  (IQ2_S, shard 1 13,39 GB, SHA256 `38a2bb13…`; shard 2 reutiliza el oficial
-  `7acac59c…`; tiene parche delta de 2,74 GB sobre el shard 1 oficial). Es
-  compatible a nivel de cabecera (`qwen4exp`, 911 tensores, tipos y PLE
-  idénticos), pero es una release experimental de terceros con abliteración
-  parcial (IQ3_XXS: 24 % rechazo residual en `off`, 10 % `high`, 5 % `xhigh`;
-  IQ2_S sin evaluación sensible completa). **Decisión 2026-12-20: quedarse con
-  el Swift actual y solo recurrir a este candidato si aparecen rechazos en uso
-  real**, o si el repo publica una revisión mejor. No descargado.
+- Swift Qwen4 IQ3_XXS: NIAH 32K/128K/256K y benchset local medidos el
+  2026-12-28 (PASS, 5/5); queda comparar carácter/tono dentro del arnés (no es
+  abliterado) y el bake-off Swift vs actual para distill/annotate del sueño.
+  Decidir si se purga el Qwen4 normal (23 GB) cuando el Operador lo confirme.
+- Swift Qwen4 + abliterado (revisado 2026-12-28): hay varias opciones de
+  terceros, todas Apache 2.0 y experimentales:
+  - `SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF` (transplante de 78
+    tensores; IQ3_XXS 15,54 GB + shard2 oficial reutilizable; delta BPDELTA1
+    de 3,08 GB reconstruible desde el shard1 oficial). Evaluación propia:
+    KLD macro 0,036; rechazo residual `off` 24 %, `high` 10 %, `xhigh` 5 %
+    (`xhigh` recomendado); IQ2_S/IQ3_S sin eval sensible completa.
+  - `OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF` (pipeline
+    Heretic v3 sobre Swift BF16: 44 proyecciones, 0/40 expertos y 0/30 MTP
+    tocados; reporta 207/208→3/208 rechazos y MMLU 81,70→81,45 % en
+    UD-Q4_K_XL; tiene GSQ-RCO IQ3_XXS 15,54 GB + PLE IQ4_NL 11,52 GB).
+  - `CreeJee/Swift-Qwen4-35B-A3B-Heretic-Multilingual-Fix-GGUF` (merge
+    Heretic + langleak-fix + Multilingual-Fix v3.2; IQ3_XXS 16,19 GB + PLE
+    IQ4_NL 11,52 GB, con verificaciones; sin eval independiente de español).
+  - Otras vías (mradermacher, Plebestrian, IsValorum, LiberShift) son
+    cuantizaciones pesadas o variantes de terceros; no descargadas.
+  Decisión 2026-12-20 (IQ2_S, SC117): quedarse con el Swift no abliterado y
+  recurrir a un abliterado solo si aparecen rechazos en uso real. Pendiente de
+  decisión del Operador si se prueba IQ3_XXS abliterado y con qué variante.
