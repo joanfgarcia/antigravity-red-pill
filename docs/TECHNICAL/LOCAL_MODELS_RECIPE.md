@@ -284,6 +284,32 @@ Para bind fuera de loopback exige `--api-key` (en el router va por
 `127.0.0.1`, sin clave). **No** es un runtime llama.cpp: no entra en
 `model_profiles.yaml`; su ficha vive en `local_router.json` y aquí.
 
+## Ficha 6 — Loyal Puli 1.5 30B PTQ1_G (en router desde 2026-12-29)
+
+Modelo ternario sobre Muse Glimmer 1.5 30B (dense, 52 capas), 131K nativos, tools
+y thinking. Pesos **`Loyal-Puli-1.5-30B-PTQ1G.gguf`** (7,60 GB, repack CUDA
+bit-exacto del `TQ1_G` oficial, 1,8125 bpw) en
+`~/.local/share/red-pill/models/puli1.5-30b/`; build fork
+`opt/llama.cpp-puli` (`ptq1_g-muse-glimmer` @ `3ec6b614d`). Licencia: base
+Apache-2.0 + modificaciones de Loyal bajo **NAL v1.0** (revisar restricciones
+antes de uso externo; Anthropic excluida).
+
+| Campo | Valor |
+|---|---|
+| Unidad / puerto | `redpill-puli15.service` / 8112 (disabled; la arranca el router) |
+| Router id | `puli-1.5-30b-ptq1g` |
+| Arranque | `llama-server -m …-PTQ1G.gguf --alias puli-1.5-30b-ptq1g -c 131072 -ngl 99 -np 1 --jinja -ot token_embd=CPU --load-mode none -fa on -ctk q4_0 -ctv q4_0 -b 512 -ub 128 --chat-template-kwargs '{"reasoning_effort":"low"}'` |
+| Contexto / KV | **131.072** · KV q4_0 · `token_embd` en CPU · `-np 1 -b 512 -ub 128` |
+| VRAM | 7,28 GB tras carga a 131K (7.440 MiB pico en NIAH) |
+| Effort | `low` por defecto (el template no cierra el thinking con `off`/budget 0 y devuelve `content` vacío) |
+| Ronda 28/29-dic | Admisión **3/3** · BENCHSET v1 **4/5** (falla `no_2nd` en entidades) · `bench_suite` Dokimé **14/15** (falla t12 «función más larga») · `bench_annotate` **8 notas / 92,2 s / 0 truncados / 0 JSON inválido** · NIAH PASS 20,4k/30,5k/40,6k/60,9k/**101,3k** tokens reales |
+| Velocidad | prefill ~426 t/s (101k en 237,7 s); decode ~43 t/s (corto, effort low) |
+
+**Trampa del contexto:** el KV de 131K cabe de sobra en 8 GB; el OOM a 32K/65K
+venía del **grafo de cómputo** con `-b 2048 -ub 512` (y 4 slots). Con
+`-np 1 -b 512 -ub 128` el contexto sube de 16K a **131K** sin tocar offload.
+Conservado para pruebas de conversación.
+
 ## Effort (niveles de razonamiento)
 
 Lo que acepta el servidor de PolyStrata (código, no medido aún):
