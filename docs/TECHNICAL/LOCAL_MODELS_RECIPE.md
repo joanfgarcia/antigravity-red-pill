@@ -394,7 +394,7 @@ una config y un proceso distintos.
   comparar el tono dentro del arnés con Dokimé.
 - Puli 1.5: recuperado a **131K** con `-np 1 -b 512 -ub 128 -ctk q4_0 -ctv q4_0`
   (el OOM a 32K/65K venía del grafo de cómputo con `-b 2048 -ub 512`, no del
-  KV). NIAH PASS a 60.894 tokens reales; VRAM 7,28 GB tras carga a 131K.
+  KV). NIAH PASS hasta **101.287 tokens reales** (target 122.880, 512 tok de salida, 237,7 s); VRAM 7,28 GB tras carga a 131K.
 - Dory 2.0 (4,1 GB) y Zaya 1.5 (5,3 GB): medidos (Dory 3/5 benchset y 11/15
   Dokimé; Zaya 3/5 y 14/15, 1,4 s/prueba); decisión de conservar o purgar
   pendiente del Operador.
