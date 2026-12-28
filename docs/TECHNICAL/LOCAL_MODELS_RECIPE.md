@@ -11,21 +11,31 @@
 > sustituye la vía canónica. La integración con el router del IDE es un puente
 > opcional aparte: ver [LOCAL_ROUTER.md](./LOCAL_ROUTER.md).
 
-## Estado de instalación (2026-12-28)
+## Estado de instalación (2026-12-29)
 
-En este equipo están instalados **Qwen4-35B-A3B** normal y abliterado (23 GB
-cada uno, 2 shards cada pack) y, desde el 2026-12-28, **Swift Qwen4-35B-A3B
-GSQ-RCO IQ3_XXS** (56,5 GB en disco, 2 ficheros; el shard 2 PLE es el mismo
-inodo por hardlink que usaba el antiguo IQ2_S). El **Swift IQ2_S (54,3 GB) se
-descartó el 2026-12-28**: se borraron sus pesos y pack al adoptar IQ3_XXS; el
-UD-IQ2_XS normal/abliterado se queda de momento. El router los sirve bajo demanda;
-solo uno vive en la GPU a la vez. **Gemma 4 (14 GB) e Inkling 2 Mini (13 GB) se
-purgaron** el 2026-12-11 para recuperar disco tras medirlos: se borraron los
-pesos, los expert-profiles, sus unidades systemd y sus run-configs, y se
-quitaron del catálogo del router y del provider del IDE. Sus fichas y medidas
-siguen aquí como referencia; para volver a probarlos se reinstalan con los
-comandos de *Cómo reproducirlo* y se añade su entrada al catálogo. Los
-run-configs y las unidades retiradas quedaron archivados en
+En este equipo está instalado **Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS abliterated
+(SC117)** —56,5 GB en disco, 2 ficheros; el shard 1 se reconstruyó desde el
+shard 1 oficial + delta BPDELTA1 y el shard 2 PLE BF16 es un hardlink del pack
+original— y es el único Qwen4 del router. El **2026-12-29** se purgaron el
+resto de sabores Qwen4: UD-IQ2_XS normal (23 GB), UD-IQ2_XS abliterated (23 GB)
+y el shard 1 del Swift IQ3_XXS oficial (15,5 GB; el shard 2 compartido sigue
+vivo por el hardlink del abliterated), además de sus unidades, configs y
+entradas de catálogo (~61,5 GB liberados). La abliterated se midió antes de
+adoptarla: admisión 3/3, BENCHSET v1 5/5, `bench_suite` Dokimé 15/15 y
+`bench_annotate` 10 notas en 42,3 s, sin regresión frente al IQ3_XXS oficial.
+Ficha histórica del IQ2_S y del UD-IQ2_XS en Fichas 1 y 4: **probados y
+descartados**.
+
+Desde el 2026-12-29 el router también sirve **Fermion Neutrino-2** (runtime
+`fermion-research` 0.3.45 en venv propio, pesos 4,8 GB en `~/.fermion/models/`,
+unidad `redpill-neutrino2.service`, puerto 8010, 65K). **Gemma 4 (14 GB) e
+Inkling 2 Mini (13 GB) se purgaron** el 2026-12-11 para recuperar disco tras
+medirlos; sus fichas siguen aquí como referencia. **Loyal Puli 1.5 (7,1 GB),
+Dory 2.0 (4,1 GB) y Zaya 1.5 (5,3 GB)** están descargados y medidos (ver
+`planner/research/local_models_wave_20261228/RESULTADOS.md` en el desk); Puli
+se conserva tras recuperar contexto a 131K con `-b 512 -ub 128`.
+
+Los run-configs y las unidades retiradas quedaron archivados en
 `~/.config/red-pill/backups/local-models-20261211/` (config local, no versionada).
 
 ## Banco de pruebas
@@ -42,7 +52,11 @@ Los números son de una sola máquina; sirven de orientación, no de garantía. 
 prefill y el decode cambian con la versión del motor, el driver y la carga del
 sistema.
 
-## Ficha 1 — Qwen4-35B-A3B UD-IQ2_XS
+## Ficha 1 — Qwen4-35B-A3B UD-IQ2_XS (PURGADO 2026-12-29 — ficha histórica)
+
+> **Nota:** modelo probado y descartado. Sus pesos (normal y abliterado) se
+> borraron el 2026-12-29 junto con los flavors 32K/128K; la ficha se conserva
+> como referencia de medidas.
 
 MoE de 35B con ~3B activos, MTP embebido. Es el modelo principal del banco.
 
@@ -146,19 +160,24 @@ moviendo el histórico a RAM pinned (`--basinkv-resident 3072`, `sphere/wht_int4
 nativo (1M), pero no se recomienda como default: duplica el prefill, el KV pinned
 crece y la calidad a 512K no está medida; solo como experimento.
 
-## Ficha 4 — Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS
+## Ficha 4 — Swift Qwen4-35B-A3B GSQ-RCO IQ3_XXS abliterated SC117 (adoptado 2026-12-29)
 
-Fine-tune de **ukisai** sobre Qwen4-35B-A3B: destilado para razonar más corto
-(la ficha del autor reporta ~-54 % de tokens de pensamiento con benchmark igual
-o mejor). **No es abliterado.** Misma arquitectura `qwen4exp` y mismo tokenizer
-que Qwen4 (41 bloques, 256 expertos, 8 activos, 912 tensores en 2 shards).
-Adoptado el **2026-12-28** en lugar de IQ2_S (medido a 32K/128K/256K y con el
-benchset local; ver más abajo).
+Fine-tune de **ukisai** Swift sobre Qwen4-35B-A3B con el parche binario de
+**abliteración SC117** (BPDELTA1 sobre el shard 1 oficial: 78 writers
+residuales de capas 8–33; Apache-2.0; shard 2 PLE BF16 idéntico al oficial por
+hardlink). Sustituye desde el **2026-12-29** al Swift IQ3_XXS oficial y a todos
+los sabores Qwen4 UD-IQ2_XS (todos probados y purgados). Misma arquitectura
+`qwen4exp` y mismo tokenizer (41 bloques, 256 expertos, 8 activos, 912
+tensores en 2 shards).
+
+> **Ficha histórica del Swift IQ3_XXS oficial / IQ2_S**: el shard 1 oficial se
+> borró al purgar los sabores Qwen4 el 2026-12-29 (el shard 2 sobrevive por el
+> hardlink del abliterated); IQ2_S se borró el 2026-12-28.
 
 | Campo | Valor |
 |---|---|
-| Repo | `ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF` (tier `IQ3_XXS`) |
-| Descarga | shard 1: 15,54 GB · shard 2: 40,96 GB · **total 56,5 GB** (shard 2 idéntico al de IQ2_S: SHA256 `7acac59c…`) |
+| Repo | `SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF` (base `ukisai` IQ3_XXS + delta `official-to-abliterated.bpdelta1` 3,08 GB) |
+| Descarga | shard 1 reconstruido: 15,54 GB (SHA256 `8e7af667…0f42b5`) · shard 2: 40,96 GB por hardlink · **total 56,5 GB** |
 | Contexto nativo | 1.048.576 (se arranca a 262.144 como los demás) |
 | RAM/cgroup | **19,1 GB de pico medido** en NIAH 32K/128K/256K (límite 24G high / 27G max; estimación inicial ~21,5 GB) |
 | VRAM | ~7,3 GB observado (el resto de expertos va a RAM pinned) |
@@ -185,12 +204,13 @@ keep-alive). **Sin `--ple-direct` no se debe cargar este pack en este equipo.**
 Aun con `--ple-direct`, primero hay que parar el otro motor: solo una instancia a
 la vez.
 
-- El **tokenizer** se reutiliza del pack `qwen4-ud-iq2_xs/tokenizer` (misma
-  familia/vocab `qwen4exp`); no hace falta duplicarlo.
-- El **expert-profile** vive en `packs/qwen4-swift-iq3_xxs/expert-profile.txt`
-  (sembrado con una copia del de Qwen4); el motor lo reescribe con el uso real.
-  No es un requisito duro.
-- SHA256 verificados: shard 1 `f16bc2bd…3ec1a8c`; shard 2 `7acac59c…f70ad49`.
+- El **tokenizer** vive ahora en `packs/qwen4-swift-iq3_xxs-abliterated/tokenizer`
+  (copiado del pack UD-IQ2_XS antes de purgarlo; misma familia/vocab `qwen4exp`).
+- El **expert-profile** vive en `packs/qwen4-swift-iq3_xxs-abliterated/expert-profile.txt`;
+  el motor lo reescribe con el uso real. No es un requisito duro.
+- SHA256 verificados: shard 1 abliterated `8e7af667…0f42b5`; shard 2 `7acac59c…f70ad49`.
+- Run-config persistente: `terminal/strata-swift-iq3_xxs-abliterated-256k.json`
+  (unidad `polystrata-qwen4-swift.service`, puerto 8089).
 
 ### Medido (2026-12-28)
 
@@ -222,23 +242,47 @@ como siguiente paso separado.
 
 ```json
 {
-  "id": "qwen4-35b-a3b-swift-gsq-rco-iq3_xxs",
-  "quantization": "GSQ-RCO-IQ3_XXS",
+  "id": "qwen4-35b-a3b-swift-gsq-rco-iq3_xxs-abliterated",
+  "quantization": "GSQ-RCO-IQ3_XXS abliterated SC117",
   "context": 262144,
   "max_output": 16384,
   "capabilities": {"tools": true, "vision": false, "reasoning": true},
   "effort": {"values": ["off", "low", "high", "xhigh"], "default": "high",
              "note": "medium se mapea a high"},
-  "role": "experimental",
+  "role": "principal",
   "flavor": {"kv": "basinkv", "index": "sphere", "kv_quant": "wht_int4",
              "vram_pool": true, "vram_reserve_mib": 512, "ple_direct": true},
   "measured": {"prompt_tokens": 239967, "prefill_tps": 487.1,
                "decode_tps": 95.4, "vram_gib": 7.3,
                "ram_pinned_mib": 1452, "ram_cgroup_gib": 19.1,
                "niah": true,
-               "note": "medido 2026-12-28: NIAH PASS 32K/128K/256K; benchset 5/5; carga 8,5 s"}
+               "note": "medido 2026-12-28/29: admisión 3/3, BENCHSET 5/5, suite Dokimé 15/15, annotate 10 notas/42,3 s; VRAM 7,24 GB; NIAH 256K heredado del IQ3_XXS"}
 }
 ```
+
+## Ficha 5 — Fermion Neutrino-2 (runtime Fermion, en router desde 2026-12-29)
+
+Modelo looped de 26,4B sobre Inkling-2-Mini, pesos empaquetados **4,80 GB**
+(`neutrino-2-server.weights` + draft 131 MB) en `~/.fermion/models/`. Runtime
+oficial **Fermion** (`fermion-research` 0.3.45 en
+`~/.local/share/red-pill/venvs/fermion-research`), no GGUF/llama.cpp. Licencia
+**Fermion Community 1.1**: uso personal/investigación gratis; comercial para
+empresas >1M USD.
+
+| Campo | Valor |
+|---|---|
+| Arranque | `fermion serve neutrino-2 --ctx 65k --host 127.0.0.1 --port 8010 --served-model-name neutrino-2` |
+| Unidad | `redpill-neutrino2.service` (disabled; la arranca `redpill-local-router` bajo demanda) |
+| Contexto servido | 65.536 (Fermion-KV 4-bit; el modelo soporta 131K) |
+| VRAM | ~6,0-6,9 GB (medido 6.934 MiB de pico en ronda) |
+| Admisión / BENCHSET / Dokimé | **3/3 · 5/5 · 15/15** (28-dic/29-dic) |
+| `bench_annotate` | 17 llamadas, 9 notas, 0 truncados, 0 JSON inválido, 115,5 s |
+| NIAH | PASS 32K (28k reales) y 65K (62,8k reales) |
+| A/B producción | 5/5 a 3,5 s/prueba vs Bonsai 2.5 distill 5/5 a 8,9 s (síntesis 6/8 ambos); vs Horizon 7B annotate 40,6 s/10 notas/1 JSON inválido |
+
+Para bind fuera de loopback exige `--api-key` (en el router va por
+`127.0.0.1`, sin clave). **No** es un runtime llama.cpp: no entra en
+`model_profiles.yaml`; su ficha vive en `local_router.json` y aquí.
 
 ## Effort (niveles de razonamiento)
 
@@ -307,9 +351,9 @@ strata-poly --serve --model <gemma4-gguf> --max-context 131072
 # Inkling 128K dense
 strata-poly --serve --model <inkling-gguf> --max-context 131072
 
-# Swift Qwen4 256K BasinKV (obligatorio --ple-direct para su tabla PLE BF16)
-strata-poly --serve --model <swift-iq3_xxs-00001-of-00002.gguf> --max-context 262144 \
-  --expert-profile <packs>/qwen4-swift-iq3_xxs/expert-profile.txt \
+# Swift Qwen4 abliterated SC117 256K BasinKV (obligatorio --ple-direct para su tabla PLE BF16)
+strata-poly --serve --model <swift-iq3_xxs-abliterated-00001-of-00002.gguf> --max-context 262144 \
+  --expert-profile <packs>/qwen4-swift-iq3_xxs-abliterated/expert-profile.txt \
   --basinkv --basinkv-index sphere --basinkv-kv-quant wht_int4 \
   --vram-pool --vram-reserve-mib 512 --ple-direct
 ```
@@ -343,14 +387,24 @@ una config y un proceso distintos.
 
 - Matriz de effort por modelo (latencia, tokens de razonamiento, calidad).
 - Gemma 256K como entrada de flavor (ya medido; falta la unidad/config).
-- Líneas de flavor de Qwen4 32K/128K (ya medidas; unidades creadas en local).
+- ~~Qwen4 32K/128K y UD-IQ2_XS~~: purgados el 2026-12-29; ficha histórica arriba.
 - Inkling 512K: experimento opcional, no recomendado como default.
-- Swift Qwen4 IQ3_XXS: NIAH 32K/128K/256K y benchset local medidos el
-  2026-12-28 (PASS, 5/5); queda comparar carácter/tono dentro del arnés (no es
-  abliterado) y el bake-off Swift vs actual para distill/annotate del sueño.
-  Decidir si se purga el Qwen4 normal (23 GB) cuando el Operador lo confirme.
-- Swift Qwen4 + abliterado (revisado 2026-12-28): hay varias opciones de
-  terceros, todas Apache 2.0 y experimentales:
+- Swift abliterated SC117: adoptada el 2026-12-29. Falta medir el rechazo
+  residual en uso real (SC117 declara 24 % `off`, 10 % `high`, 5 % `xhigh`) y
+  comparar el tono dentro del arnés con Dokimé.
+- Puli 1.5: recuperado a **131K** con `-np 1 -b 512 -ub 128 -ctk q4_0 -ctv q4_0`
+  (el OOM a 32K/65K venía del grafo de cómputo con `-b 2048 -ub 512`, no del
+  KV). NIAH PASS a 60.894 tokens reales; VRAM 7,28 GB tras carga a 131K.
+- Dory 2.0 (4,1 GB) y Zaya 1.5 (5,3 GB): medidos (Dory 3/5 benchset y 11/15
+  Dokimé; Zaya 3/5 y 14/15, 1,4 s/prueba); decisión de conservar o purgar
+  pendiente del Operador.
+- Neutrino-2 vs producción: en BENCHSET v1 empata 5/5 con Bonsai 2.5 distill
+  (síntesis 6/8 ambos) siendo ~2,5× más rápido; en `bench_annotate` es más
+  lento que Horizon 7B (115,5 s/9 notas vs 40,6 s/10 notas/1 JSON inválido).
+  Antes de cambiar titulares de `distill`/`annotate`, probar con el flujo real
+  de producción (notas/calidad, no solo coste).
+- Swift Qwen4 abliterated — opciones revisadas (2026-12-28): había varias
+  opciones de terceros, todas Apache 2.0 y experimentales; la adoptada es SC117:
   - `SC117/Swift-Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF` (transplante de 78
     tensores; IQ3_XXS 15,54 GB + shard2 oficial reutilizable; delta BPDELTA1
     de 3,08 GB reconstruible desde el shard1 oficial). Evaluación propia:

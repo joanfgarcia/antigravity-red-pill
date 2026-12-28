@@ -7,14 +7,16 @@
 
 ---
 
-## Estado vigente — 2026-12-16
+## Estado vigente — 2026-12-29
 
 Comprobado contra disco, `model_profiles.yaml` + `task_profiles.yaml`,
 `model_catalog.yaml`, `configs/jobs/`, `scripts/` (incluidos los bancos),
 systemd y procesos vivos. **No hay modelos cargados ahora mismo**: el daemon
-`redpill-llm` está activo pero con `loaded_profile=null`; `redpill-local-router`
-está activo (sólo enruta, no carga pesos); los `polystrata-qwen4*.service` están
-inactivos; la cola de jobs está vacía.
+`redpill-llm` está activo con `loaded_profile=null`; `redpill-local-router`
+enruta dos modelos bajo demanda (`qwen4-35b-a3b-swift-gsq-rco-iq3_xxs-abliterated`
+→ `polystrata-qwen4-swift.service`:8089 y `neutrino-2` →
+`redpill-neutrino2.service`:8010), ambos inactivos en reposo; la cola de jobs
+está vacía. Disco: **249 GB libres** tras la purga del 2026-12-29.
 
 ### LLM — pesos y uso
 
@@ -22,8 +24,8 @@ inactivos; la cola de jobs está vacía.
 |---:|---|---|---|
 | 6,02 GB | `opt/k2-bench/models/K2-Horizon-7B-Q5_K_M.gguf` · `k2_horizon_7b` | Tareas **annotate**, **minion_tool** y **hub**; catálogo; jobs/bench | **Activo — se queda** |
 | 5,58 GB | `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` · `bonsai_25_27b` + `_distill` + `_instruct` | Tarea **distill** (`bonsai_25_27b_distill`); bench | **Activo — se queda** |
-| 5,54 GB | `Ternary-Bonsai-2-27B-PTQ1_0.gguf` · `bonsai_2_27b` | Sin tarea de producción; **bench** (`bench_local` roster, `hub_bakeoff`, `bench_admission`, `bakeoff_bonsai_matrix`, `texture_probe`) y tests | **Sólo banco — revisar si se retira del banco** |
-| 5,44 GB | `MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf` · `mimo_v26_9b` | Candidato de catálogo (`local/mimo-v26-9b`), **bench** (`bench_local` roster, `bench_admission`, `minion_ladder`), `scripts/dokime.py`, `voice_probe`, `kv_perplexity_probe` | **Candidato/banco — se queda** |
+| 5,54 GB | `Ternary-Bonsai-2-27B-PTQ1_0.gguf` · `bonsai_2_27b` | Sin tarea de producción (sólo banco); **superado por Bonsai 2.5 27B** (titular de distill) | **PURGADO 2026-12-29** (pesos + perfil + catálogo; 5,6 GB) |
+| 5,44 GB | `MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf` · `mimo_v26_9b` | Sin tarea de producción; candidato de catálogo y bancos | **PURGADO 2026-12-29** (pesos + plantilla + perfil + catálogo; 5,5 GB) |
 | 4,98 GB | `granite-4.2-8b-Q4_K_M.gguf` · `granite_4_2_8b` | Tareas **refine**, **validate**, **conversation**, **distill_low**; catálogo; `bench_local` roster | **Activo — se queda** |
 | 3,30 GB | `opt/k2-bench/models/Spark-X2.6-4B-Q4_K_M.gguf` · `spark_x2_6_4b` / `_hub` | Cascada `conversational` del catálogo; **bench** por defecto en `bench_memory`/`bench_hard`/`bench_compare`/`bench_minion_runner`, `bench_admission`, `rag_uso`, jobs de bake-off | **Banco/cascada — se queda** |
 | 1,86 GB | `Ternary-Bonsai-2-9B-PTQ1_0.gguf` · `bonsai_2_9b` / `_instruct` | Tarea **titles**; calibración de slots; `bonsai_eval` | **Activo — se queda** |
@@ -33,6 +35,19 @@ inactivos; la cola de jobs está vacía.
 | 0,59 GB | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | Cero referencias salvo nota «visión, opcional» | **PURGADO 2026-12-16** |
 | 0,41 GB | `Ternary-Bonsai-2-2B-PTQ1_0.gguf` | Cero referencias en perfiles/scripts/configs/docs | **PURGADO 2026-12-16** |
 
+**Purga ejecutada el 2026-12-29 (orden del Operador): ~72 GB liberados** —
+11 GB de MiMo V2.6 9B y Bonsai 2 27B (sin uso directo en producción) y ~61,5 GB
+de los sabores Qwen4 descartados (UD-IQ2_XS normal y abliterated: 46 GB; shard 1
+del Swift IQ3_XXS oficial: 15,5 GB; el shard 2 PLE sobrevive por el hardlink del
+abliterated). El disco pasa de 178 a 249 GB libres. Perfiles y entradas de
+catálogo de MiMo y Bonsai 2 27B retirados de `model_profiles.yaml` /
+`model_catalog.yaml`. Se conservan: Granite 4.2 8B (titular de `refine`,
+`validate`, `conversation`, `distill_low` y default del daemon), Bonsai 2.5 27B
+(`distill`), Bonsai 2 9B (`titles`), K2 Horizon 7B (`annotate`, `minion_tool`,
+`hub`), Spark, `Qwen3-1.7B` (16 MB, Frankenswarm + tokenizer de `scripts/harness_cost.py`),
+Puli 1.5 (7,1 GB; conservado tras recuperar contexto a 131K), Dory 2.0 (4,1 GB)
+y Zaya 1.5 (5,3 GB) — estos dos últimos medidos y pendientes de decisión.
+
 **Purga ejecutada el 2026-12-16 (orden del Operador): 9,65 GB liberados** —
 4 huérfanos (7,65 GB) + `tiny-aya-water` (2,0 GB). Perfil
 `tiny_aya_water_chat` retirado de `model_profiles.yaml`; la receta legacy
@@ -40,14 +55,17 @@ inactivos; la cola de jobs está vacía.
 ~24 GB.
 
 Otros elementos pequeños de `~/.local/share/red-pill/models/` que **se quedan**:
-embeddings de Qdrant (393 MB, usados por la memoria), tokenizer `Qwen3-1.7B`
-(16 MB, usado por `scripts/harness_cost.py`), licencias/readme/presets y
-`mimo_chat_template.jinja` (4 KB, sin referencias; inocuo).
+embeddings de Qdrant (393 MB, usados por la memoria), `Qwen3-1.7B` (16 MB,
+usado por Frankenswarm y por el tokenizer de `scripts/harness_cost.py`; NO
+borrar), licencias/readme/presets.
 
-**Decisión del Operador (2026-12-16)**: los dos pesos de Qwen4 de
-`PolyStrata-data/models` se quedan por ahora (prueba en curso; si se queda uno
-será el abliterated), y `qwen-image-2.1` se queda porque es el generador de
-imágenes activo. En la caché de Hugging Face se liberaron ~2,5 GB de dataset
+**Decisión del Operador (2026-12-29)**: el único Qwen4 que se queda es
+**Swift abliterated SC117** (56,5 GB: shard 1 reconstruido de 15,54 GB + shard 2
+PLE BF16 por hardlink), adoptado en el router; `qwen-image-2.1` se queda porque
+es el generador de imágenes activo. **Neutrino-2** (Fermion, 4,8 GB en
+`~/.fermion/models/`) se añade al router (`redpill-neutrino2.service`, 8010) y
+se mide contra los titulares de distill (Bonsai 2.5 27B) y annotate (K2 Horizon
+7B). En la caché de Hugging Face se liberaron ~2,5 GB de dataset
 duplicado/regenerable (`datasets/roneneldan___tiny_stories` y `datasets/json`);
 se mantienen `hub/models--convaiinnovations--laya` (sidecar Laya activo),
 `models--boltuix--bert-emotion` y `datasets--baartmar--nsm_dataset` (usado por
@@ -65,8 +83,10 @@ del día: **~31 GB** liberados entre modelos Red Pill, caché HF y Frankenswarm.
 
 | Tamaño | Ubicación | Uso verificado | Estado |
 |---:|---|---|---|
-| 46 GB | `Documents/IA/PolyStrata-data/models/qwen4-UD-IQ2_XS` (23 GB) + `qwen4-abliterated-UD-IQ2_XS` (23 GB) | `redpill-local-router` activo (puerto 8780) sirve ambos sabores: el **normal es `default_model`**; el **abliterado** es flavor configurado (y tiene receta/resultados de A/B del 13-dic). `polystrata-qwen4*.service` están `disabled`/inactivos, se arrancan bajo demanda | **Ambos se quedan** (decisión del Operador 2026-12-16; si algún día se queda uno, será el abliterated) |
-| 56,5 GB | `Documents/IA/PolyStrata-data/models/swift-Qwen4-35B-A3B-IQ3_XXS` (15,54 GB pesos + 40,96 GB tabla PLE BF16 por hardlink) | Servido por `redpill-local-router` como `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs` (unidad `polystrata-qwen4-swift.service`, puerto 8089, `--ple-direct`); NIAH 32K/128K/256K PASS y benchset 5/5 (2026-12-28); ficha en `docs/TECHNICAL/LOCAL_MODELS_RECIPE.md` Ficha 4 | **Se queda como candidato experimental** (no abliterado); IQ2_S (54,3 GB) descartado y borrado el 2026-12-28; Qwen4 normal pendiente de decisión de purga |
+| 56,5 GB | `Documents/IA/PolyStrata-data/models/swift-Qwen4-35B-A3B-IQ3_XXS-abliterated` (shard1 15,54 GB + shard2 PLE BF16 40,96 GB por hardlink) | Único Qwen4 en el router: `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs-abliterated` (unidad `polystrata-qwen4-swift.service`, puerto 8089, `--ple-direct`, 256K); config persistente `terminal/strata-swift-iq3_xxs-abliterated-256k.json`; ronda 28/29-dic: admisión 3/3, BENCHSET 5/5, Dokimé 15/15, annotate 10 notas/42,3 s; ficha en Ficha 4 | **Se queda — adoptado 2026-12-29**; purgados UD-IQ2_XS normal/abliterated (46 GB), shard1 del Swift oficial (15,5 GB), packs y unidades de esos sabores |
+| 4,8 GB | `~/.fermion/models/` (pesos Neutrino-2; runtime `fermion-research` 0.3.45 en venv) | Router: `neutrino-2` (unidad `redpill-neutrino2.service`, puerto 8010, 65K); medido 28/29-dic: admisión 3/3, BENCHSET 5/5, Dokimé 15/15, NIAH 32K/65K PASS, annotate 9 notas/115,5 s; ficha en Ficha 5 | **Se queda — alta en router 2026-12-29** (decisión Operador); pendiente A/B con producción |
+| 7,1 GB | `~/.local/share/red-pill/models/puli1.5-30b/` (PTQ1_G 7,60 GB) + build `opt/llama.cpp-puli` | Evaluado: 4/5 benchset, 14/15 Dokimé, annotate 92,2 s/8 notas; **contexto recuperado a 131K** con `-np 1 -b 512 -ub 128 -ctk q4_0 -ctv q4_0` (NIAH PASS a 60,9k; OOM anterior era del grafo con ub grande) | **Se conserva** para pruebas de conversación (decisión Operador si el contexto mejora: hecho) |
+| 4,1 GB + 5,3 GB | `~/.local/share/red-pill/models/dory2.0-4b/` y `zaya1.5-8b-diffusion/` + builds propios | Evaluados: Dory 3/5 benchset (loops 1/2/4 igual), 11/15 Dokimé; Zaya 3/5, 14/15 Dokimé, 1,4 s/prueba | **Pendientes de decisión** (recomendación: Dory sin ventaja clara; Zaya útil solo como ultra-rápido) |
 | 15 GB | `opt/red-pill-custom-image-models/qwen-image-2.1/` (4 componentes) | Único modelo de imagen de `media_profiles.yaml` (`qwen_image_2_1_turbo`), rutas y `model_manifest.json` activos; sin proceso cargado ahora | **Configurado; se queda** (decisión del Operador 2026-12-16) |
 | 2,4 GB | `~/.cache/huggingface/` (hub 2,35 GB + 0,05 GB datasets) | Tras limpieza 2026-12-16: hub = `models--convaiinnovations--laya` (sidecar activo), `models--boltuix--bert-emotion` (Red Pill) y `datasets--baartmar--nsm_dataset` (scripts Frankenswarm); sin blobs huérfanos | **Se queda lo útil; datasets duplicados/regenerables purgados** |
 | 26 GB | `Documents/IA/frankenswarm/storage/` | Limpieza 2026-12-16: 45→26 GB. Conserva `bit003_*`, `cata*`/`cont`/`div`/`lex*`/`stage0*`, datasets canónicos y adapters LoRA finales | **Fuera del elenco Red Pill; auditoría de BIT realizada** |

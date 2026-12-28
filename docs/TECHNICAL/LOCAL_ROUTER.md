@@ -459,11 +459,16 @@ no arrancan nada, no gastan VRAM y no pagan switch; solo cambian el body.
    - una petición de chat por el router (`127.0.0.1:8780/v1`) devuelve 200;
    - `red-pill local-model check` confirma que los providers apuntan al router.
 
-Caso medido (2026-12-28): `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs`, unidad
-`polystrata-qwen4-swift.service` (puerto 8089), aparece en el catálogo estándar
-sin tocar los plugins más allá de refrescar la caché; el `model_name` del
-backend y el id del router coinciden. Sustituye a `…-swift-gsq-rco-iq2_s`
-(medido el 2026-12-20 y descartado al adoptar IQ3_XXS).
+Caso medido (2026-12-29): el catálogo local queda con dos modelos servidos bajo
+demanda — `qwen4-35b-a3b-swift-gsq-rco-iq3_xxs-abliterated` (unidad
+`polystrata-qwen4-swift.service`, puerto 8089, 256K; sustituye al Swift IQ3_XXS
+oficial y purga los sabores UD-IQ2_XS) y `neutrino-2` (unidad
+`redpill-neutrino2.service`, puerto 8010, 65K, runtime Fermion). Ambos
+aparecen en el catálogo estándar tras refrescar la caché
+(`node ~/.config/opencode/plugins/redpill-local-catalog.js --refresh`); el
+`model_name` del backend y el id del router coinciden en los dos. El alta de
+Neutrino-2 no toca plugins: basta unidad + entrada en `local_router.json` +
+`systemctl --user restart redpill-local-router.service`.
 
 ## Tests
 
