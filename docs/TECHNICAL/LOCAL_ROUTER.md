@@ -470,6 +470,49 @@ aparecen en el catálogo estándar tras refrescar la caché
 Neutrino-2 no toca plugins: basta unidad + entrada en `local_router.json` +
 `systemctl --user restart redpill-local-router.service`.
 
+## Puente UDS para el bench Dokimé (2026-12-29)
+
+El sandbox Dokimé (`dokime-net`, `--internal`) no tiene ruta al loopback del
+host y el router sigue escuchando sólo en `127.0.0.1:8780` (sin auth ni
+exposición LAN). Para que `pi` dentro de Dokimé use los modelos del router se
+montó un **puente UDS**, con el mismo patrón que `polystrata-bench-proxy.service`:
+
+```
+pi (Dokimé)
+   │  http://local-router:8080/v1
+   ▼
+dokime-router-bridge (sidecar en dokime-net, alias local-router)
+   │  tcp:0.0.0.0:8080 -> unix:/run/router.sock
+   ▼
+redpill-router-uds.service (host: ~/.local/share/dokime/run/router.sock)
+   │  unix -> tcp:127.0.0.1:8780
+   ▼
+redpill-local-router (127.0.0.1:8780) → unidad del modelo bajo demanda
+```
+
+| Pieza | Dónde | Notas |
+|---|---|---|
+| `redpill-router-uds.service` | unidad systemd de usuario (host) | `poly_bridge.py --listen unix:~/.local/share/dokime/run/router.sock --connect tcp:127.0.0.1:8780`; socket 0600 en dir 0700 |
+| `dokime-router-bridge.service` | unidad systemd de usuario (host) | `podman run --rm --user 0 --network dokime-net --network-alias local-router` (`localhost/dokime:latest`, `/opt/py/bin/python`), monta `run/` y `poly_bridge.py`; `tcp:0.0.0.0:8080 -> unix:/run/router.sock`. Sólo red interna, sin LAN ni egress |
+| `scripts/dokime.py::_write_models_json` | repo | añade a `models.json` del sandbox el provider `local-router` (`http://local-router:8080/v1`) con los modelos de `GET http://127.0.0.1:8780/v1/model-catalog`; conserva `local` (`http://llama:8080/v1`) para el servidor hermano del bench; si el router no responde, sólo escribe `local` |
+| `scripts/bench_suite.py` | repo | nuevo `--provider local-router` para las 15 tareas con un modelo del router |
+
+Uso sobre un modelo del router (sin unidad de modelo arrancada a mano: el router
+la levanta bajo demanda y la para al idle):
+
+```bash
+python scripts/bench_suite.py --provider local-router --model puli-1.5-30b-ptq1g
+podman exec dokime pi --no-session -p "Responde solo: ok" --provider local-router --model puli-1.5-30b-ptq1g --mode text
+python scripts/dokime.py update   # refresca models.json con el catálogo del router
+```
+
+Verificado el 2026-12-29: `curl` desde Dokimé a `http://local-router:8080/v1/models`
+devuelve los 3 modelos del router; `pi` por `local-router` con Puli responde `ok`
+(recorrido completo sandbox → sidecar → UDS → router → unidad 8112) y
+`bench_suite --only 1 --provider local-router` da `1/1`. El router no se expone
+en ninguna interfaz de red; el socket es sólo de usuario y el sidecar vive en
+`dokime-net`.
+
 ## Tests
 
 ```bash

@@ -5,7 +5,8 @@ Cada tarea tiene una respuesta esperada que se deriva del propio fixture (no se 
 mano), así que el grader no puede "tener razón" por accidente. Se ejecuta una sesión nueva
 por tarea para no arrastrar contexto.
 
-Uso:  python scripts/bench_suite.py [--model spark] [--only 1,2,3]
+Uso:  python scripts/bench_suite.py [--provider local] [--model spark] [--only 1,2,3]
+      (para modelos del router local: --provider local-router --model <id>)
 """
 
 from __future__ import annotations
@@ -183,7 +184,7 @@ def norm(text: str) -> str:
 	return re.sub(r"\s+", " ", t).strip()
 
 
-def run_task(task: dict[str, str], model: str) -> tuple[bool, str]:
+def run_task(task: dict[str, str], model: str, provider: str = "local") -> tuple[bool, str]:
 	prompt = task["prompt"].replace('"', '\\"')
 	cmd = [
 		"podman",
@@ -193,7 +194,7 @@ def run_task(task: dict[str, str], model: str) -> tuple[bool, str]:
 		"dokime",
 		"sh",
 		"-lc",
-		f'timeout 420 pi --session-id bench-t{task["id"]} -p "{prompt}" --provider local --model {model} --mode text',
+		f'timeout 420 pi --session-id bench-t{task["id"]} -p "{prompt}" --provider {provider} --model {model} --mode text',
 	]
 	out = subprocess.run(cmd, capture_output=True, text=True, timeout=460)
 	text = (out.stdout or "").strip()
@@ -202,6 +203,7 @@ def run_task(task: dict[str, str], model: str) -> tuple[bool, str]:
 
 def main() -> int:
 	ap = argparse.ArgumentParser()
+	ap.add_argument("--provider", default="local", help="provider de pi (local, local-router)")
 	ap.add_argument("--model", default=MODEL)
 	ap.add_argument("--only", default=None, help="ids separados por coma")
 	args = ap.parse_args()
@@ -222,7 +224,7 @@ def main() -> int:
 	ok = 0
 	rows = []
 	for task in tasks:
-		passed, text = run_task(task, args.model)
+		passed, text = run_task(task, args.model, args.provider)
 		ok += 1 if passed else 0
 		rows.append((task["id"], passed, task["expect"], text[:110].replace("\n", " ")))
 		print(f"{task['id']:>2} {'OK ' if passed else 'NO '} esperado={task['expect']!r} :: {text[:110]!r}", flush=True)

@@ -1140,19 +1140,70 @@ def _effective_alias() -> str:
 	return LLAMA_ALIAS
 
 
+ROUTER_PROVIDER = "local-router"
+ROUTER_BRIDGE_URL = "http://local-router:8080/v1"
+ROUTER_CATALOG_URL = "http://127.0.0.1:8780/v1/model-catalog"
+
+
+def _router_catalog_models() -> list[dict]:
+	"""Modelos del router local para pi dentro de Dokimé (vía puente UDS).
+
+	El router escucha en loopback del host; el bench lo alcanza como
+	`http://local-router:8080/v1` (sidecar `dokime-router-bridge` en
+	`dokime-net` → socket Unix `router.sock` host → 127.0.0.1:8780). Aquí sólo
+	se lee el catálogo del host para poblar `models.json`; si el router no
+	está arriba o no responde, se omite el provider sin romper el bench.
+	"""
+	import urllib.request
+
+	try:
+		with urllib.request.urlopen(ROUTER_CATALOG_URL, timeout=2) as r:
+			catalog = json.loads(r.read().decode("utf-8"))
+	except Exception:
+		return []
+	models: list[dict] = []
+	for m in catalog.get("models") or []:
+		mid = m.get("id")
+		if not mid:
+			continue
+		entry: dict = {"id": str(mid), "name": str(m.get("name") or mid)}
+		ctx = m.get("context_window")
+		if ctx:
+			entry["contextWindow"] = int(ctx)
+		max_out = m.get("max_output_tokens")
+		if max_out:
+			entry["maxTokens"] = int(max_out)
+		models.append(entry)
+	return models
+
+
 def _write_models_json() -> None:
-	"""`models.json` de pi con el alias REAL del servidor (idempotente)."""
+	"""`models.json` de pi: alias REAL del servidor (`local`) + modelos del router local.
+
+	Idempotente. El provider `local` es el servidor hermano del bench
+	(`http://llama:8080/v1`, como siempre); `local-router` es el puente UDS al
+	`redpill-local-router` del host (sólo si el catálogo responde).
+	"""
 	alias = _effective_alias()
+	providers: dict = {
+		"local": {
+			"baseUrl": "http://llama:8080/v1",
+			"api": "openai-completions",
+			"apiKey": "dokime",
+			"models": [{"id": alias, "name": f"sandbox {alias}"}],
+		}
+	}
+	router_models = _router_catalog_models()
+	if router_models:
+		providers[ROUTER_PROVIDER] = {
+			"baseUrl": ROUTER_BRIDGE_URL,
+			"api": "openai-completions",
+			"apiKey": "local",
+			"models": router_models,
+		}
 	payload = {
 		"$schema": "https://pi.dev/schemas/models.schema.json",
-		"providers": {
-			"local": {
-				"baseUrl": "http://llama:8080/v1",
-				"api": "openai-completions",
-				"apiKey": "dokime",
-				"models": [{"id": alias, "name": f"sandbox {alias}"}],
-			}
-		},
+		"providers": providers,
 	}
 	script = (
 		"mkdir -p /srv/dokime/home/.pi/agent && cat > /srv/dokime/home/.pi/agent/models.json <<'JSON'\n"
@@ -1160,7 +1211,11 @@ def _write_models_json() -> None:
 		+ "\nJSON"
 	)
 	subprocess.run([RUNTIME, "exec", NAME, "sh", "-lc", script], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	print(f"+ pi: models.json → local/{alias} (http://llama:8080/v1)")
+	if router_models:
+		ids = ", ".join(m["id"] for m in router_models)
+		print(f"+ pi: models.json → local/{alias} (llama:8080) + {ROUTER_PROVIDER} ({len(router_models)}: {ids})")
+	else:
+		print(f"+ pi: models.json → local/{alias} (http://llama:8080/v1); router local sin catálogo accesible")
 
 
 def _write_mcp_json() -> None:
@@ -1309,6 +1364,8 @@ def update(args: argparse.Namespace) -> int:
 
 	if args.seed:
 		_reseed()
+	if _is_running(NAME):
+		_write_models_json()
 	return 0
 
 
