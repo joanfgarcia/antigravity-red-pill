@@ -67,6 +67,11 @@ avoided** by the tooling — do not "fix" them by hand.
 
 ## 4. Storage checker
 
+Para el **recuento de espacio por secciones** (modelos en todas sus ubicaciones,
+memoria, benches, backups, cachés…) está `red-pill disk` (ver
+[`../TECHNICAL/DISK_LAYOUT.md`](../TECHNICAL/DISK_LAYOUT.md)); para duplicados
+reales, `storage_check.py`.
+
 `scripts/storage_check.py` (run directly; audits all model roots):
 - walks the model dirs (`~/opt/*-forge`, `~/.local/share/red-pill/models`, `$REDPILL_IMAGE_MODELS_DIR`);
 - clusters files by size, then confirms by hash;

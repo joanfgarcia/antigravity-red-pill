@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### 🗂️ Ordenación del disco — `red-pill disk`, mapa canónico y D-07 (2026-12-29)
+
+- **[NEW] Utilidad `red-pill disk`** (`src/red_pill/disk_report.py`, subcomando en `cli_parser.py`/`cli.py`): recuento real de espacio por secciones y detalle (`--section`, `--depth`, `--top`, `--json`). Mide bloques asignados como `du` (sparse correctos: WAL de Qdrant), deduplica hardlinks dentro de cada nodo y da un total único global (`hardlink_overlap_bytes`); para volúmenes de cajas con uid mapeado `101000` recurre a `podman unshare du -sk` de forma transparente. Secciones: `models` (PolyStrata Swift, LLM kernel, Fermión, media, HF), `memory` (Qdrant, Memento, crudo), `state`, `venvs`, `desk`, `benches` (por caja: Qdrant, estado, desk, kernel), `containers`, `backups`, `opt`, `workspaces`, `caches`, `config`, `home-other`.
+- **[NEW] `docs/TECHNICAL/DISK_LAYOUT.md`**: mapa canónico de ubicaciones, convención de una caja por persona (estado/qdrant/desk/kernel, uid `101000`), normas de clasificación (modelos, memoria curada vs crudo, cachés, backups, config, secretos) y foto de referencia 2026-12-29 (total real 311.7 G, modelos 110.3 G, backups 51.2 G, workspaces 43.5 G, cachés 34.8 G). Enlazado desde `docs/README.md` y `MODEL_STORAGE.md`.
+- **Tests**: `tests/test_disk_report.py` (10): árbol falso, hardlinks intra/entre secciones, ficheros dispersos, `--section`, `--depth`, JSON y parser CLI. **Evidencia**: `planner/research/disk_order_20261229/` (desk); plan `DISK-ORDER-2026-12` con anomalías/propuestas sin ejecutar (backups 51 G, `uv` 31 G, overlay 26.5 G, volúmenes huérfanos, `.bak` de config, Dory/Zaya pendientes).
+
 ### 🔌 Puente UDS bench Dokimé ↔ router local (2026-12-29)
 
 - **Acceso del bench a los modelos del router sin exponer 8780.** Nuevas unidades de usuario locales (no versionadas): `redpill-router-uds.service` (`poly_bridge.py --listen unix:~/.local/share/dokime/run/router.sock --connect tcp:127.0.0.1:8780`) y `dokime-router-bridge.service` (sidecar rootless `dokime-router-bridge` en `dokime-net`, alias `local-router`, `tcp:0.0.0.0:8080 -> unix:/run/router.sock`; imagen `localhost/dokime:latest`, `--user 0` para leer el socket 0600). El router sigue en loopback, sin auth ni LAN; el socket queda 0600 en dir 0700 y el sidecar sólo existe en la red interna del sandbox.

@@ -163,6 +163,11 @@ def main() -> None:
 	elif args.command == "mini":
 		sys.exit(handle_mini(args))
 
+	elif args.command == "disk":
+		from red_pill.disk_report import run_cli
+
+		sys.exit(run_cli(args))
+
 	# EventBus: let Enterprise/Community know which command was dispatched
 	get_event_bus().emit(
 		CliCommandDispatchedEvent(

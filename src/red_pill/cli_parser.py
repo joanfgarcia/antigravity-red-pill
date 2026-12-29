@@ -160,6 +160,13 @@ def build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
 	doctor_parser = subparsers.add_parser("doctor", help="Verificación síncrona config<->runtime (post-install/update)")
 	doctor_parser.add_argument("--quiet", action="store_true", help="Solo el veredicto (oculta info no-bloqueante)")
 
+	disk_parser = subparsers.add_parser("disk", help="Recuento de espacio en disco por secciones (docs/TECHNICAL/DISK_LAYOUT.md)")
+	disk_parser.add_argument("--section", action="append", default=None, help="Sección(es) a mostrar (repetible o separadas por comas)")
+	disk_parser.add_argument("--depth", type=int, default=2, help="Nivel de desglose: 1=secciones, 2=detalle (defecto), 3+=más")
+	disk_parser.add_argument("--top", type=int, default=12, help="Máximo de hijos por nodo (0 = todos; defecto 12)")
+	disk_parser.add_argument("--json", action="store_true", help="Salida JSON para parseo")
+	disk_parser.add_argument("--no-podman", action="store_true", help="No usar `podman unshare` como fallback en volúmenes de cajas")
+
 	id_parser = subparsers.add_parser("identity", help="Identity & Persona Management")
 	id_sub = id_parser.add_subparsers(dest="id_cmd")
 

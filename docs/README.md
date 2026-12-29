@@ -32,6 +32,7 @@ Internal specs for contributors, engineers, and AI agents working on the core.
 | [DEFERRALS.md](TECHNICAL/DEFERRALS.md) | Aplazamientos: los cuatro mecanismos que difieren algo (espera de hubs, techo de presupuesto, entorno, entrega), cuándo vuelve cada uno y si caduca |
 | [SIGNAL_LIFECYCLE.md](TECHNICAL/SIGNAL_LIFECYCLE.md) | Contrato de señales: el dolor nace con su entierro (estado vs instantánea, tablero vs buzón) y el guard que lo impone |
 | [PENDING_BRANCHES.md](TECHNICAL/PENDING_BRANCHES.md) | Ramas pendientes de aterrizar (HANDOFF-001 A+C): la medición de contenido alimenta `OPEN LOOPS` y una señal con entierro |
+| [DISK_LAYOUT.md](TECHNICAL/DISK_LAYOUT.md) | Mapa canónico del disco (modelos, memoria, benches, backups, cachés) y utilidad `red-pill disk` (D-07) |
 | [BENCH_RECIPE.md](TECHNICAL/BENCH_RECIPE.md) | Receta del banco: levantar una caja (Dokimé/Titanium), qué mide cada instrumento y cómo leerlo |
 | [BENCH_RAG_USO.md](TECHNICAL/BENCH_RAG_USO.md) | Banco RAG-uso: exposición vs uso en una tarea multi-turno, con semilla YAML, probe determinista y checklist de reproducibilidad |
 | [BENCH_ADMISSION.md](TECHNICAL/BENCH_ADMISSION.md) | Puerta de admisión del banco: qué modelo local entra (español + tools + multiturn), ventanas medidas y techo de contexto |
