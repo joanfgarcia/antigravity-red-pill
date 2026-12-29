@@ -177,3 +177,10 @@ pendientes de OK del Operador).
    `daemon` 373 M, `state` 545 M) revisar qué es operativo vs residual.
 8. **Home no clasificado**: ~120 G fuera del mapa (Steam, godot, zed, datos
    personales); no es del ecosistema pero conviene saberlo antes de crecer.
+9. **`pi` y `opencode` en las cajas**: `pi` está fijado en la imagen
+   (`deploy/dokime/Containerfile`, 1.5.2) y es root-owned → solo lectura para
+   `dokime` (no puede auto-actualizarse); `opencode` no está en la imagen ni
+   en PATH y vive como copia suelta en cada volumen (`home/.opencode/bin/opencode`,
+   v2.3.0, ~250 MB por caja, escribible). Actualizar exige reconstruir la
+   imagen y recrear las cajas; propuesta y estado en `DISK-ORDER-2026-12`
+   §S-01 (pendiente de OK; no tocar `localhost/dokime:latest` sin validar).

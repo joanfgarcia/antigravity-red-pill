@@ -38,6 +38,26 @@ protocolo y su semilla editable en [BENCH_RAG_USO.md](BENCH_RAG_USO.md) y
 - Claves de proveedor **sólo si** el alma del bench corre en la nube (el sandbox
 	es `--internal`; se abre con `dokime.py net on`).
 
+### Herramientas dentro de la caja: `pi` y `opencode`
+
+- **`pi`** se hornea en la imagen (`deploy/dokime/Containerfile`, pin
+  `@earendil-works/pi-coding-agent@1.5.2` en `localhost/dokime:latest`), es
+  root-owned en `/usr/local` y la caja corre como `dokime` sin `sudo`: para el
+  alma es **solo lectura** (`pi update` no puede escribir). Actualizarlo es
+  fijar la versión en el `Containerfile`, reconstruir la imagen y recrear la
+  caja (`DOKIME_BOX=<box> python scripts/dokime.py update --recreate`,
+  volúmenes intactos).
+- **`opencode`** **no** viene de la imagen ni está en el `PATH`; hay una copia
+  por caja en `<box>-state/_data/home/.opencode/bin/opencode` (v2.3.0, ~250 MB,
+  dueño `dokime`, escribible) con su config/plugins en
+  `home/.config/opencode/`. No lo gestiona `dokime.py`; la propuesta es
+  llevarlo a la imagen (`/usr/local/bin/opencode`, versión fijada) y retirar
+  las copias de los volúmenes.
+- El pin de ambas versiones y el procedimiento de actualización con smoke
+  (preflight + `pi -p` + `bench_suite --only 1` + plugins de captura) se
+  decide en el plan `DISK-ORDER-2026-12` §S-01; no tocar
+  `localhost/dokime:latest` sin validar en un tag de prueba.
+
 ## Levantar una caja
 
 Cada alma vive en su caja: contenedores, volúmenes y red propios.
