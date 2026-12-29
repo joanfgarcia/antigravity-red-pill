@@ -555,12 +555,13 @@ def _adopt_box_config() -> None:
 	global LLAMA_MODEL, LLAMA_CTX, LLAMA_ALIAS, LLAMA_KV_TYPE, LLAMA_GPU
 	global LLAMA_THREADS, LLAMA_REASONING, LLAMA_REASONING_BUDGET, LLAMA_PARALLEL
 	global KERNEL_RW, EGRESS
-	if "DOKIME_MODEL" not in os.environ and saved.get("model"):
-		LLAMA_MODEL = saved["model"]
+	if "DOKIME_MODEL" not in os.environ and "model" in saved:
+		# `model: ""` = caja router-only (sin hermano llama; los modelos van por local-router)
+		LLAMA_MODEL = str(saved.get("model") or "")
 	if "DOKIME_CTX" not in os.environ and saved.get("ctx"):
 		LLAMA_CTX = int(saved["ctx"])
-	if "DOKIME_LLAMA_ALIAS" not in os.environ and saved.get("alias"):
-		LLAMA_ALIAS = saved["alias"]
+	if "DOKIME_LLAMA_ALIAS" not in os.environ and "alias" in saved:
+		LLAMA_ALIAS = str(saved.get("alias") or "")
 	if "DOKIME_KV_TYPE" not in os.environ and saved.get("kv_type"):
 		LLAMA_KV_TYPE = saved["kv_type"]
 	if "DOKIME_GPU" not in os.environ and "gpu" in saved:
@@ -997,6 +998,9 @@ def _start_llama() -> None:
 		run([RUNTIME, "start", LLAMA_NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 		print(f"+ modelo: {LLAMA_NAME} ya existe (reanudado)")
 		return
+	if not LLAMA_MODEL:
+		print("+ modelo: sin hermano llama (caja router-only; los modelos van por local-router)")
+		return
 	if not os.path.isfile(LLAMA_MODEL):
 		print(f"[dokime] aviso: no existe el modelo {LLAMA_MODEL}; el bench no podrá correr", file=sys.stderr)
 		return
@@ -1192,14 +1196,17 @@ def _write_models_json() -> None:
 	`redpill-local-router` del host (sólo si el catálogo responde).
 	"""
 	alias = _effective_alias()
-	providers: dict = {
-		"local": {
+	providers: dict = {}
+	# Sólo se declara el hermano `local` si la caja tiene un modelo llama real;
+	# en cajas router-only (`model: ""`) los modelos salen del catálogo (plugin).
+	has_sibling = bool(LLAMA_MODEL) and os.path.isfile(LLAMA_MODEL)
+	if has_sibling:
+		providers["local"] = {
 			"baseUrl": "http://llama:8080/v1",
 			"api": "openai-completions",
 			"apiKey": "dokime",
 			"models": [{"id": alias, "name": f"sandbox {alias}"}],
 		}
-	}
 	router_models = _router_catalog_models()
 	if router_models:
 		providers[ROUTER_PROVIDER] = {
@@ -1220,9 +1227,12 @@ def _write_models_json() -> None:
 	subprocess.run([RUNTIME, "exec", NAME, "sh", "-lc", script], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 	if router_models:
 		ids = ", ".join(m["id"] for m in router_models)
-		print(f"+ pi: models.json → local/{alias} (llama:8080) + {ROUTER_PROVIDER} ({len(router_models)}: {ids})")
-	else:
+		local_part = f"local/{alias} (llama:8080) + " if has_sibling else ""
+		print(f"+ pi: models.json → {local_part}{ROUTER_PROVIDER} ({len(router_models)}: {ids})")
+	elif has_sibling:
 		print(f"+ pi: models.json → local/{alias} (http://llama:8080/v1); router local sin catálogo accesible")
+	else:
+		print("+ pi: models.json → sin providers manuales (router-only; plugin redpill-local-catalog)")
 
 
 def _write_mcp_json() -> None:
@@ -1409,9 +1419,10 @@ def status(_: argparse.Namespace) -> int:
 	if BOX_STATE.is_file():
 		try:
 			saved = json.loads(BOX_STATE.read_text(encoding="utf-8"))
+			model_label = Path(saved["model"]).name if saved.get("model") else "router-only"
 			print(
-				f"{'config':13s}{saved.get('alias', '—')} · ctx {saved.get('ctx', '—')} · "
-				f"{'GPU' if saved.get('gpu') else 'CPU'} · {Path(saved.get('model', '—')).name} · {BOX_STATE}"
+				f"{'config':13s}{saved.get('alias') or '—'} · ctx {saved.get('ctx', '—')} · "
+				f"{'GPU' if saved.get('gpu') else 'CPU'} · {model_label} · {BOX_STATE}"
 			)
 		except Exception:  # noqa: BLE001 — un snapshot roto no debe romper el diagnóstico
 			print(f"{'config':13s}{BOX_STATE} (ilegible)")

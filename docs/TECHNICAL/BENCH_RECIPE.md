@@ -79,7 +79,7 @@ Variables que importan:
 | variable | para qué |
 |---|---|
 | `DOKIME_BOX` | nombre de la caja (`dokime`, `titanium`, …): deriva contenedores, volúmenes y red |
-| `DOKIME_MODEL` / `DOKIME_CTX` / `DOKIME_LLAMA_ALIAS` | pesos, ventana y alias del servidor |
+| `DOKIME_MODEL` / `DOKIME_CTX` / `DOKIME_LLAMA_ALIAS` | pesos, ventana y alias del servidor hermano; `model: ""` en `boxes/<caja>.json` = caja **router-only** (sin hermano `llama`; los modelos llegan por `local-router` y su plugin de catálogo) |
 | `DOKIME_KV_TYPE` | cuantización del KV (`f16`, `q8_0`, `q4_0`); por defecto `q8_0` |
 | `DOKIME_IDENTITY_MODE` | `low` para modelos pequeños; `full` para frontera |
 | `DOKIME_EMBEDDING_MODEL` | **el espacio vectorial del alma**; si no coincide con su memoria, los recuerdos no significan |
