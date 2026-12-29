@@ -11,6 +11,13 @@
 
 FROM docker.io/library/node:22-slim
 
+# Versiones fijadas de los arneses (una sola fuente: la imagen). Actualizar =
+# subir pin(es), construir con otro tag (localhost/dokime:next), validar smoke y
+# recrear las cajas (`dokime.py update --recreate`, volúmenes intactos).
+ARG PI_VERSION=1.12.0
+ARG OPENCODE_VERSION=2.6.6
+ARG OPENCODE_SHA256=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -51,8 +58,17 @@ RUN printf '#!/bin/sh\nexport PYTHONPATH=/src/red-pill/src\nexec /opt/py/bin/pyt
  && chmod 0755 /usr/local/bin/red-pill
 
 # pi (arnés) — la versión se fija aquí, no "latest"
-RUN npm install -g @earendil-works/pi-coding-agent@1.5.2 \
- && npm cache clean --force
+RUN npm install -g @earendil-works/pi-coding-agent@${PI_VERSION} \
+ && npm cache clean --force \
+ && pi --version
+
+# opencode (arnés alternativo) — en la imagen y en PATH, versión y sha256 fijadas
+RUN curl -fsSL "https://opencode.ai/files/bin/${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" -o /tmp/opencode.tar.gz \
+ && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin opencode \
+ && chmod 0755 /usr/local/bin/opencode \
+ && rm -f /tmp/opencode.tar.gz \
+ && opencode --version
 
 # usuario sin privilegios; el estado vive en volúmenes con nombre
 RUN useradd -m -s /bin/bash dokime \
