@@ -10,6 +10,10 @@
  * Si el router no responde al arrancar se usa la última caché compartida
  * (`~/.cache/red-pill/local-catalog.json`); `refreshModels` vuelve a pedir el
  * catálogo vivo cuando Pi refresca modelos.
+ *
+ * En un sandbox sin acceso al loopback del host (Dokimé/Titanium), el puente
+ * `local-router:8080` se inyecta con `REDPILL_LOCAL_CATALOG_URL` y
+ * `REDPILL_LOCAL_PROVIDER_BASE_URL` (el catálogo publica `base_url` del host).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -20,6 +24,9 @@ import { homedir } from "node:os";
 const PROVIDER = process.env.REDPILL_LOCAL_PROVIDER || "local-router";
 const CATALOG_URL =
 	process.env.REDPILL_LOCAL_CATALOG_URL || "http://127.0.0.1:8780/v1/model-catalog";
+// Override del baseUrl del provider para sandboxes que alcanzan el router por
+// un puente (p. ej. `http://local-router:8080/v1`); si no, manda el del catálogo.
+const PROVIDER_BASE_URL = process.env.REDPILL_LOCAL_PROVIDER_BASE_URL || "";
 const CACHE_DIR = process.env.XDG_CACHE_HOME
 	? join(process.env.XDG_CACHE_HOME, "red-pill")
 	: join(homedir(), ".cache", "red-pill");
@@ -130,7 +137,7 @@ function toPiModels(catalog: Catalog): any[] {
 
 function registerFromCatalog(pi: ExtensionAPI, catalog: Catalog, url: string): void {
 	const provider = catalog.provider ?? {};
-	const baseUrl = String(provider.base_url || "");
+	const baseUrl = String(PROVIDER_BASE_URL || provider.base_url || "");
 	if (!baseUrl) {
 		log("catálogo sin provider.base_url: no se registra el provider");
 		return;

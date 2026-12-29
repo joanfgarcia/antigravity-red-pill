@@ -494,7 +494,7 @@ redpill-local-router (127.0.0.1:8780) → unidad del modelo bajo demanda
 |---|---|---|
 | `redpill-router-uds.service` | unidad systemd de usuario (host) | `poly_bridge.py --listen unix:~/.local/share/dokime/run/router.sock --connect tcp:127.0.0.1:8780`; socket 0600 en dir 0700 |
 | `dokime-router-bridge.service` | unidad systemd de usuario (host) | `podman run --rm --user 0 --network dokime-net --network-alias local-router` (`localhost/dokime:latest`, `/opt/py/bin/python`), monta `run/` y `poly_bridge.py`; `tcp:0.0.0.0:8080 -> unix:/run/router.sock`. Sólo red interna, sin LAN ni egress |
-| `scripts/dokime.py::_write_models_json` | repo | añade a `models.json` del sandbox el provider `local-router` (`http://local-router:8080/v1`) con los modelos de `GET http://127.0.0.1:8780/v1/model-catalog`; conserva `local` (`http://llama:8080/v1`) para el servidor hermano del bench; si el router no responde, sólo escribe `local` |
+| `scripts/dokime.py` | repo | inyecta en la caja `REDPILL_LOCAL_CATALOG_URL=http://local-router:8080/v1/model-catalog` y `REDPILL_LOCAL_PROVIDER_BASE_URL=http://local-router:8080/v1` para que `redpill-local-catalog.ts` registre/refresque el provider desde el catálogo vivo; `_write_models_json` mantiene el provider `local` (`http://llama:8080/v1`) y un fallback de `local-router` leído del host al arrancar |
 | `scripts/bench_suite.py` | repo | nuevo `--provider local-router` para las 15 tareas con un modelo del router |
 
 Uso sobre un modelo del router (sin unidad de modelo arrancada a mano: el router

@@ -136,8 +136,33 @@ await mod.default({ registerProvider(id, config) { registered.push({ id, config 
 console.log(JSON.stringify({ count: registered.length }));
 """
 
+_HARNESS_OVERRIDE = r"""
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
-def _run(tmp_path: Path, harness_src: str) -> dict:
+mkdirSync(dirname(process.env.REDPILL_LOCAL_CATALOG_CACHE), { recursive: true });
+writeFileSync(
+	process.env.REDPILL_LOCAL_CATALOG_CACHE,
+	JSON.stringify({ fetched_at: Date.now(), url: "cache", catalog: JSON.parse(readFileSync(process.env.FIXTURE_PATH, "utf8")) }),
+);
+process.env.REDPILL_LOCAL_CATALOG_URL = "http://127.0.0.1:1/v1/model-catalog";
+process.env.REDPILL_LOCAL_CATALOG_TIMEOUT_MS = "100";
+process.env.REDPILL_LOCAL_PROVIDER_BASE_URL = "http://local-router:8080/v1";
+
+const mod = await import(process.env.EXT_PATH);
+const registered = [];
+await mod.default({ registerProvider(id, config) { registered.push({ id, config }); } });
+console.log(
+	JSON.stringify({
+		count: registered.length,
+		baseUrl: registered[0]?.config?.baseUrl,
+		models: (registered[0]?.config?.models ?? []).map((m) => m.id),
+	}),
+);
+"""
+
+
+def _run(tmp_path: Path, harness_src: str, extra_env: dict | None = None) -> dict:
 	fixture = tmp_path / "catalog.json"
 	fixture.write_text(json.dumps(build_local_catalog(_CFG)), encoding="utf-8")
 	harness = tmp_path / "harness.mjs"
@@ -151,6 +176,7 @@ def _run(tmp_path: Path, harness_src: str) -> dict:
 			"EXT_PATH": str(EXT),
 			"FIXTURE_PATH": str(fixture),
 			"REDPILL_LOCAL_CATALOG_CACHE": str(tmp_path / "cache.json"),
+			**(extra_env or {}),
 		},
 		timeout=60,
 	)
@@ -200,6 +226,16 @@ def test_extension_sirve_cache_si_router_caido():
 
 	assert out["count"] == 1
 	assert out["id"] == "local-router"
+	assert out["models"] == ["qwen4", "qwen4-32k"]
+
+
+@_runtime
+def test_extension_base_url_override_para_puente():
+	with tempfile.TemporaryDirectory(prefix="pi-local-catalog-override-") as tmp:
+		out = _run(Path(tmp), _HARNESS_OVERRIDE)
+
+	assert out["count"] == 1
+	assert out["baseUrl"] == "http://local-router:8080/v1"
 	assert out["models"] == ["qwen4", "qwen4-32k"]
 
 

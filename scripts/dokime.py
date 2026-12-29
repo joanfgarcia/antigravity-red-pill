@@ -837,6 +837,13 @@ def up(args: argparse.Namespace) -> int:
 			"-e",
 			"REDPILL_HARNESS=pi",
 			"-e",
+			# El plugin `redpill-local-catalog.ts` (sembrado por inject_pi) lee el
+			# catálogo del router por el puente `local-router:8080` (no el loopback
+			# del host) y registra el provider con ese mismo baseUrl.
+			"REDPILL_LOCAL_CATALOG_URL=http://local-router:8080/v1/model-catalog",
+			"-e",
+			"REDPILL_LOCAL_PROVIDER_BASE_URL=http://local-router:8080/v1",
+			"-e",
 			"REDPILL_TESTING=1",
 		]
 		mounts = []

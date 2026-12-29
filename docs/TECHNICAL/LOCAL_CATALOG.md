@@ -163,7 +163,12 @@ IDE los oculte en vez de inventar un valor.
 - La extensión llama a `pi.registerProvider("local-router", …)` con el catálogo
   (y `refreshModels` para pedir el catálogo vivo). `models.json` ya no declara
   los providers locales a mano.
-- Misma caché compartida y mismos overrides de entorno que OpenCode.
+- Misma caché compartida y mismos overrides de entorno que OpenCode, más
+  `REDPILL_LOCAL_PROVIDER_BASE_URL` para reescribir el `baseUrl` del provider
+  cuando el catálogo publica el loopback del host pero el consumidor llega por
+  un puente (en las cajas del bench: `REDPILL_LOCAL_CATALOG_URL=http://local-router:8080/v1/model-catalog`
+  y `REDPILL_LOCAL_PROVIDER_BASE_URL=http://local-router:8080/v1`;
+  `scripts/dokime.py` los inyecta en el contenedor).
 - Si el router está caído al arrancar, se registra desde la caché; si no hay
   caché, no se registra nada (fail-soft, el resto de Pi sigue).
 
