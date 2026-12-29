@@ -177,12 +177,11 @@ pendientes de OK del Operador).
    `daemon` 373 M, `state` 545 M) revisar qué es operativo vs residual.
 8. **Home no clasificado**: ~120 G fuera del mapa (Steam, godot, zed, datos
    personales); no es del ecosistema pero conviene saberlo antes de crecer.
-9. **`pi` y `opencode` en las cajas**: `pi` está en la imagen (`latest` aún
-   1.5.2, root-owned → solo lectura para `dokime`, no puede auto-actualizarse);
-   `opencode` en `latest` no está en la imagen ni en PATH y vive como copia
-   suelta en cada volumen (`home/.opencode/bin/opencode`, v2.3.0, ~250 MB por
-   caja, escribible). El `Containerfile` ya fija pi **1.12.0** y opencode
-   **2.6.6** (sha256 fijado) y `localhost/dokime:next` está construida y
-   validada con turnos reales contra el router local; falta promoverla, recrear
-   las cajas y retirar las copias por volumen. Estado en `DISK-ORDER-2026-12`
-   §S-01 (pendiente de OK; `latest`, Dokimé y Titanium intactos).
+9. **`pi` y `opencode` en las cajas**: ambos vienen ya de la imagen
+   `localhost/dokime:latest` (`Containerfile`: pi **1.12.0** root-owned → solo
+   lectura para `dokime`, no puede auto-actualizarse; opencode **2.6.6** en
+   `/usr/local/bin/opencode`, en PATH, sha256 fijado). Las cajas tienen
+   `home/.opencode/bin/opencode` como symlink a la imagen (sin copia de 250 MB
+   por volumen); config/plugins en `home/.config/opencode/`. Rollback:
+   `localhost/dokime:prev` (pi 1.5.2 / opencode 2.3.0) y
+   `dokime.py update --recreate`. Evidencia en `DISK-ORDER-2026-12` §S-01.
