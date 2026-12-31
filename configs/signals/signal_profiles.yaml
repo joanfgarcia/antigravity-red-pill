@@ -89,8 +89,6 @@ inventory:
     check_duplicate_services: [signal_config_missing_failure, signal_duplicate_service_failure, signal_hung_service_failure, signal_memory_bloat_failure, signal_runaway_cpu_failure, signal_service_down_failure, signal_service_unwanted_failure]
     check_neon_link: [signal_neon_hung_failure]
     check_qdrant: [signal_amnesia_failure]
-    check_sip: [signal_sip_loading_failure, signal_sip_stuck_failure, signal_sip_unhealthy_failure]
-    check_sip_provisioning: [signal_sip_corrupt_dual_bind_failure, signal_sip_missing_dual_bind_failure, signal_sip_missing_llama_cpp_failure, signal_sip_missing_model_file_failure, signal_sip_missing_model_profile_failure, signal_sip_missing_model_profiles_failure, signal_sip_missing_service_file_failure, signal_sip_missing_setup_script_failure, signal_sip_missing_start_sh_failure, signal_sip_missing_venv_failure, signal_sip_uds_mismatch_failure]
     check_sqlite: [signal_amnesia_failure]
     check_syntax: [signal_syntax_failure]
     service_base: [signal_service_down_failure, signal_service_unwanted_failure]
