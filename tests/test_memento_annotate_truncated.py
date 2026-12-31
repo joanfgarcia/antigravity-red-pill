@@ -219,10 +219,12 @@ def test_prompt_que_no_cabe_falla_antes_de_llamar(monkeypatch):
 	el recorte silencioso a 20.000 chars), y no se gasta una generación que ya se
 	sabe inválida.
 	"""
-	import requests
-
 	monkeypatch.setattr(runtime, "_prompt_char_cap", lambda _mt: 100)
-	monkeypatch.setattr(requests, "post", lambda *a, **k: pytest.fail("no debió llamar al LLM"))
+
+	def _no_llm(*a, **k):
+		pytest.fail("no debió llamar al LLM")
+
+	monkeypatch.setattr(runtime, "_client", _no_llm)
 
 	with pytest.raises(runtime.PromptTooLongError):
 		runtime.http_transport("system", "x" * 500, max_tokens=2048)
@@ -430,12 +432,12 @@ def test_detector_bucle_repeticion_reconoce_la_salida_repetida():
 
 def test_http_transport_reintenta_bucle_con_mas_temperatura(monkeypatch):
 	"""La salida repetida que no rompe el 0,3 se reintenta más caliente (`da48c786`)."""
-	from unittest.mock import MagicMock, patch
-
 	import red_pill.config as cfg
+	from red_pill.core.inference_client import InferenceResponse
 	from red_pill.memento.agentic import runtime
 
 	monkeypatch.setenv("RP_LLM_TASK", "annotate")
+	monkeypatch.setattr("red_pill.core.task_models.resolve_task_conduct", lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"})
 	monkeypatch.setattr(cfg, "MEMENTO_ANNOTATE_REPEAT_PENALTY", 1.1)
 	monkeypatch.setattr(runtime, "_LAST_SERVED", None, raising=False)
 	repeticion = "```json\n[" + ",\n".join(
@@ -444,20 +446,18 @@ def test_http_transport_reintenta_bucle_con_mas_temperatura(monkeypatch):
 	valido = '[{"text": "idea única", "significance": 0.6}]'
 
 	def resp(finish, text):
-		m = MagicMock()
-		m.status_code = 200
-		m.json.return_value = {"model": "k2", "choices": [{"finish_reason": finish, "message": {"content": text}}]}
-		return m
+		return InferenceResponse({"model": "k2", "choices": [{"finish_reason": finish, "message": {"content": text}}]})
 
 	respuestas = [resp("length", repeticion), resp("length", repeticion), resp("stop", valido)]
-	payloads = []
+	payloads: list[dict] = []
 
-	def _post(_url, **kwargs):
-		payloads.append(json.loads(json.dumps(kwargs["json"])))
-		return respuestas.pop(0)
+	class FakeClient:
+		def chat(self, messages, *, model, **params):
+			payloads.append(dict(params, model=model, messages=messages))
+			return respuestas.pop(0)
 
-	with patch("requests.post", side_effect=_post):
-		out = runtime.http_transport("sys", "user", 2048)
+	monkeypatch.setattr(runtime, "_client", lambda timeout=180.0: FakeClient())
+	out = runtime.http_transport("sys", "user", 2048)
 
 	assert out == valido
 	assert runtime.last_truncated() is False

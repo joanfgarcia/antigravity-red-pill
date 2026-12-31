@@ -46,18 +46,28 @@ def test_recall_recent_degrades_without_index(monkeypatch):
 		assert "order_by" not in retry_payload
 
 
-def test_endpoints_y_clave_salen_de_config_no_del_home():
-	"""Nada de localhost:6333/8760 a fuego ni load_dotenv del ~/.config real: URL,
-	clave y LLM salen de config (que respeta la redirección XDG)."""
+def test_endpoints_y_clave_salen_de_config_no_del_home(monkeypatch):
+	"""Qdrant sale de config y el chat va por el seam (task hub → model_id), sin URL directa."""
 	import red_pill.config as cfg
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+
+	monkeypatch.setattr("red_pill.core.task_models.resolve_task_conduct", lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"})
+
+	seen: dict = {}
+
+	def fake_chat(self, messages, *, model, **params):
+		seen["messages"] = messages
+		seen["model"] = model
+		seen["params"] = params
+		return InferenceResponse({"choices": [{"message": {"content": " ok "}}]})
 
 	# patch.object (no monkeypatch): al salir borra el atributo y vuelve a delegar
 	# en el __getattr__ del módulo en vez de congelar el valor calculado.
 	with (
 		patch.object(cfg, "QDRANT_URL", QDRANT_TEST_URL, create=True),
 		patch.object(cfg, "QDRANT_API_KEY", "k-test", create=True),
-		patch.object(cfg, "MLX_LM_URL", "http://llm.test:9999/v1/chat/completions", create=True),
 		patch("urllib.request.urlopen") as mock_urlopen,
+		patch.object(InferenceClient, "chat", fake_chat),
 	):
 		mock_urlopen.return_value.__enter__.return_value = _mock_scroll_response(["x"])
 		assert common.scroll_contents("work_memories", 3) == ["x"]
@@ -65,10 +75,13 @@ def test_endpoints_y_clave_salen_de_config_no_del_home():
 		assert req.full_url == f"{QDRANT_TEST_URL}/collections/work_memories/points/scroll"
 		assert req.get_header("Api-key") == "k-test"
 
-		mock_urlopen.reset_mock()
-		mock_urlopen.return_value.__enter__.return_value.read.return_value = json.dumps({"choices": [{"message": {"content": " ok "}}]}).encode()
 		assert common.chat("sys", "user", 10) == "ok"
-		assert mock_urlopen.call_args[0][0].full_url == "http://llm.test:9999/v1/chat/completions"
+		assert seen["model"]
+		assert seen["messages"][0] == {"role": "system", "content": "sys"}
+		assert seen["messages"][1] == {"role": "user", "content": "user"}
+		assert "task" not in seen["params"] and "profile" not in seen["params"]
+		assert seen["params"]["temperature"] == 0.0
+		assert seen["params"]["max_tokens"] == 10
 
 
 def test_qdrant_sin_endpoint_http_no_hace_peticiones():

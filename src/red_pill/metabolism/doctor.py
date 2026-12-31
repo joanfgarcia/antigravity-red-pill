@@ -124,26 +124,20 @@ def _check_model_match() -> list:
 				)
 			)
 		elif running_py:
-			# Query uvicorn endpoint to find the loaded model
-			import json
-			import urllib.request
-
+			# Estado del modelo activo vía router local (seam de inferencia)
 			try:
-				resp = urllib.request.urlopen("http://127.0.0.1:8760/v1/models", timeout=30)
-				data = json.loads(resp.read().decode())
-				entry = (data.get("data") or [{}])[0]
-				loaded_model = os.path.basename(entry.get("id", ""))
-				resident = entry.get("loaded")
-				if resident is False:
-					# El proxy carga modelos on-demand: "no residente" no es un mismatch,
-					# es el estado normal entre turnos. Se comprueba ANTES del id: al
-					# arrancar en frío el proxy devuelve `id: ""` y no es un fallo.
+				from red_pill.core.inference_client import InferenceClient
+
+				data = InferenceClient(timeout=10).status(timeout=10)
+				if "active_model" not in data:
+					out.append(("yellow", "No se pudo recuperar el ID del modelo activo desde el router local."))
+					return out
+				loaded_model = str(data.get("active_model") or "")
+				if not loaded_model:
 					out.append(
-						("info", f"Perfil configurado: '{profile_name}' ({model_file}); el proxy no tiene modelo residente (carga on-demand).")
+						("info", f"Perfil configurado: '{profile_name}' ({model_file}); el router no tiene modelo residente (carga on-demand).")
 					)
-				elif not loaded_model:
-					out.append(("yellow", "No se pudo recuperar el ID del modelo desde la API local."))
-				elif model_file == loaded_model:
+				elif loaded_model == profile_name or model_file == loaded_model:
 					out.append(("info", f"Perfil configurado: '{profile_name}' ({model_file}) cargado y activo."))
 				elif not configured:
 					# Sin MINION_PROFILE explícito comparamos contra un default asumido:
@@ -163,7 +157,7 @@ def _check_model_match() -> list:
 						)
 					)
 			except Exception as exc:
-				out.append(("yellow", f"Servidor dual-bind running pero no responde en puerto 8760: {exc}"))
+				out.append(("yellow", f"Router local inalcanzable al comprobar el modelo activo: {exc}"))
 		elif own_pids:
 			if model_file not in own_argv:
 				out.append(("red", f"Modelo en ejecución NO coincide con el configurado (perfil '{profile_name}' → {model_file})."))

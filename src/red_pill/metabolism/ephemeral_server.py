@@ -6,64 +6,29 @@ server (start/stop) and checks whether the sovereign inference proxy is reachabl
 
 import logging
 import os
-import socket
+import shutil
 import subprocess
-import urllib.parse
-import urllib.request
 from typing import Any, List
 
-import red_pill.config as cfg
 from red_pill.core.paths import get_daemon_persistent_dir
 
 logger = logging.getLogger(__name__)
 
 
 def _check_llm_available() -> bool:
-	"""Quick reachability probe for the local distillation LLM."""
-	import os
+	"""Quick reachability probe del router local (/healthz)."""
+	try:
+		from red_pill.core.inference_client import InferenceClient
 
-	uds_path = cfg.SIP_SOCKET_PATH
-	if os.path.exists(uds_path):
-		try:
-			s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-			s.settimeout(1.0)
-			s.connect(uds_path)
-			s.close()
-			return True
-		except OSError:
-			logger.warning(f"[SLEEP ENGINE] UDS connection refused on {uds_path}. Cleaning up orphan socket file.")
-			try:
-				os.remove(uds_path)
-			except Exception as e:
-				logger.error(f"[SLEEP ENGINE] Failed to remove orphan socket {uds_path}: {e}")
-
-	# Fallback: probe TCP endpoint
-	mlx_url = getattr(cfg, "MLX_LM_URL", "") or ""
-	if mlx_url:
-		try:
-			parsed = urllib.parse.urlparse(mlx_url)
-			host = parsed.hostname or "127.0.0.1"
-			port = parsed.port or 8760
-			s = socket.create_connection((host, port), timeout=1.0)
-			s.close()
-			return True
-		except OSError:
-			return False
-
-	return False  # No endpoint configured
+		InferenceClient(timeout=1).healthz(timeout=1)
+		return True
+	except Exception:
+		return False
 
 
 def _describe_failure(reason: str) -> str:
-	"""Diagnóstico de una línea para el dolor `local_llm_offline`.
-
-	Un dolor que solo lleva su nombre obliga a re-medir el mundo entero para saber
-	si es real (SIP :8080, DOCTOR-001). Esto viaja con la señal: motivo + estado
-	del socket UDS + estado del unit.
-	"""
-	import shutil
-
-	uds = cfg.SIP_SOCKET_PATH
-	parts = [f"motivo={reason}", f"uds={uds}", f"uds_existe={os.path.exists(uds)}"]
+	"""Diagnóstico de una línea para el dolor `local_llm_offline`."""
+	parts = [f"motivo={reason}", f"router_ok={_check_llm_available()}"]
 	if shutil.which("systemctl"):
 		try:
 			res = subprocess.run(
@@ -192,13 +157,12 @@ class EphemeralServer:
 		"""Gracefully shuts down the ephemeral server (Popen only; services self-manage)."""
 		if self.is_managed_service:
 			try:
-				import urllib.request
+				from red_pill.core.inference_client import InferenceClient
 
-				req = urllib.request.Request("http://127.0.0.1:8760/unload", method="POST")
-				with urllib.request.urlopen(req, timeout=5):
-					logger.info("[EPHEMERAL SERVER] Explicit model unload triggered successfully on local daemon.")
+				InferenceClient(timeout=5).unload(force=True, timeout=5)
+				logger.info("[EPHEMERAL SERVER] Explicit model unload triggered successfully via router.")
 			except Exception as e:
-				logger.warning(f"[EPHEMERAL SERVER] Failed to trigger explicit model unload on local daemon: {e}")
+				logger.warning(f"[EPHEMERAL SERVER] Failed to trigger explicit model unload via router: {e}")
 			return
 
 		if self._process is None:

@@ -1,4 +1,3 @@
-import json
 from unittest.mock import MagicMock, patch
 
 from red_pill.metabolism.sleep import chunk_text, distill_engram, perform_sleep_cycle, synthesize_hub
@@ -43,18 +42,24 @@ def test_distill_engram_fallback():
 	assert result["emotion"] == "neutral"
 
 
-@patch("red_pill.metabolism.distiller.urllib.request.build_opener")
-def test_synthesize_hub(mock_build_opener):
-	mock_opener = MagicMock()
-	mock_response = MagicMock()
-	mock_response.read.return_value = json.dumps(
-		{"choices": [{"message": {"content": "[TreeKEM Fix] Arreglado el leaf_index omitido en el hash del árbol."}}]}
-	).encode()
-	mock_response.__enter__.return_value = mock_response
-	mock_opener.open.return_value = mock_response
-	mock_build_opener.return_value = mock_opener
+def test_synthesize_hub(monkeypatch):
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+
+	monkeypatch.setattr(
+		"red_pill.core.task_models.resolve_task_conduct",
+		lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"},
+	)
+	seen = {}
+
+	def fake_chat(self, messages, *, model, **params):
+		seen["model"] = model
+		seen["messages"] = messages
+		return InferenceResponse({"choices": [{"message": {"content": "[TreeKEM Fix] Arreglado el leaf_index omitido en el hash del árbol."}}]})
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
 	result = synthesize_hub(["s1", "s2"])
 	assert result == "[TreeKEM Fix] Arreglado el leaf_index omitido en el hash del árbol."
+	assert seen["model"] == "granite_4_2_8b"
 
 
 @patch("red_pill.metabolism.phases.consolidation._check_llm_available", return_value=True)

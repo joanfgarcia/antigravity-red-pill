@@ -33,11 +33,6 @@ def _qdrant_url() -> str:
 	return str(cfg.QDRANT_URL)
 
 
-def _llm_url() -> str:
-	"""Endpoint chat-completions del LLM local según config (MLX_LM_URL)."""
-	return str(cfg.MLX_LM_URL)
-
-
 def _qdrant_headers() -> Dict[str, str]:
 	# La API key sale de config (que ya lee el .env de get_config_dir()), no de un
 	# load_dotenv del home real: eso saltaba la redirección XDG y volcaba el .env
@@ -92,24 +87,21 @@ def recall_recent(collection: str, limit: int, tag: str = "SYNTH") -> List[str]:
 
 
 def chat(system: str, user: str, max_tokens: int, tag: str = "SYNTH") -> str:
-	"""One deterministic call to the local LLM. Empty string on failure."""
-	payload = json.dumps(
-		{
-			"task": "hub",  # AD-030: síntesis de hubs del sueño
-			"messages": [
-				{"role": "system", "content": system},
-				{"role": "user", "content": user},
-			],
-			"temperature": 0.0,
-			"max_tokens": max_tokens,
-			"seed": 760,
-		}
-	).encode("utf-8")
+	"""One deterministic call to the local LLM via router (task ``hub``). Empty on failure."""
+	from red_pill.core.inference_client import InferenceClient
+	from red_pill.core.task_models import task_generate
 
-	req = urllib.request.Request(_llm_url(), data=payload, headers={"Content-Type": "application/json"})
 	try:
-		with urllib.request.urlopen(req, timeout=LLM_TIMEOUT_S) as resp:
-			return str(json.loads(resp.read().decode())["choices"][0]["message"]["content"].strip())
+		return task_generate(
+			InferenceClient(timeout=LLM_TIMEOUT_S),
+			"hub",
+			user,
+			system=system,
+			temperature=0.0,
+			max_tokens=max_tokens,
+			seed=760,
+			timeout=LLM_TIMEOUT_S,
+		).strip()
 	except Exception as e:
 		logger.warning(f"[{tag}] LLM call failed: {e}")
 		return ""

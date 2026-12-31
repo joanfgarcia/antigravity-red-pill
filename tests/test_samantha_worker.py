@@ -379,7 +379,6 @@ class TestProcessTask(unittest.TestCase):
 		sw._process_task(
 			qm=mock_qm,
 			task={"id": "task-1", "payload": {"action": "nonexistent_action"}},
-			port=8790,
 		)
 
 		mock_qm.mark_failed.assert_called_once()
@@ -402,7 +401,6 @@ class TestProcessTask(unittest.TestCase):
 				sw._process_task(
 					qm=mock_qm,
 					task={"id": "task-crash", "payload": {"action": "_test_bad"}},
-					port=8790,
 				)
 			mock_qm.mark_failed.assert_called_once()
 			self.assertEqual(sw._stats["failed"], 1)
@@ -452,28 +450,6 @@ class TestWorkerIntegration(unittest.TestCase):
 		sw = SamanthaWorker()
 		sw._health_ts = time.time() - 300  # 5 minutes ago
 		self.assertFalse(sw.is_healthy(timeout=120))
-
-	def test_force_kill_ephemeral_no_process(self):
-		"""force_kill_ephemeral is safe when no ephemeral process exists."""
-		from red_pill.inference.samantha_worker import SamanthaWorker
-
-		sw = SamanthaWorker()
-		sw._ephemeral_proc = None
-		sw.force_kill_ephemeral()  # Should not raise
-
-	def test_force_kill_ephemeral_with_process(self):
-		"""force_kill_ephemeral terminates the process."""
-		from red_pill.inference.samantha_worker import SamanthaWorker
-
-		sw = SamanthaWorker()
-		mock_proc = MagicMock()
-		sw._ephemeral_proc = mock_proc
-
-		sw.force_kill_ephemeral()
-
-		mock_proc.terminate.assert_called_once()
-		self.assertIsNone(sw._ephemeral_proc)
-
 
 class TestTruncationFallback(unittest.TestCase):
 	"""Tests for history truncation when sessions exceed threshold."""
@@ -767,7 +743,7 @@ class TestDrainCycleIntegration(unittest.TestCase):
 		sw = SamanthaWorker(idle_timeout=1)
 		with (
 			patch("red_pill.cognitive.queue_manager.CognitiveQueueManager", return_value=self.qm),
-			patch.object(sw, "_boot_samantha", return_value=8760),
+			patch.object(sw, "_boot_samantha", return_value=True),
 			patch("red_pill.inference.samantha_on_demand._call_llm", return_value="resumen técnico"),
 			patch.object(sw, "_run_callback") as mock_cb,
 		):
@@ -783,7 +759,7 @@ class TestDrainCycleIntegration(unittest.TestCase):
 		sw = SamanthaWorker(idle_timeout=1)
 		with (
 			patch("red_pill.cognitive.queue_manager.CognitiveQueueManager", return_value=self.qm),
-			patch.object(sw, "_boot_samantha", return_value=8760),
+			patch.object(sw, "_boot_samantha", return_value=True),
 			patch("red_pill.inference.samantha_on_demand._call_llm", return_value="resumen técnico"),
 			patch.object(sw, "_run_callback"),
 		):

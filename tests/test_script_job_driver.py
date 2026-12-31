@@ -216,21 +216,23 @@ def test_build_env_exposes_checkpoint_file_absoluto(tmp_path):
 	assert env["RP_CHECKPOINT_FILE"] == str(tmp_path / "state" / "prog.json")
 
 
-def test_preflight_llm_healthy_fallback_v1models(monkeypatch):
-	"""El health-check prueba /health y cae a /v1/models si 404 (patrón check_sip)."""
-	import urllib.error
+def test_preflight_llm_healthy_usa_router(monkeypatch):
+	"""El health-check consulta /healthz del router vía InferenceClient."""
+	from red_pill.core.inference_client import InferenceClient, InferenceUnavailable
 
 	driver = _bind(ScriptJobDriver())
 	calls = []
 
-	def fake_urlopen(url, timeout):
-		calls.append(url)
-		raise urllib.error.HTTPError(url, 404, "nf", None, None)
+	def fake_healthz(self, *, timeout=None):
+		calls.append(timeout)
+		raise InferenceUnavailable("router caído")
 
-	monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-	# /health → 404 → /v1/models → también falla → False
+	monkeypatch.setattr(InferenceClient, "healthz", fake_healthz)
 	assert driver._llm_healthy() is False
-	assert any("/health" in c for c in calls) and any("/v1/models" in c for c in calls)
+	assert calls == [3]
+
+	monkeypatch.setattr(InferenceClient, "healthz", lambda self, *, timeout=None: {"ok": True})
+	assert driver._llm_healthy() is True
 
 
 # ── Modos de progreso y finalización (D6) ──────────────────────────────────
@@ -740,20 +742,18 @@ def test_dag_chain_runs_in_one_invocation(queue, clean_registry):
 	assert queue.get_task(child)["status"] == "COMPLETED"
 
 
-def test_preflight_unload_uses_configured_proxy_and_tolerates_it_being_down(monkeypatch):
-	"""D2/D8: la URL sale de config (nunca a fuego) y un proxy caído no rompe el step."""
-	import red_pill.config as cfg
-
+def test_preflight_unload_va_por_router_y_tolera_router_caido(monkeypatch):
+	"""D2/D8: el unload va al router y un router caído no rompe el step."""
 	called = {}
-	monkeypatch.setattr(ScriptJobDriver, "_request_vram_unload", staticmethod(lambda url: called.setdefault("url", url)))
+	monkeypatch.setattr(ScriptJobDriver, "_request_vram_unload", lambda self: called.setdefault("done", True))
 	monkeypatch.setattr("red_pill.core.vram_probe.VramProbe.get_free_mb", lambda: 8000)
 
 	ScriptJobDriver().preflight({"preflight": {"vram_unload": True, "min_free_vram_mb": 3500}})
 
-	assert called["url"] == cfg.DUAL_BIND_PROXY_URL
+	assert called["done"] is True
 
-	# Proxy inalcanzable: se registra y se sigue (el probe decide de verdad)
-	ScriptJobDriver._request_vram_unload("http://127.0.0.1:1")
+	# Router inalcanzable: se registra y se sigue (el probe decide de verdad)
+	ScriptJobDriver()._request_vram_unload()
 
 
 def test_preflight_defers_without_burning_attempts_when_vram_is_short(queue, clean_registry, monkeypatch):

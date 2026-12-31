@@ -43,3 +43,98 @@ def test_resolve_edge_model_defaults_when_no_task_and_no_env(monkeypatch):
 		side_effect=ModelRuntimeConfigError("no task"),
 	):
 		assert resolve_edge_model() == "granite_4_2_8b"
+
+
+def test_resolve_task_plan_merge_conduct_y_override():
+	from red_pill.core.task_models import resolve_task_plan
+
+	with patch(
+		"red_pill.core.task_models.resolve_task_conduct",
+		return_value={
+			"profile": "granite_4_2_8b",
+			"temperature": 0.1,
+			"max_tokens": 512,
+			"thinking": "on",
+			"reasoning_effort": "high",
+			"sampling": {"top_p": 0.95},
+		},
+	):
+		plan = resolve_task_plan("hub")
+		assert plan["model"] == "granite_4_2_8b"
+		assert plan["temperature"] == 0.1 and plan["max_tokens"] == 512
+		assert plan["thinking"] == "on" and plan["reasoning_effort"] == "high"
+		assert plan["sampling"] == {"top_p": 0.95}
+
+		pinned = resolve_task_plan("hub", model="k2_horizon_7b")
+		assert pinned["model"] == "k2_horizon_7b"
+		assert pinned["temperature"] == 0.1  # conducta de la task, modelo fijado
+
+
+def test_placement_from_device_fallback():
+	from red_pill.core.task_models import placement_from_device_fallback
+
+	assert placement_from_device_fallback(None) is None
+	assert placement_from_device_fallback([]) is None
+	assert placement_from_device_fallback(["gpu"]) == {"device": "gpu", "mode": "require", "wait_timeout_s": 0}
+	assert placement_from_device_fallback(["gpu", "cpu"]) == {"device": "gpu", "mode": "prefer", "wait_timeout_s": 0}
+	assert placement_from_device_fallback(["cpu"]) == {"device": "cpu", "mode": "require", "wait_timeout_s": 0}
+
+
+def test_task_chat_resuelve_task_sin_enviar_campos_dominio():
+	from red_pill.core.inference_client import InferenceResponse
+	from red_pill.core.task_models import task_chat, task_generate
+
+	calls = []
+
+	class FakeClient:
+		def chat(self, messages, *, model, **params):
+			calls.append({"messages": messages, "model": model, **params})
+			return InferenceResponse({"choices": [{"message": {"content": "ok"}}]})
+
+	conduct = {
+		"profile": "k2_horizon_7b",
+		"temperature": 0.1,
+		"max_tokens": 2048,
+		"thinking": "off",
+		"sampling": {"top_p": 0.95, "top_k": 40},
+	}
+	with patch("red_pill.core.task_models.resolve_task_conduct", return_value=conduct):
+		text = task_generate(
+			FakeClient(),
+			"annotate",
+			"hola",
+			system="sys",
+			placement={"device": "gpu", "mode": "require", "wait_timeout_s": 0},
+			repeat_penalty=1.1,
+			timeout=30,
+		)
+		response = task_chat(FakeClient(), "annotate", [{"role": "user", "content": "x"}], temperature=0.0, max_tokens=32)
+
+	assert text == "ok" and response["choices"][0]["message"]["content"] == "ok"
+	call = calls[0]
+	assert call["model"] == "k2_horizon_7b"
+	assert call["messages"][0] == {"role": "system", "content": "sys"}
+	assert call["temperature"] == 0.1 and call["max_tokens"] == 2048
+	assert call["thinking"] == "off"
+	assert call["top_p"] == 0.95 and call["top_k"] == 40
+	assert call["repeat_penalty"] == 1.1
+	assert call["placement"] == {"device": "gpu", "mode": "require", "wait_timeout_s": 0}
+	assert "task" not in call and "profile" not in call
+	overridden = calls[1]
+	assert overridden["temperature"] == 0.0 and overridden["max_tokens"] == 32
+
+
+def test_task_chat_sin_model_id_falla_antes_de_red():
+	import pytest
+
+	from red_pill.core.inference_client import InferenceError
+	from red_pill.core.task_models import task_chat
+
+	class FakeClient:
+		def chat(self, *a, **k):
+			raise AssertionError("no debió llamar al router")
+
+	with patch("red_pill.core.task_models.resolve_task_conduct", return_value={"profile": ""}):
+		with pytest.raises(InferenceError) as exc:
+			task_chat(FakeClient(), "desconocida", [{"role": "user", "content": "x"}])
+	assert exc.value.code == "invalid_request"

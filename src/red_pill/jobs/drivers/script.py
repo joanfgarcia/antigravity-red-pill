@@ -94,7 +94,6 @@ class ScriptJobDriver(ResumableJobDriver):
 	# ── Preflight / teardown de entorno ────────────────────────────────────
 
 	def preflight(self, payload: Dict[str, Any]) -> None:
-		import red_pill.config as cfg
 		from red_pill.core.vram_probe import VramProbe
 		from red_pill.jobs.drivers.media_hook import validate_media_payload
 
@@ -109,7 +108,7 @@ class ScriptJobDriver(ResumableJobDriver):
 		if state is not None:
 			self._gpu_admission_and_unload(payload, state)
 		elif pre.get("vram_unload"):
-			self._request_vram_unload(str(cfg.DUAL_BIND_PROXY_URL))
+			self._request_vram_unload()
 
 		for service in pre.get("stop_services") or []:
 			self._systemctl("stop", service)
@@ -124,12 +123,8 @@ class ScriptJobDriver(ResumableJobDriver):
 		# fallar. El DAG es un planificador "ejecuta cuando se pueda": la GPU puede
 		# estar ocupada por otra tarea y esto NO es un error — el runner reintenta
 		# el job cuando el recurso se libere (regla job_dag_execution, 2026-09-08).
-		if pre.get("llm_required"):
-			llm_port = self._llm_port()
-			if not llm_port:
-				raise JobDeferred("LLM local no disponible (sin puerto de inferencia detectado)")
-			if not self._llm_healthy():
-				raise JobDeferred(f"LLM local no responde (puerto {llm_port}) — se difiere hasta que la GPU/LLM se libere")
+		if pre.get("llm_required") and not self._llm_healthy():
+			raise JobDeferred("router local no responde — se difiere hasta que la GPU/LLM se libere")
 
 	def teardown(self, payload: Dict[str, Any]) -> None:
 		"""Restaura servicios y libera el lease en TODAS las salidas (incluido el deferral)."""

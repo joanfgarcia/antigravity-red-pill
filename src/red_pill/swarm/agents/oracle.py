@@ -165,31 +165,21 @@ def _synthesize_with_daemon(background: str, query: str, timeout: int = 60) -> O
 	del sueño. Ante cualquier fallo devuelve None y el pase entrega contexto crudo.
 	"""
 	try:
-		import requests
+		from red_pill.core.inference_client import InferenceClient
+		from red_pill.core.task_models import task_generate
 
-		from red_pill.core.llm_endpoint import llm_chat_url
-
-		response = requests.post(
-			llm_chat_url(),
-			json={
-				"messages": [
-					{
-						"role": "system",
-						"content": (
-							"Sintetiza el contexto recuperado para la consulta. Usa solo lo que "
-							"aparezca en el contexto; si falta un dato, dilo en vez de suponerlo."
-						),
-					},
-					{"role": "user", "content": f"Contexto:\n{background}\n\nConsulta: {query}"},
-				],
-				"temperature": 0.2,
-				"max_tokens": 512,
-			},
+		text = task_generate(
+			InferenceClient(timeout=timeout),
+			"conversation",
+			f"Contexto:\n{background}\n\nConsulta: {query}",
+			system=(
+				"Sintetiza el contexto recuperado para la consulta. Usa solo lo que "
+				"aparezca en el contexto; si falta un dato, dilo en vez de suponerlo."
+			),
+			temperature=0.2,
+			max_tokens=512,
 			timeout=timeout,
-		)
-		response.raise_for_status()
-		data = response.json()
-		text = str(data["choices"][0]["message"]["content"]).strip()
+		).strip()
 		return text or None
 	except Exception as exc:  # noqa: BLE001 — nunca romper el research por la síntesis
 		logger.warning("Oracle: síntesis por daemon no disponible (%s) — se entrega contexto crudo", exc)

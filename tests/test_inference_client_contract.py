@@ -6,17 +6,18 @@ toca el router vivo, systemd ni modelos.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import socket
 import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-import local_router.contract as router_contract
 import red_pill.core.inference_client as ic
 from red_pill.core.inference_client import (
 	InferenceClient,
@@ -25,6 +26,12 @@ from red_pill.core.inference_client import (
 	InferenceTimeout,
 	InferenceUnavailable,
 )
+
+_CONTRACT_PATH = Path(__file__).resolve().parents[1] / "local_router" / "contract.py"
+_SPEC = importlib.util.spec_from_file_location("router_contract", _CONTRACT_PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+router_contract = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(router_contract)
 
 
 class FakeRouterState:

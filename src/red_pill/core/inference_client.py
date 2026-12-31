@@ -66,6 +66,8 @@ CHAT_ALLOWED_FIELDS = frozenset(
 		"thinking",
 		"reasoning_effort",
 		"chat_template_kwargs",
+		"repeat_penalty",
+		"repeat_last_n",
 		"metadata",
 	}
 )

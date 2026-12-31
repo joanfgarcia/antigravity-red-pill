@@ -353,14 +353,13 @@ Plugins 05–10. Each is independently toggleable.
 | `RHIZODB_PRUNE_MAX_STABILITY_DAYS` | `5.0` | Umbral de estabilidad (días) de la poda estructural. |
 | `RHIZODB_WASHOUT_SKIP_CURATED` | `True` | **DEPRECATED (RFC-OLV-001).** El washout ya no borra; la clave solo evita renormalizar los miembros curados (`memento_engram`/`origin=memento`/`hubbed`), cuyo olvido decide la escalera en días activos. Se conserva por compatibilidad: OFF restaura el comportamiento previo a AD-048, pero no hay borrado que revertir. |
 
-> ℹ️ **Agentic pass backend.** The file-based distill/refine (`memento/agentic/`)
-> talks to the local llama-server via `EDGE_ENGINE_URL`
-> (`http://localhost:8760/v1/chat/completions`); availability is probed at
-> `EDGE_HEALTH_URL` (`http://localhost:8760/v1/models` — the server returns 404
-> on the bare `/v1` base, so the probe must target `/v1/models` or `/health`).
-> `EDGE_MODEL` must match the profile served by `redpill-llm.service` (default
-> `Granite-4.1-8B-Q4_K_M.gguf`, AD-022). If you change the served model, update
-> `EDGE_MODEL` in `src/red_pill/memento/agentic/runtime.py`.
+> ℹ️ **Agentic pass backend (RFC-INFER-001 R2).** The file-based distill/refine
+> (`memento/agentic/`) talks to the local **router** through
+> `red_pill.core.inference_client` (UDS default; override with
+> `REDPILL_ROUTER_SOCKET`/`REDPILL_ROUTER_URL`). Red-pill resolves
+> `task → model_id` from `task_profiles.yaml` locally and sends only the
+> OpenAI-compatible contract; `RP_LLM_TASK`/`RP_LLM_MODEL`/`RP_LLM_THINKING`
+> remain the per-job knobs. `EDGE_MODEL` is only a last-resort display fallback.
 
 > ⚠️ **`MEMENTO_SPLIT_MAX_CHARS` is NOT universal.** Splits are the work units
 > the local distill LLM consumes (RFC-002 §4.2), so the budget must be derived
@@ -549,7 +548,6 @@ Code-default value shown; override by the field name via env.
 | `DECLARED_MOOD_ENABLED` | `False` |
 | `DEFAULT_COLOR` | `"gray"` |
 | `DEFAULT_EMOTION` | `"neutral"` |
-| `DUAL_BIND_PROXY_URL` | `"http://127.0.0.1:8760"  # Base URL of the dual-bind proxy (VRAM unload endpoint)` |
 | `EMERGENCY_CLOUD_OVERRIDE` | `False` |
 | `FLOW_REGISTRY_PATH` | `os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flow_registry.yaml")` |
 | `GRAPHIFY_RAG_ENABLED` | `True` |
@@ -595,7 +593,6 @@ Code-default value shown; override by the field name via env.
 | `MEMORY_RECALL_MMR_LAMBDA` | `0.85  # banco 2026-09-25: 0,85 > 0,7 (12/13 vs 11/13 hit@3 con híbrido)` |
 | `METABOLISM_STATE_FILE` | `str(get_state_dir() / "metabolism_state.json")` |
 | `MILVUS_LITE_PATH` | `str(get_db_dir() / "hive_lite.db")` |
-| `MLX_LM_URL` | `"http://127.0.0.1:8760/v1/chat/completions"` |
 | `NEON_LINK_ENABLED` | `True` |
 | `NEON_LINK_HTTP_API` | `False` |
 | `NEON_LINK_URL` | `"http://localhost:8770"` |

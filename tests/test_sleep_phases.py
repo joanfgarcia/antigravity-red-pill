@@ -109,40 +109,18 @@ def test_cpu_phases_swallow_exceptions():
 # ── _check_llm_available reachability probe ─────────────────────────────────────
 
 
-def test_check_llm_available_uds_ok():
+def test_check_llm_available_usa_router_healthz(monkeypatch):
+	from red_pill.core.inference_client import InferenceClient, InferenceUnavailable
 	from red_pill.metabolism import ephemeral_server as es
 
-	with (
-		patch(f"{EPH}.os.path.exists", return_value=True),
-		patch(f"{EPH}.socket.socket") as sock,
-	):
-		sock.return_value.connect.return_value = None
-		assert es._check_llm_available() is True
+	monkeypatch.setattr(InferenceClient, "healthz", lambda self, *, timeout=None: {"ok": True})
+	assert es._check_llm_available() is True
 
+	def down(self, *, timeout=None):
+		raise InferenceUnavailable("sin router")
 
-def test_check_llm_available_uds_refused_no_tcp():
-	from red_pill.metabolism import ephemeral_server as es
-
-	with (
-		patch(f"{EPH}.os.path.exists", return_value=True),
-		patch(f"{EPH}.os.remove"),
-		patch(f"{EPH}.socket.socket") as sock,
-		patch.object(es.cfg, "MLX_LM_URL", "", create=True),
-	):
-		sock.return_value.connect.side_effect = OSError("refused")
-		assert es._check_llm_available() is False
-
-
-def test_check_llm_available_tcp_ok():
-	from red_pill.metabolism import ephemeral_server as es
-
-	with (
-		patch(f"{EPH}.os.path.exists", return_value=False),
-		patch.object(es.cfg, "MLX_LM_URL", "http://127.0.0.1:8760", create=True),
-		patch(f"{EPH}.socket.create_connection") as conn,
-	):
-		conn.return_value = MagicMock()
-		assert es._check_llm_available() is True
+	monkeypatch.setattr(InferenceClient, "healthz", down)
+	assert es._check_llm_available() is False
 
 
 # ── Runner: partial deferral ────────────────────────────────────────────────────
@@ -250,13 +228,14 @@ def test_ephemeral_start_systemd_success():
 
 
 def test_ephemeral_stop_managed_service():
+	from red_pill.core.inference_client import InferenceClient
 	from red_pill.metabolism.ephemeral_server import EphemeralServer
 
 	srv = EphemeralServer()
 	srv._process = "systemd_service"
-	with patch("urllib.request.urlopen") as uo:
-		uo.return_value.__enter__.return_value = MagicMock()
-		srv.stop(MagicMock(), 3)  # triggers the /unload POST, no raise
+	with patch.object(InferenceClient, "unload", return_value={"ok": True}) as unload:
+		srv.stop(MagicMock(), 3)  # triggers router admin unload, no raise
+	unload.assert_called_once()
 
 
 def test_ephemeral_stop_popen():

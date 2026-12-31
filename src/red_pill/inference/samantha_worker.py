@@ -158,7 +158,6 @@ class SamanthaWorker(threading.Thread):
 		self._health_ts = time.time()
 		self._current_task_id: Optional[str] = None
 		self._draining = False  # True mientras corre el bucle de drenaje (boot + pop + process)
-		self._ephemeral_proc: Optional[Any] = None  # Track ephemeral process for watchdog kill
 		self._stats = {"processed": 0, "failed": 0, "boots": 0}
 
 	def wake(self) -> None:
@@ -214,21 +213,6 @@ class SamanthaWorker(threading.Thread):
 		self._running = False
 		self._wake_event.set()  # Unblock wait
 
-	def force_kill_ephemeral(self) -> None:
-		"""Emergency: kill the ephemeral llama-server process (called by watchdog)."""
-		if self._ephemeral_proc:
-			try:
-				self._ephemeral_proc.terminate()
-				self._ephemeral_proc.wait(timeout=5)
-				logger.warning("[SamanthaWorker] Watchdog killed ephemeral process")
-			except Exception as e:
-				logger.error(f"[SamanthaWorker] Failed to kill ephemeral: {e}")
-				try:
-					self._ephemeral_proc.kill()
-				except Exception:
-					pass
-			self._ephemeral_proc = None
-
 	def run(self) -> None:
 		"""Main thread loop."""
 		logger.info("[SamanthaWorker] Thread started (event-driven, 0 CPU when idle)")
@@ -259,99 +243,46 @@ class SamanthaWorker(threading.Thread):
 		logger.info(f"[SamanthaWorker] Thread stopped. Stats: {self._stats}")
 
 	def _drain_cycle(self) -> None:
-		"""Boot Samantha, drain all tasks, shutdown if ephemeral."""
+		"""Drena todas las tareas Samantha pendientes vía router."""
 		from red_pill.cognitive.queue_manager import CognitiveQueueManager
 
 		qm = CognitiveQueueManager()
 
-		# Peek first — if no work, don't boot
+		# Peek first — if no work, don't touch the router
 		if not qm.has_pending(source=SAMANTHA_SOURCE):
 			return
 
-		# Boot Samantha
-		port = self._boot_samantha()
-		if not port:
+		if not self._boot_samantha():
 			self._fail_all_pending(qm, "Samantha boot failed")
 			return
 
+		self._draining = True
 		try:
-			# Drain loop
-			self._draining = True
-			try:
-				while self._running:
-					task = qm.pop_next_task(allowed_sources=[SAMANTHA_SOURCE])
-					if not task:
-						break
+			while self._running:
+				task = qm.pop_next_task(allowed_sources=[SAMANTHA_SOURCE])
+				if not task:
+					break
 
-					self._current_task_id = task["id"]
-					self._health_ts = time.time()
-					self._process_task(qm, task, port)
-					self._current_task_id = None
-			finally:
-				self._draining = False
-
-			# Grace period: wait for new work before killing ephemeral
-			if self._ephemeral_proc and self._running:
-				logger.debug(f"[SamanthaWorker] Grace period: {self._idle_timeout}s")
-				self._wake_event.wait(timeout=self._idle_timeout)
-				if self._wake_event.is_set() and self._running:
-					self._wake_event.clear()
-					# More work arrived during grace — continue draining
-					while self._running:
-						task = qm.pop_next_task(allowed_sources=[SAMANTHA_SOURCE])
-						if not task:
-							break
-						self._current_task_id = task["id"]
-						self._health_ts = time.time()
-						self._process_task(qm, task, port)
-						self._current_task_id = None
-
+				self._current_task_id = task["id"]
+				self._health_ts = time.time()
+				self._process_task(qm, task)
+				self._current_task_id = None
 		finally:
-			self._shutdown_samantha()
+			self._draining = False
 
-	def _boot_samantha(self) -> Optional[int]:
-		"""Boot Samantha on-demand. Returns port or None on failure."""
+	def _boot_samantha(self) -> bool:
+		"""Comprueba que el router local responde antes de drenar el carril."""
 		try:
-			from red_pill.inference.samantha_on_demand import (
-				_EPHEMERAL_PORT,
-				_is_hypervisor_alive,
-				_is_port_open,
-				_start_ephemeral,
-			)
+			from red_pill.core.inference_client import InferenceClient
 
-			if _is_hypervisor_alive():
-				logger.info("[SamanthaWorker] Using persistent Hypervisor (port 8760)")
-				return 8760
-
-			if _is_port_open(_EPHEMERAL_PORT):
-				logger.info(f"[SamanthaWorker] Port {_EPHEMERAL_PORT} already in use — reusing")
-				return _EPHEMERAL_PORT
-
-			self._ephemeral_proc = _start_ephemeral()
-			if self._ephemeral_proc:
-				self._stats["boots"] += 1
-				logger.info(f"[SamanthaWorker] Ephemeral boot #{self._stats['boots']} on port {_EPHEMERAL_PORT}")
-				return _EPHEMERAL_PORT
-			else:
-				logger.error("[SamanthaWorker] Ephemeral boot failed")
-				return None
+			InferenceClient(timeout=3).healthz(timeout=3)
+			self._stats["boots"] += 1
+			return True
 		except Exception as e:
-			logger.error(f"[SamanthaWorker] Boot error: {e}")
-			return None
+			logger.error(f"[SamanthaWorker] Router local no disponible: {e}")
+			return False
 
-	def _shutdown_samantha(self) -> None:
-		"""Shutdown ephemeral Samantha if we booted it."""
-		if self._ephemeral_proc:
-			try:
-				from red_pill.inference.samantha_on_demand import _stop_ephemeral
-
-				_stop_ephemeral(self._ephemeral_proc)
-				logger.info(f"[SamanthaWorker] Ephemeral shutdown. Session stats: {self._stats}")
-			except Exception as e:
-				logger.error(f"[SamanthaWorker] Shutdown error: {e}")
-			self._ephemeral_proc = None
-
-	def _process_task(self, qm, task: Dict[str, Any], port: int) -> None:
+	def _process_task(self, qm, task: Dict[str, Any]) -> None:
 		"""Process a single task."""
 		task_id = task["id"]
 		payload = task["payload"]
@@ -368,7 +299,7 @@ class SamanthaWorker(threading.Thread):
 			from red_pill.inference.samantha_on_demand import _call_llm
 
 			def samantha_fn(prompt: str, system_prompt: str = "", max_tokens: int = 300) -> Optional[str]:
-				return _call_llm(port, prompt, system_prompt, max_tokens)
+				return _call_llm(prompt, system_prompt, max_tokens)
 
 			logger.info(f"[SamanthaWorker] Processing {task_id}: {action}")
 			result = handler(payload, samantha_fn)

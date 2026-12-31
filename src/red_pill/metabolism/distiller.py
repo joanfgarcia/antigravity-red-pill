@@ -10,8 +10,6 @@ import logging
 import os
 import re
 import time
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, cast
 
 import yaml
@@ -490,35 +488,28 @@ def synthesize_hub(summaries: List[str]) -> str:
 	system_prompt = load_prompt_text("hub_synthesis_legacy_system.txt")
 	user_prompt = _render_metabolism("hub_synthesis_legacy_user", chunks=combined)
 
-	payload = json.dumps(
-		{
-			"task": "hub",
-			"messages": [
-				{"role": "system", "content": system_prompt},
-				{"role": "user", "content": user_prompt},
-			],
-			"temperature": 0.1,
-			"max_tokens": 512,
-			"seed": 777,
-			"stop": ["<|im_end|>", "<|endoftext|>"],
-		}
-	).encode("utf-8")
-
 	def _aggregate_fallback() -> str:
 		return _aggregate_summaries(summaries)
 
-	# Reuse existing transport detection
-	url = getattr(cfg, "MLX_LM_URL", "http://127.0.0.1:8760/v1/chat/completions")
-	opener = urllib.request.build_opener()
-	req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+	from red_pill.core.inference_client import InferenceClient
+	from red_pill.core.task_models import task_generate
+
 	try:
-		with opener.open(req, timeout=60) as response:
-			data = json.loads(response.read().decode())
-			result = str(data["choices"][0]["message"]["content"].strip())
-			if _is_template_echo(result):
-				logger.warning("[SLEEP ENGINE] Hub synthesis echoed the prompt — using deterministic aggregate.")
-				return _aggregate_fallback()
-			return result
+		result = task_generate(
+			InferenceClient(timeout=60),
+			"hub",
+			user_prompt,
+			system=system_prompt,
+			temperature=0.1,
+			max_tokens=512,
+			seed=777,
+			stop=["<|im_end|>", "<|endoftext|>"],
+			timeout=60,
+		).strip()
+		if _is_template_echo(result):
+			logger.warning("[SLEEP ENGINE] Hub synthesis echoed the prompt — using deterministic aggregate.")
+			return _aggregate_fallback()
+		return result
 	except Exception as e:
 		logger.error(f"[SLEEP ENGINE] Failed to synthesize hub: {e}")
 		return _aggregate_fallback()
@@ -538,44 +529,36 @@ def distill_session_anchors(memory_manager, hub_summaries: List[str]) -> Optiona
 	system_prompt = load_prompt_text("session_anchors.txt")
 	user_prompt = _render_metabolism("session_anchors_user", hubs=combined_hubs)
 
-	payload = json.dumps(
-		{
-			"task": "hub",
-			"messages": [
-				{"role": "system", "content": system_prompt},
-				{"role": "user", "content": user_prompt},
-			],
-			"temperature": 0.1,
-			"max_tokens": 1024,
-			"seed": 888,
-			"stop": ["<|im_end|>", "<|endoftext|>"],
-		}
-	).encode("utf-8")
-
-	# Reuse the existing synth infrastructure
-	url = getattr(cfg, "MLX_LM_URL", "http://127.0.0.1:8760/v1/chat/completions")
-	opener = urllib.request.build_opener()
-	req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+	from red_pill.core.inference_client import InferenceClient
+	from red_pill.core.task_models import task_generate
 
 	try:
-		with opener.open(req, timeout=90) as response:
-			data = json.loads(response.read().decode())
-			anchor_text = data["choices"][0]["message"]["content"].strip()
+		anchor_text = task_generate(
+			InferenceClient(timeout=90),
+			"hub",
+			user_prompt,
+			system=system_prompt,
+			temperature=0.1,
+			max_tokens=1024,
+			seed=888,
+			stop=["<|im_end|>", "<|endoftext|>"],
+			timeout=90,
+		).strip()
 
-			if _is_template_echo(anchor_text):
-				logger.warning("[SLEEP ENGINE] Session anchor echoed the prompt — not persisting.")
-				return None
+		if _is_template_echo(anchor_text):
+			logger.warning("[SLEEP ENGINE] Session anchor echoed the prompt — not persisting.")
+			return None
 
-			# Persist the Anchor
-			memory_manager.add_memory(
-				collection="work_memories",
-				text=f"[SESSION_ANCHOR] {anchor_text}",
-				metadata={"lazarus_phase": "logic_distillation", "session_id": int(time.time())},
-				color="emerald",  # Sovereign Emerald for architectural truth
-				importance=9.0,
-				emotion="nostalgia",  # Preserving the legacy of the session
-			)
-			return str(anchor_text)
+		# Persist the Anchor
+		memory_manager.add_memory(
+			collection="work_memories",
+			text=f"[SESSION_ANCHOR] {anchor_text}",
+			metadata={"lazarus_phase": "logic_distillation", "session_id": int(time.time())},
+			color="emerald",  # Sovereign Emerald for architectural truth
+			importance=9.0,
+			emotion="nostalgia",  # Preserving the legacy of the session
+		)
+		return str(anchor_text)
 	except Exception as e:
 		logger.error(f"[SLEEP ENGINE] Logical Distillation failed: {e}")
 		return None

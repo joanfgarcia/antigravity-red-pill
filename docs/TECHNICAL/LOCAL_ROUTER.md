@@ -30,6 +30,21 @@ OpenCode / Pi
 - El router no arranca nada al inicio: adopta el modelo que ya esté escuchando.
 - `GET /v1/models` publica el catálogo; `GET /status` el modelo activo.
 
+## Cliente red-pill (RFC-INFER-001 R2)
+
+Los módulos de dominio de red-pill **no** abren endpoints de motores: hablan el
+contrato del router por el seam `red_pill.core.inference_client` (UDS por
+defecto; `REDPILL_ROUTER_URL`/`REDPILL_ROUTER_SOCKET` para override). Red-pill
+resuelve `task → model_id` y la conducta (`temperature`, `max_tokens`,
+`thinking`, sampling) con `core/task_models.py`, y envía solo el contrato
+OpenAI-compatible + `placement`; el campo de dominio `task` nunca viaja al
+router. `samantha_on_demand`, Memento (`http_transport`), síntesis del sueño,
+`drive_evaluator`, oracle, doctores y el lease/estado de los drivers de job
+pasan por este seam; `MLX_LM_URL`/`DUAL_BIND_PROXY_URL` y `core/llm_endpoint.py`
+desaparecieron. La guardia `tests/test_runtime_direct_endpoint_guard.py` impide
+reintroducir URLs/puertos/sockets directos en `src/red_pill` (salvo allowlist
+R3 del adaptador SIP legacy).
+
 ## Ficheros
 
 | Pieza | Ruta |
@@ -243,8 +258,9 @@ router es el **árbitro único**:
 - Al liberar el lease el router recarga el `previous_model`; `local_router_lease.json`
   es el journal atómico que permite al watchdog (lease caducado) y al arranque
   del router completar la restauración si el job o el router murieron.
-- Recetas legadas sin `gpu_lease` siguen usando `preflight.vram_unload` vía
-  `DUAL_BIND_PROXY_URL` (8760) para no romper jobs existentes.
+- Recetas legadas sin `gpu_lease` usan `preflight.vram_unload`, que desde
+  RFC-INFER-001 R2 dispara `POST /admin/unload` en el router (mismo lease/admin
+  que el resto; sin URL directa al dual-bind).
 - `media-gen`/`gen_cli` en CLI interactivo también usa el router
   (lease → unload → release); en modo job (`RP_GPU_LEASE_ID`) no toca la VRAM.
 - F0 no congela KV: es un **swap en frío** (se repaga el prefill al volver).

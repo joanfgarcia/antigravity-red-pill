@@ -7,9 +7,6 @@ router con lease), JobDeferred ante lease ocupado/sin margen, env
 
 from __future__ import annotations
 
-import io
-import urllib.error
-
 import pytest
 
 import red_pill.core.local_router_gpu as gpu
@@ -111,7 +108,7 @@ def test_preflight_element_with_gpu_lease_fits_no_unload_and_legacy_proxy_unused
 	monkeypatch.setattr(VramProbe, "get_free_mb", staticmethod(lambda: 7000))
 	monkeypatch.setattr(ResumableJobDriver, "_available_ram_mb", staticmethod(lambda: 20000))
 	legacy: list = []
-	monkeypatch.setattr(ElementJobDriver, "_request_vram_unload", staticmethod(lambda url: legacy.append(url)))
+	monkeypatch.setattr(ElementJobDriver, "_request_vram_unload", lambda self: legacy.append(True))
 	driver = _bind(ElementJobDriver())
 	payload = _payload()
 	driver.preflight(payload)
@@ -186,7 +183,7 @@ def test_lease_busy_or_router_down_defers_without_legacy_proxy(monkeypatch):
 
 	monkeypatch.setattr(gpu, "lease_acquire", busy)
 	legacy: list = []
-	monkeypatch.setattr(ScriptJobDriver, "_request_vram_unload", staticmethod(lambda url: legacy.append(url)))
+	monkeypatch.setattr(ScriptJobDriver, "_request_vram_unload", lambda self: legacy.append(True))
 	driver = _bind(ScriptJobDriver())
 	with pytest.raises(JobDeferred, match="GPU lease no disponible"):
 		driver.preflight(_payload())
@@ -246,43 +243,53 @@ def test_invalid_renew_reacquires_lease(monkeypatch):
 	assert ("release", "L2") in calls
 
 
-def test_legacy_vram_unload_without_lease_still_uses_proxy(monkeypatch):
+def test_legacy_vram_unload_without_lease_va_al_router(monkeypatch):
 	monkeypatch.setattr(VramProbe, "get_free_mb", staticmethod(lambda: 8000))
 	called: list = []
 	driver = _bind(ScriptJobDriver())
-	monkeypatch.setattr(driver, "_request_vram_unload", lambda url: called.append(url))
+	monkeypatch.setattr(driver, "_request_vram_unload", lambda: called.append(True))
 	driver.preflight({"step_command": "echo hi", "preflight": {"vram_unload": True, "min_free_vram_mb": 3500}})
-	assert called == ["http://127.0.0.1:8760"]
+	assert called == [True]
 
 
 # ── cliente HTTP mínimo (mapeo de errores) ────────────────────────────────
 
 
-def _http_error(code: int, body: str) -> urllib.error.HTTPError:
-	return urllib.error.HTTPError("http://127.0.0.1:8780/admin/lease", code, "err", {}, io.BytesIO(body.encode()))
+def _fake_client(**kwargs):
+	return kwargs
 
 
 def test_client_maps_lease_held_to_busy(monkeypatch):
-	def boom(*_a, **_kw):
-		raise _http_error(409, '{"error":{"code":"lease_held","message":"otro job"}}')
+	from red_pill.core.inference_client import InferenceError
 
-	monkeypatch.setattr("urllib.request.urlopen", boom)
+	class _Client:
+		def __init__(self, **_kw): pass
+		def lease_acquire(self, *a, **kw):
+			raise InferenceError("otro job", status=409, code="lease_held", type="server_error")
+
+	monkeypatch.setattr(gpu, "InferenceClient", _Client)
 	with pytest.raises(gpu.GpuLeaseBusy) as exc:
 		gpu.lease_acquire("job:x")
 	assert exc.value.status == 409 and exc.value.code == "lease_held"
 
 
 def test_client_maps_lease_invalid_and_unreachable(monkeypatch):
-	def boom(*_a, **_kw):
-		raise _http_error(409, '{"error":{"code":"lease_invalid","message":"caducado"}}')
+	from red_pill.core.inference_client import InferenceError, InferenceUnavailable
 
-	monkeypatch.setattr("urllib.request.urlopen", boom)
+	class _Invalid:
+		def __init__(self, **_kw): pass
+		def lease_renew(self, *a, **kw):
+			raise InferenceError("caducado", status=409, code="lease_invalid", type="server_error")
+
+	monkeypatch.setattr(gpu, "InferenceClient", _Invalid)
 	with pytest.raises(gpu.GpuLeaseInvalid):
 		gpu.lease_renew("L1")
 
-	def down(*_a, **_kw):
-		raise urllib.error.URLError("connection refused")
+	class _Down:
+		def __init__(self, **_kw): pass
+		def lease_acquire(self, *a, **kw):
+			raise InferenceUnavailable("connection refused")
 
-	monkeypatch.setattr("urllib.request.urlopen", down)
+	monkeypatch.setattr(gpu, "InferenceClient", _Down)
 	with pytest.raises(gpu.GpuLeaseUnavailable):
 		gpu.lease_acquire("job:x")

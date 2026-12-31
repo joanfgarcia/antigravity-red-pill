@@ -9,20 +9,19 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from red_pill.core.inference_client import InferenceClient, InferenceError
+
 from . import prompts
 
 logger = logging.getLogger(__name__)
 
-# Endpoint from the single resolver (CONVENTIONS §10.8.1) — no hardcoded host/port.
-from red_pill.core.llm_endpoint import llm_chat_url, llm_health_url  # noqa: E402
-
-EDGE_ENGINE_URL = llm_chat_url()
-
-
-EDGE_HEALTH_URL = llm_health_url()
-
-
 EDGE_MODEL = "Granite-4.1-8B-Q4_K_M.gguf"
+DEFAULT_LLM_TASK = "refine"
+
+
+def _client(timeout: float = 180.0) -> InferenceClient:
+	"""Cliente del seam de inferencia (inyectable en tests)."""
+	return InferenceClient(timeout=timeout)
 
 
 # Trazabilidad de las etapas (2026-09-15): cada distill/refine y el registry guardan
@@ -32,17 +31,13 @@ _ENGINE_CACHE: Optional[str] = None
 
 
 def engine_id() -> str:
-	"""Modelo REAL servido por el daemon (consulta /v1/models, cacheada).
-	`EDGE_MODEL` es un nombre fijo; el daemon puede servir otro (granite/aya)."""
+	"""Modelo REAL expuesto por el router (consulta /v1/models, cacheada).
+	`EDGE_MODEL` es un nombre fijo; el router puede servir otro (granite/aya)."""
 	global _ENGINE_CACHE
 	if _ENGINE_CACHE:
 		return _ENGINE_CACHE
-	import json
-	import urllib.request
-
 	try:
-		resp = urllib.request.urlopen(EDGE_HEALTH_URL, timeout=3)
-		data = json.loads(resp.read().decode("utf-8"))
+		data = _client(timeout=3).models(timeout=3)
 		models = data.get("data") or []
 		if models:
 			_ENGINE_CACHE = str(models[0].get("id") or EDGE_MODEL)
@@ -543,11 +538,10 @@ def is_degraded(raw: str) -> bool:
 	return DEGRADED_MARKER in raw
 
 
-def llm_available(url: str = EDGE_HEALTH_URL) -> bool:
-	import urllib.request
-
+def llm_available(url: str | None = None) -> bool:
+	"""True si el router local responde /healthz (sin abrir endpoints directos)."""
 	try:
-		urllib.request.urlopen(url, timeout=3)
+		_client(timeout=3).healthz(timeout=3)
 		return True
 	except Exception:
 		return False
@@ -788,11 +782,11 @@ def _looks_like_repetition_loop(text: str) -> bool:
 
 
 def http_transport(system: str, user: str, max_tokens: int, temperature: float = 0.1) -> str:
-	"""Envío al LLM local con recorte adaptativo ante 500 por exceso de contexto.
+	"""Envío al router local con recorte adaptativo ante error de contexto (500/502).
 
-	El llama-server devuelve 500 si el prompt supera n_ctx (10240); la ratio
-	chars/token es impredecible (1-4), así que si falla se recorta el user y se
-	reintenta (hasta 4 veces) — robusto independientemente de la densidad.
+	El backend devuelve error si el prompt supera n_ctx; la ratio chars/token es
+	impredecible (1-4), así que si falla se recorta el user y se reintenta (hasta
+	4 veces) — robusto independientemente de la densidad.
 
 	2026-11-27: si el modelo se corta por presupuesto (`finish_reason=length`) se
 	reintenta UNA vez con un 50 % más de margen antes de devolver. El pase de
@@ -805,13 +799,12 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 
 	Watchdog (2026-09-15): timeout por llamada `MEMENTO_LLM_TIMEOUT` (default
 	180s). Una generación de distill/refine no debe excederlo; si lo hace, la
-	llamada lanza ReadTimeout y el pase lo cuenta como cuelgue (→ deferral tras
-	3 consecutivos), en vez de quedarse horas esperando a un daemon que generó
-	sin terminar (incidente f6493c71).
+	llamada lanza InferenceTimeout y el pase lo cuenta como cuelgue (→ deferral
+	tras 3 consecutivos), en vez de quedarse horas esperando a un daemon que
+	generó sin terminar (incidente f6493c71).
 	"""
-	import requests
-
 	import red_pill.config as cfg
+	from red_pill.core.task_models import placement_from_env, resolve_task_plan, task_chat
 
 	_reset_truncated()
 	llm_timeout = int(getattr(cfg, "MEMENTO_LLM_TIMEOUT", 180))
@@ -828,9 +821,11 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 			f"(MODEL_ADMISSION.md)."
 		)
 	llm = _llm_env()
+	task_id = llm["task"] or DEFAULT_LLM_TASK
+	plan = resolve_task_plan(task_id, model=llm["model"] or None, require=False)
 	global _LAST_CALL_STATS
 	_LAST_CALL_STATS = {
-		"model_requested": llm["model"] or None,
+		"model_requested": plan["model"] or llm["model"] or None,
 		"max_tokens": budget,
 		"chars_sent": len(attempt_user),
 		"prompt_capped": _LAST_PROMPT_CAPPED,
@@ -838,57 +833,64 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 		"prompt_cuts": 0,
 		"started": time.monotonic(),
 	}
-	payload: Dict[str, Any] = {
-		"messages": [{"role": "system", "content": system}, {"role": "user", "content": attempt_user}],
-		"temperature": temperature,
-		"max_tokens": budget,
-	}
-	# AD-030: task/model/thinking desde el env del job (RP_LLM_*).
-	# Sin env → sin task/model → el daemon cae a su default (comportamiento actual).
-	if llm["task"]:
-		payload["task"] = llm["task"]
-	if llm["model"]:
-		payload["model"] = llm["model"]
+	base_params: Dict[str, Any] = {}
+	# AD-030: thinking desde el env del job (RP_LLM_*); vacío = conducta de la task.
 	if llm["thinking"]:
-		payload["thinking"] = llm["thinking"]
-	if llm["device_fallback"]:
-		payload["device_fallback"] = llm["device_fallback"]
+		base_params["thinking"] = llm["thinking"]
 	# AD-148: en annotate, penalización de repetición por request. K2 entra en
-	# bucle con contenido denso y agota el presupuesto repitiendo la misma idea;
-	# el sampler del perfil NO se aplica a las peticiones con task, así que viaja
-	# aquí. Solo annotate: distill/refine no lo necesitan y no se toca su conducta.
+	# bucle con contenido denso y agota el presupuesto repitiendo la misma idea.
+	# Solo annotate: distill/refine no lo necesitan y no se toca su conducta.
 	if llm["task"] == "annotate":
 		rp = float(getattr(cfg, "MEMENTO_ANNOTATE_REPEAT_PENALTY", 1.1) or 0)
 		if rp > 0:
-			payload["repeat_penalty"] = rp
-			payload["repeat_last_n"] = int(getattr(cfg, "MEMENTO_ANNOTATE_REPEAT_LAST_N", 256) or 256)
+			base_params["repeat_penalty"] = rp
+			base_params["repeat_last_n"] = int(getattr(cfg, "MEMENTO_ANNOTATE_REPEAT_LAST_N", 256) or 256)
 	# El pase de memoria sintetiza mejor SIN razonamiento en un modelo pequeño: con
 	# thinking gasta el presupuesto pensando y devuelve extractos literales en vez de
-	# notas en su voz. Se apaga por PETICIÓN (no reiniciando el servidor, que también
-	# sirve al chat, donde el thinking sí ayuda).
+	# notas en su voz. Se apaga por PETICIÓN.
 	if os.getenv("RP_NO_THINK", "").strip().lower() in ("1", "true", "yes"):
-		payload.setdefault("chat_template_kwargs", {})["enable_thinking"] = False
+		kwargs = dict(base_params.get("chat_template_kwargs") or {})
+		kwargs["enable_thinking"] = False
+		base_params["chat_template_kwargs"] = kwargs
+	placement = placement_from_env()
+	client = _client(timeout=float(llm_timeout))
+	current_temperature = float(temperature)
 	truncated = False
+	last_error: Optional[Exception] = None
 	for _attempt in range(4):
 		_LAST_CALL_STATS["attempts"] = _attempt + 1
-		response = requests.post(EDGE_ENGINE_URL, json=payload, timeout=llm_timeout)
-		if response.status_code == 500 and len(attempt_user) > 1500:
-			# Probable exceso de contexto: recortar y reintentar.
-			new_len = int(len(attempt_user) * 0.6)
-			logger.warning(f"LLM 500 (posible contexto) — recortando prompt {len(attempt_user)}→{new_len} chars y reintentando")
-			attempt_user = attempt_user[:new_len]
-			payload["messages"][1]["content"] = attempt_user
-			_LAST_CALL_STATS["prompt_cuts"] += 1
-			_LAST_CALL_STATS["chars_sent"] = len(attempt_user)
-			truncated = True
-			continue
-		response.raise_for_status()
-		_body = response.json()
+		messages = [
+			{"role": "system", "content": system},
+			{"role": "user", "content": attempt_user},
+		]
+		try:
+			_body = task_chat(
+				client,
+				task_id,
+				messages,
+				model=llm["model"] or None,
+				temperature=current_temperature,
+				max_tokens=budget,
+				placement=placement,
+				timeout=llm_timeout,
+				require=False,
+				**base_params,
+			)
+		except InferenceError as exc:
+			if exc.status in (500, 502) and len(attempt_user) > 1500:
+				# Probable exceso de contexto: recortar y reintentar.
+				new_len = int(len(attempt_user) * 0.6)
+				logger.warning(f"LLM {exc.status} (posible contexto) — recortando prompt {len(attempt_user)}→{new_len} chars y reintentando")
+				attempt_user = attempt_user[:new_len]
+				_LAST_CALL_STATS["prompt_cuts"] += 1
+				_LAST_CALL_STATS["chars_sent"] = len(attempt_user)
+				truncated = True
+				last_error = exc
+				continue
+			raise
 		_note_served_model(_body.get("model"))
 		# Instrumentación (2026-10-31): el reloj real de UNA llamada, visto por el
-		# cliente. El log del servidor dice ~22 tok/s en las corridas y ~45 aislado;
-		# con esto se sabrá si la diferencia es del servidor (encolado incluido en
-		# `eval time`) o real. DEBUG: no ensucia el nocturno.
+		# cliente. DEBUG: no ensucia el nocturno.
 		_timings = _body.get("timings") or {}
 		if _timings:
 			logger.debug(
@@ -916,24 +918,23 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 					f"LLM truncado (finish_reason=length, max_tokens={budget} → {bigger}, modelo={_body.get('model')}) — reintentando con más margen"
 				)
 				budget = bigger
-				payload["max_tokens"] = budget
 				if llm["task"] == "annotate":
 					# Un bucle de repetición no siempre se rompe con más margen: a
 					# 4.096 puede seguir. Subir la temperatura solo en el reintento
 					# lo saca (medido: 2/2 trozos densos, 9/11 ideas, 0 truncados).
-					payload["temperature"] = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
-					logger.warning(f"LLM truncado — reintento con temperatura {payload['temperature']} para romper el bucle")
+					current_temperature = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
+					logger.warning(f"LLM truncado — reintento con temperatura {current_temperature} para romper el bucle")
 				continue
 			if llm["task"] == "annotate" and _attempt < 3 and _looks_like_repetition_loop(content):
 				# K2 puede seguir repitiendo la misma idea con el 0,3 del primer
 				# reintento: se escala la temperatura y la penalización de repetición.
 				base = float(getattr(cfg, "MEMENTO_ANNOTATE_RETRY_TEMPERATURE", 0.3) or 0.3)
-				hotter = min(max(float(payload.get("temperature", temperature) or temperature), base) + 0.2, 0.7)
-				payload["temperature"] = hotter
-				rp_now = float(payload.get("repeat_penalty", 0) or 0)
+				hotter = min(max(current_temperature, base) + 0.2, 0.7)
+				current_temperature = hotter
+				rp_now = float(base_params.get("repeat_penalty", 0) or 0)
 				if rp_now > 0:
-					payload["repeat_penalty"] = min(rp_now + 0.1, 1.3)
-				extra = f" y repeat_penalty {payload['repeat_penalty']}" if rp_now > 0 else ""
+					base_params["repeat_penalty"] = min(rp_now + 0.1, 1.3)
+				extra = f" y repeat_penalty {base_params['repeat_penalty']}" if rp_now > 0 else ""
 				logger.warning(
 					f"LLM truncado en bucle de repetición (modelo={_body.get('model')}) — reintento con temperatura {hotter}{extra}"
 				)
@@ -960,7 +961,8 @@ def http_transport(system: str, user: str, max_tokens: int, temperature: float =
 			content += DEGRADED_MARKER
 		return content
 	# Agotados los reintentos: propagar el error real del último intento.
-	response.raise_for_status()
+	if last_error is not None:
+		raise last_error
 	return ""
 
 

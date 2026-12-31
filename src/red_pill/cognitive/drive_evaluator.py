@@ -194,54 +194,42 @@ class DriveEvaluator:
 		return "\n".join(context_parts)
 
 	def _generate_dynamic_spark(self) -> Optional[Dict[str, Any]]:
-		"""Consulta al LLM local para sugerir una tarea proactiva en base al contexto."""
+		"""Consulta al LLM local vía router para sugerir una tarea proactiva."""
 		import os
-		import socket
-		import urllib.error
-		import urllib.request
+
+		from red_pill.core.inference_client import InferenceClient, InferenceError, InferenceTimeout
+		from red_pill.core.task_models import extract_chat_content, task_chat
 
 		# ── Pre-flight: is the local LLM expected to be available? ──
 		sip_enabled = getattr(self.config, "SIP_ENABLED", None)
 		if sip_enabled is None:
 			sip_enabled = os.getenv("SIP_ENABLED", "true").lower() in ("true", "1", "yes")
 
-		url = self.config.MLX_LM_URL
-		base_url = url.rsplit("/v1/", 1)[0] if "/v1/" in url else url.rsplit("/", 1)[0]
+		client = InferenceClient(timeout=30)
 
-		# ── Liveness probe (3-state) ──
-		# Distinguish a DOWN hypervisor (connection refused → nothing is listening)
-		# from a BUSY one (timeout → llama.cpp holds its single context lock while
-		# serving real traffic). Only a truly DOWN LLM warrants pain; a BUSY one is
-		# healthy, so we skip the proactive spark instead of queueing another request
-		# onto a saturated server. llama.cpp exposes no /health (404), and a 404/503
-		# still proves uvicorn is alive.
-		def _probe(path: str, timeout: float) -> str:
-			"""Returns 'ready' | 'busy' | 'down'."""
-			try:
-				req = urllib.request.Request(f"{base_url}{path}", method="GET")
-				resp = urllib.request.urlopen(req, timeout=timeout)
-				return "ready" if resp.status == 200 else "busy"
-			except urllib.error.HTTPError:
-				return "busy"
-			except urllib.error.URLError as ue:
-				return "busy" if isinstance(ue.reason, (TimeoutError, socket.timeout)) else "down"
-			except (TimeoutError, socket.timeout):
-				return "busy"
-			except Exception:
-				return "down"
-
-		status = _probe("/health", 3)
-		if status == "busy":
-			# /health 404s on llama.cpp → confirm via the canonical /v1/models probe.
-			# A timeout here still means BUSY (alive), never down.
-			status = _probe("/v1/models", 3)
+		# ── Liveness probe (3-state) por el router ──
+		# Distinguish a DOWN router (unreachable → nothing listening) from a BUSY
+		# one (timeout or requests/loading in flight). Only truly DOWN warrants
+		# pain; BUSY is healthy, so we skip the proactive spark instead of piling
+		# another request onto a saturated server.
+		status = "down"
+		try:
+			client.healthz(timeout=3)
+			state = client.status(timeout=3)
+			active = state.get("active_requests") or {}
+			busy = bool(state.get("loading")) or any(int(v or 0) > 0 for v in active.values())
+			status = "busy" if busy else "ready"
+		except InferenceTimeout:
+			status = "busy"
+		except InferenceError:
+			status = "down"
 
 		if status == "down":
 			if not sip_enabled:
 				# Not expected to be up — skip silently, no pain needed
 				logger.debug("[DRIVE] LLM not available and SIP_ENABLED=False. Skipping spark (expected).")
 			else:
-				# Truly unreachable (connection refused) — inject pain for Sentinel/Healer
+				# Truly unreachable — inject pain for Sentinel/Healer
 				try:
 					from red_pill.memory import MemoryManager
 
@@ -255,7 +243,7 @@ class DriveEvaluator:
 							originator="drive_evaluator._generate_dynamic_spark",
 							criticality="WARNING",
 						)
-						logger.warning(f"[DRIVE] Local LLM unreachable at {base_url} (SIP_ENABLED=True). Pain signal injected.")
+						logger.warning("[DRIVE] Local LLM unreachable via router (SIP_ENABLED=True). Pain signal injected.")
 					else:
 						logger.debug("[DRIVE] Local LLM still unreachable (pain already active). Skipping spark.")
 				except Exception as sig_err:
@@ -291,35 +279,33 @@ class DriveEvaluator:
 		from red_pill.core import prompts as core
 
 		prompt = core.render("cognitive", "drive_evaluator_user", context=context_data)
-
-		payload = {
-			"messages": [
-				{
-					"role": "system",
-					"content": core.system_text("cognitive", "drive_evaluator_user") or "",
-				},
-				{"role": "user", "content": prompt},
-			],
-			"temperature": temp,
-			"max_tokens": 200,
-			"seed": 770,
-		}
-
-		headers = {"Content-Type": "application/json"}
+		messages = [
+			{
+				"role": "system",
+				"content": core.system_text("cognitive", "drive_evaluator_user") or "",
+			},
+			{"role": "user", "content": prompt},
+		]
 
 		try:
-			req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-			with urllib.request.urlopen(req, timeout=30) as response:
-				res_data = json.loads(response.read().decode())
-				content = res_data["choices"][0]["message"]["content"].strip()
-				if content.startswith("```json"):
-					content = content[7:]
-				if content.endswith("```"):
-					content = content[:-3]
-				task_payload = json.loads(content)
-				if isinstance(task_payload, dict):
-					return task_payload
-				return None
+			response = task_chat(
+				client,
+				"conversation",
+				messages,
+				temperature=temp,
+				max_tokens=200,
+				seed=770,
+				timeout=30,
+			)
+			content = extract_chat_content(response).strip()
+			if content.startswith("```json"):
+				content = content[7:]
+			if content.endswith("```"):
+				content = content[:-3]
+			task_payload = json.loads(content)
+			if isinstance(task_payload, dict):
+				return task_payload
+			return None
 		except Exception as e:
 			logger.warning(f"[DRIVE] Failed to generate dynamic spark via local LLM: {e}")
 			return None

@@ -179,18 +179,19 @@ class DagExecMixin:
 
 	@staticmethod
 	def _daemon_status() -> Dict[str, Any]:
-		"""Estado del daemon local (`/status`): perfil cargado, modo y VRAM libre."""
-		import json as _json
-		import urllib.request
-
-		from red_pill.core.llm_endpoint import llm_base_url
-
+		"""Estado del router local (`/status`) normalizado a las claves del DAG."""
 		try:
-			with urllib.request.urlopen(f"{llm_base_url()}/status", timeout=3) as resp:
-				data = _json.loads(resp.read().decode("utf-8"))
+			from red_pill.core.inference_client import InferenceClient
+
+			data = dict(InferenceClient(timeout=3).status(timeout=3))
 		except Exception:
 			return {}
-		return data if isinstance(data, dict) else {}
+		if "loaded_profile" not in data:
+			active = str(data.get("active_model") or "")
+			data["loaded_profile"] = active
+			data["mode"] = "gpu" if active and not data.get("loading") else "none"
+			data.setdefault("n_ctx", 0)
+		return data
 
 	@classmethod
 	def _resident_freeable_mb(cls, status: Dict[str, Any], required_profile: str) -> int:

@@ -22,22 +22,9 @@ class BitTrainingDriver(ResumableJobDriver):
 	min_vram_mb = 0  # El preflight gestiona la parada de redpill-llm si hace falta
 
 	def preflight(self, payload: Dict[str, Any]) -> None:
-		import time
-		import urllib.request
-
-		import red_pill.config as cfg
-
-		# Solicitar vaciado de VRAM al proxy dual-bind en lugar de pararlo. La URL sale
-		# de config (DUAL_BIND_PROXY_URL), como en ScriptJobDriver: nunca a fuego.
-		unload_url = f"{str(cfg.DUAL_BIND_PROXY_URL).rstrip('/')}/v1/unload"
-		try:
-			req = urllib.request.Request(unload_url, method="POST")
-			with urllib.request.urlopen(req, timeout=5) as response:
-				if response.status == 200:
-					logger.info("[BIT TRAINING DRIVER] VRAM liberada en el proxy dual-bind (redpill-llm.service).")
-					time.sleep(2.0)
-		except Exception as e:
-			logger.debug(f"[BIT TRAINING DRIVER] Proxy dual-bind offline o inalcanzable para unload: {e}")
+		# Solicitar vaciado de VRAM al router local en lugar de pararlo
+		# (_request_vram_unload ya espera a que el router complete el unload).
+		self._request_vram_unload()
 
 		# Verificar VRAM libre tras intentar liberar
 		from red_pill.core.vram_probe import VramProbe

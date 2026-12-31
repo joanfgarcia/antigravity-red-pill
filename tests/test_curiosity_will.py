@@ -149,26 +149,37 @@ def test_evaluate_pulse_selecting_highest_utility(mock_curiosity_env, monkeypatc
 	assert task["payload"]["category"] == "proactive_coding"
 
 
-@patch("urllib.request.urlopen")
-def test_dynamic_spark_generation(mock_urlopen, mock_curiosity_env, monkeypatch):
+def test_dynamic_spark_generation(mock_curiosity_env, monkeypatch):
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+
 	queue_manager, tmp_path = mock_curiosity_env
 	evaluator = DriveEvaluator(queue_manager)
 
-	# Mock LLM API response
-	mock_response = MagicMock()
-	mock_response.read.return_value = json.dumps(
-		{
-			"choices": [
-				{
-					"message": {
-						"content": '{"action": "autonomous_research", "objective": "Investigate CUDA optimization techniques", "tools_allowed": ["search_web"]}'
+	monkeypatch.setattr(
+		"red_pill.core.task_models.resolve_task_conduct",
+		lambda task: {"profile": "granite_4_2_8b", "temperature": 0.3, "max_tokens": 200, "thinking": "off"},
+	)
+	monkeypatch.setattr(InferenceClient, "healthz", lambda self, **kw: {"ok": True})
+	monkeypatch.setattr(
+		InferenceClient,
+		"status",
+		lambda self, **kw: {"active_model": "granite_4_2_8b", "loading": None, "active_requests": {}},
+	)
+
+	def fake_chat(self, messages, *, model, **params):
+		return InferenceResponse(
+			{
+				"choices": [
+					{
+						"message": {
+							"content": '{"action": "autonomous_research", "objective": "Investigate CUDA optimization techniques", "tools_allowed": ["search_web"]}'
+						}
 					}
-				}
-			]
-		}
-	).encode("utf-8")
-	mock_urlopen.return_value.status = 200
-	mock_urlopen.return_value.__enter__.return_value = mock_response
+				]
+			}
+		)
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
 
 	# Set curiosity ratings to make dynamic_spark highest utility
 	curiosity_file = get_state_dir() / "curiosity_ratings.json"
@@ -273,59 +284,38 @@ def test_profile_switching_isolation(mock_curiosity_env, monkeypatch):
 
 
 def test_profile_temperature_scaling(mock_curiosity_env, monkeypatch):
-	queue_manager, tmp_path = mock_curiosity_env
-	evaluator = DriveEvaluator(queue_manager)
-
-	# Verify default (balanced) temperature is 0.3
-	with patch("urllib.request.urlopen") as mock_urlopen:
-		mock_response = MagicMock()
-		mock_response.read.return_value = b'{"choices": [{"message": {"content": "{}"}}]}'
-		mock_urlopen.return_value.status = 200
-		mock_urlopen.return_value.__enter__.return_value = mock_response
-
-		evaluator._generate_dynamic_spark()
-
-		# check payload sent to urlopen
-		args, kwargs = mock_urlopen.call_args
-		req = args[0]
-		payload = json.loads(req.data.decode("utf-8"))
-		assert payload["temperature"] == 0.3
-
-	# Switch to visionary
 	from red_pill.config import get_config
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+
+	queue_manager, tmp_path = mock_curiosity_env
+	monkeypatch.setattr(
+		"red_pill.core.task_models.resolve_task_conduct",
+		lambda task: {"profile": "granite_4_2_8b", "temperature": 0.3, "max_tokens": 200, "thinking": "off"},
+	)
+	monkeypatch.setattr(InferenceClient, "healthz", lambda self, **kw: {"ok": True})
+	monkeypatch.setattr(
+		InferenceClient,
+		"status",
+		lambda self, **kw: {"active_model": "granite_4_2_8b", "loading": None, "active_requests": {}},
+	)
+	seen: list[float] = []
+
+	def fake_chat(self, messages, *, model, **params):
+		seen.append(params["temperature"])
+		return InferenceResponse({"choices": [{"message": {"content": "{}"}}]})
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
+
+	DriveEvaluator(queue_manager)._generate_dynamic_spark()
+	assert seen[-1] == 0.3
 
 	monkeypatch.setattr(get_config(), "CURIOSITY_PROFILE", "visionary")
-	evaluator = DriveEvaluator(queue_manager)
+	DriveEvaluator(queue_manager)._generate_dynamic_spark()
+	assert seen[-1] == 0.7
 
-	with patch("urllib.request.urlopen") as mock_urlopen:
-		mock_response = MagicMock()
-		mock_response.read.return_value = b'{"choices": [{"message": {"content": "{}"}}]}'
-		mock_urlopen.return_value.status = 200
-		mock_urlopen.return_value.__enter__.return_value = mock_response
-
-		evaluator._generate_dynamic_spark()
-
-		args, kwargs = mock_urlopen.call_args
-		req = args[0]
-		payload = json.loads(req.data.decode("utf-8"))
-		assert payload["temperature"] == 0.7
-
-	# Switch to sentinel
 	monkeypatch.setattr(get_config(), "CURIOSITY_PROFILE", "sentinel")
-	evaluator = DriveEvaluator(queue_manager)
-
-	with patch("urllib.request.urlopen") as mock_urlopen:
-		mock_response = MagicMock()
-		mock_response.read.return_value = b'{"choices": [{"message": {"content": "{}"}}]}'
-		mock_urlopen.return_value.status = 200
-		mock_urlopen.return_value.__enter__.return_value = mock_response
-
-		evaluator._generate_dynamic_spark()
-
-		args, kwargs = mock_urlopen.call_args
-		req = args[0]
-		payload = json.loads(req.data.decode("utf-8"))
-		assert payload["temperature"] == 0.1
+	DriveEvaluator(queue_manager)._generate_dynamic_spark()
+	assert seen[-1] == 0.1
 
 
 def test_fsrs_decay_calculation(mock_curiosity_env, monkeypatch):

@@ -444,51 +444,28 @@ class ResumableJobDriver(ABC):
 		return elapsed >= self.step_timeout_s
 
 	@staticmethod
-	def _llm_port() -> int:
-		"""Puerto del LLM local (fuente única: red_pill.core.llm_endpoint)."""
-		from red_pill.core.llm_endpoint import llm_port
-
-		return llm_port()
-
-	@staticmethod
 	def _llm_healthy() -> bool:
-		"""Health-check del LLM local: /health o /v1/models (mismo patrón que check_sip)."""
-		import urllib.error
-		import urllib.request
-
-		from red_pill.core.llm_endpoint import llm_base_url
-
-		for path in ("/health", "/v1/models"):
-			try:
-				resp = urllib.request.urlopen(f"{llm_base_url()}{path}", timeout=3)
-				if resp.status == 200:
-					return True
-			except urllib.error.HTTPError as he:
-				if he.code != 404:
-					continue  # 404 en /health → probar /v1/models
-			except Exception:
-				continue
-		return False
-
-	def _request_vram_unload(self, base_url: str) -> None:
-		"""POST /v1/unload al proxy dual-bind (fallback legado sin gpu_lease)."""
-		import urllib.request
-
+		"""Health-check del router local (/healthz) vía seam de inferencia."""
 		try:
-			request = urllib.request.Request(f"{base_url.rstrip('/')}/v1/unload", method="POST")
-			with urllib.request.urlopen(request, timeout=5) as response:
-				if response.status == 200:
-					logger.info(f"{self._LOG_TAG} VRAM liberada en el proxy dual-bind.")
-					time.sleep(2.0)
-		except Exception as e:  # noqa: BLE001 — proxy inalcanzable no debe romper el preflight
-			logger.debug(f"{self._LOG_TAG} Proxy dual-bind inalcanzable para unload: {e}")
+			from red_pill.core.inference_client import InferenceClient
+
+			InferenceClient(timeout=3).healthz(timeout=3)
+			return True
+		except Exception:
+			return False
+
+	def _request_vram_unload(self) -> None:
+		"""Unload administrativo en el router (fallback legado sin gpu_lease)."""
+		try:
+			from red_pill.core.inference_client import InferenceClient
+
+			InferenceClient(timeout=5).unload(force=True, timeout=5)
+			logger.info(f"{self._LOG_TAG} VRAM liberada vía router local.")
+			time.sleep(2.0)
+		except Exception as e:  # noqa: BLE001 — router inalcanzable no debe romper el preflight
+			logger.debug(f"{self._LOG_TAG} Router local inalcanzable para unload: {e}")
 
 	# ── lease de GPU en el router local (RFC-S04 F0) ─────────────────────
-
-	def _router_url(self) -> str:
-		from red_pill.core.local_router_gpu import router_url
-
-		return router_url()
 
 	def _gpu_lease_enter(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 		"""Adquiere/renueva el lease de GPU declarado en `preflight.gpu_lease`.
@@ -501,11 +478,10 @@ class ResumableJobDriver(ABC):
 			return None
 		from red_pill.core import local_router_gpu as gpu
 
-		base = self._router_url()
 		state: Dict[str, Any] | None = getattr(self, "_gpu_lease", None)
 		if state is not None:
 			try:
-				renewed = gpu.lease_renew(str(state["lease_id"]), base_url=base)
+				renewed = gpu.lease_renew(str(state["lease_id"]))
 				state.update({k: v for k, v in renewed.items() if k != "ok"})
 				self._gpu_lease_heartbeat_start()
 				return state
@@ -521,7 +497,7 @@ class ResumableJobDriver(ABC):
 		except (TypeError, ValueError):
 			ttl_s = None
 		try:
-			lease = gpu.lease_acquire(owner, purpose=purpose, ttl_s=ttl_s, base_url=base)
+			lease = gpu.lease_acquire(owner, purpose=purpose, ttl_s=ttl_s)
 		except gpu.GpuLeaseError as exc:
 			raise JobDeferred(f"GPU lease no disponible: {exc}") from None
 		lease["unloaded"] = False
@@ -547,7 +523,6 @@ class ResumableJobDriver(ABC):
 		self._gpu_lease_stop = ev
 		interval = max(5.0, min(20.0, float(state.get("ttl_s") or 60.0) / 3.0))
 		driver = self
-		base = self._router_url()
 
 		def _loop() -> None:
 			from red_pill.core import local_router_gpu as gpu
@@ -557,7 +532,7 @@ class ResumableJobDriver(ABC):
 				if not s or not s.get("lease_id"):
 					continue
 				try:
-					gpu.lease_renew(str(s["lease_id"]), base_url=base)
+					gpu.lease_renew(str(s["lease_id"]))
 				except gpu.GpuLeaseError as exc:
 					logger.warning(f"{driver._LOG_TAG} lease {s.get('lease_id')} no se pudo renovar: {exc}")
 
@@ -645,7 +620,7 @@ class ResumableJobDriver(ABC):
 		from red_pill.core import local_router_gpu as gpu
 
 		try:
-			resp = gpu.router_unload(str(state["lease_id"]), base_url=self._router_url())
+			resp = gpu.router_unload(str(state["lease_id"]))
 		except gpu.GpuLeaseError as exc:
 			raise JobDeferred(f"no se pudo descargar el modelo por el router: {exc}") from None
 		state["unloaded"] = True
@@ -686,7 +661,7 @@ class ResumableJobDriver(ABC):
 		from red_pill.core import local_router_gpu as gpu
 
 		try:
-			resp = gpu.lease_release(str(state["lease_id"]), base_url=self._router_url())
+			resp = gpu.lease_release(str(state["lease_id"]))
 			logger.info(
 				f"{self._LOG_TAG} lease {state['lease_id']} liberado (restored={resp.get('restored')})"
 			)

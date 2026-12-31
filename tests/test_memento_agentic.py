@@ -619,52 +619,64 @@ def test_extract_json_array():
 	assert _extract_json_array("sin array") is None
 
 
-def test_http_transport_reintenta_recortando_ante_500():
-	from unittest.mock import MagicMock, patch
+def test_http_transport_reintenta_recortando_ante_500(monkeypatch):
+	from red_pill.core.inference_client import InferenceError, InferenceResponse
+	from red_pill.memento.agentic import DEGRADED_MARKER, http_transport, runtime
 
-	from red_pill.memento.agentic import DEGRADED_MARKER, http_transport
-
+	monkeypatch.setattr("red_pill.core.task_models.resolve_task_conduct", lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"})
 	content = "x" * 5000
+	calls: list[dict] = []
+	responses = [
+		InferenceError("contexto", status=500, code="backend_unavailable", type="server_error"),
+		InferenceResponse({"choices": [{"message": {"content": '{"ok": 1}'}}]}),
+	]
 
-	def resp(status, text="{}"):
-		m = MagicMock()
-		m.status_code = status
-		m.json.return_value = {"choices": [{"message": {"content": text}}]}
-		m.raise_for_status.side_effect = None if status == 200 else __import__("requests").exceptions.HTTPError()
-		return m
+	class FakeClient:
+		def chat(self, messages, *, model, **params):
+			calls.append({"messages": messages, "model": model, **params})
+			item = responses.pop(0)
+			if isinstance(item, Exception):
+				raise item
+			return item
 
-	with patch("requests.post") as mock_post:
-		mock_post.side_effect = [resp(500), resp(200, '{"ok": 1}')]
-		out = http_transport("sys", content, 64)
-		# NB-001 F2a (D-NB-03): el recorte en fallback 500 deja marca inequívoca.
-		assert out == '{"ok": 1}' + DEGRADED_MARKER
-		# el segundo intento recortó el prompt (0.6 × 5000)
-		assert len(mock_post.call_args_list[1].kwargs["json"]["messages"][1]["content"]) < 4000
+	monkeypatch.setattr(runtime, "_client", lambda timeout=180.0: FakeClient())
+	out = http_transport("sys", content, 64)
+	# NB-001 F2a (D-NB-03): el recorte en fallback 500 deja marca inequívoca.
+	assert out == '{"ok": 1}' + DEGRADED_MARKER
+	# el segundo intento recortó el prompt (0.6 × 5000)
+	assert len(calls[1]["messages"][1]["content"]) < 4000
+	assert calls[0]["model"]
+	assert "task" not in calls[0] and "profile" not in calls[0]
 
 
-def test_http_transport_exito():
-	from unittest.mock import MagicMock, patch
+def test_http_transport_exito(monkeypatch):
+	from red_pill.core.inference_client import InferenceResponse
+	from red_pill.memento.agentic import http_transport, runtime
 
-	from red_pill.memento.agentic import http_transport
+	monkeypatch.setattr("red_pill.core.task_models.resolve_task_conduct", lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"})
+	class FakeClient:
+		def chat(self, messages, *, model, **params):
+			return InferenceResponse({"choices": [{"message": {"content": "RESULT"}}]})
 
-	m = MagicMock()
-	m.status_code = 200
-	m.json.return_value = {"choices": [{"message": {"content": "RESULT"}}]}
-	with patch("requests.post", return_value=m):
-		assert http_transport("sys", "user", 64) == "RESULT"
+	monkeypatch.setattr(runtime, "_client", lambda timeout=180.0: FakeClient())
+	assert http_transport("sys", "user", 64) == "RESULT"
 
 
 def test_engine_id_detecta_modelo_y_cachea(monkeypatch):
 	from red_pill.memento import agentic
 
-	class FakeResp:
-		def read(self):
-			return b'{"data": [{"id": "modelo-x"}], "object": "list"}'
+	calls = []
+
+	class FakeClient:
+		def models(self, *, timeout=None):
+			calls.append(timeout)
+			return {"data": [{"id": "modelo-x"}], "object": "list"}
 
 	monkeypatch.setattr(agentic.runtime, "_ENGINE_CACHE", None)
-	monkeypatch.setattr(__import__("urllib.request", fromlist=["request"]), "urlopen", lambda *a, **k: FakeResp())
+	monkeypatch.setattr(agentic.runtime, "_client", lambda timeout=3: FakeClient())
 	assert agentic.engine_id() == "modelo-x"
-	assert agentic.engine_id() == "modelo-x"  # cacheado (urlopen solo se llama 1 vez)
+	assert agentic.engine_id() == "modelo-x"  # cacheado (models solo se llama 1 vez)
+	assert len(calls) == 1
 
 
 def test_as_list_normaliza():

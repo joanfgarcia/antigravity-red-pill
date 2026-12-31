@@ -1,6 +1,5 @@
 """Coverage boost for red_pill.metabolism.doctor — synchronous health verification."""
 
-import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
@@ -183,11 +182,11 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_match(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": [{"id": "test.gguf"}]}).encode()
+		from red_pill.core.inference_client import InferenceClient
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={"active_model": "test.gguf"}),
 		):
 			result = _check_model_match()
 			assert not any(r[0] == "red" for r in result)
@@ -198,11 +197,11 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_mismatch(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": [{"id": "wrong.gguf"}]}).encode()
+		from red_pill.core.inference_client import InferenceClient
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={"active_model": "wrong.gguf"}),
 		):
 			result = _check_model_match()
 			assert any(r[0] == "red" for r in result)
@@ -213,11 +212,11 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_empty_data(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": []}).encode()
+		from red_pill.core.inference_client import InferenceClient
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={}),
 		):
 			result = _check_model_match()
 			assert any(r[0] == "yellow" for r in result)
@@ -228,9 +227,11 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_connection_error(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
+		from red_pill.core.inference_client import InferenceClient, InferenceUnavailable
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", side_effect=ConnectionError("refused")),
+			patch.object(InferenceClient, "status", side_effect=InferenceUnavailable("refused")),
 		):
 			result = _check_model_match()
 			assert any(r[0] == "yellow" for r in result)
@@ -259,12 +260,12 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_no_residente_no_es_red(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
-		"""El proxy carga on-demand: un modelo no residente no es un mismatch."""
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": [{"id": "wrong.gguf", "loaded": False}]}).encode()
+		"""El router carga on-demand: un modelo no residente no es un mismatch."""
+		from red_pill.core.inference_client import InferenceClient
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={"active_model": None}),
 		):
 			result = _check_model_match()
 			assert not any(r[0] == "red" for r in result), result
@@ -276,17 +277,12 @@ class TestCheckModelMatch:
 	@patch("red_pill.core.llama_identity.unit_main_pid", return_value=999)
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value="samantha")
 	def test_dual_bind_id_vacio_sin_residente_no_es_yellow(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
-		"""Arranque en frío: el proxy devuelve id "" y loaded false; es idle, no fallo.
+		"""Arranque en frío: el router sin modelo activo es idle, no fallo."""
+		from red_pill.core.inference_client import InferenceClient
 
-		Regresión 2026-11-23: tras reiniciar el proxy sin modelo, /v1/models responde
-		`{"id": "", "loaded": false}` y el chequeo marcaba yellow por mirar el id
-		antes que `loaded`. El estado correcto es el mismo "on-demand" de siempre.
-		"""
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": [{"id": "", "loaded": False}]}).encode()
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={"active_model": ""}),
 		):
 			result = _check_model_match()
 			assert not any(r[0] in ("yellow", "red") for r in result), result
@@ -299,11 +295,11 @@ class TestCheckModelMatch:
 	@patch("red_pill.metabolism.doctor.os.getenv", return_value=None)
 	def test_perfil_no_declarado_avisa_pero_no_acusa(self, mock_getenv, mock_main, mock_cmdline, mock_own, mock_children):
 		"""Sin MINION_PROFILE comparamos contra un default asumido: yellow, no red."""
-		mock_response = MagicMock()
-		mock_response.read.return_value = json.dumps({"data": [{"id": "wrong.gguf"}]}).encode()
+		from red_pill.core.inference_client import InferenceClient
+
 		with (
 			patch("red_pill.core.model_registry.ModelRegistry", self._registry()),
-			patch("urllib.request.urlopen", return_value=mock_response),
+			patch.object(InferenceClient, "status", return_value={"active_model": "wrong.gguf"}),
 		):
 			result = _check_model_match()
 			assert not any(r[0] == "red" for r in result), result

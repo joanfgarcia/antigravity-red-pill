@@ -42,7 +42,6 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from red_pill.core.llm_endpoint import llm_chat_url  # noqa: E402
 from red_pill.inference.runtime_server import RuntimeServer  # noqa: E402
 from red_pill.memento.agentic.prompts import render as prender  # noqa: E402
 from red_pill.memento.agentic.prompts import render as render_prompt  # noqa: E402
@@ -181,8 +180,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 		# medición de VRAM incluye pesos ajenos (5,1 GB en vez de ~2,9) y el
 		# speedup se mide con la GPU ya ocupada.
 		try:
-			base = llm_chat_url().split("/v1/")[0]
-			requests.post(f"{base}/v1/unload", timeout=20)
+			from red_pill.core.inference_client import InferenceClient
+
+			InferenceClient(timeout=20).unload(force=True, timeout=20)
 			time.sleep(2)
 		except Exception as e:
 			print(f"[calibración] aviso: no se pudo descargar el daemon: {e}")

@@ -154,8 +154,6 @@ class RedPillConfig(BaseSettings):
 	# -----------------------------------------------------------------------
 	# LLM INFERENCE
 	# -----------------------------------------------------------------------
-	MLX_LM_URL: str = "http://127.0.0.1:8760/v1/chat/completions"
-	DUAL_BIND_PROXY_URL: str = "http://127.0.0.1:8760"  # Base URL of the dual-bind proxy (VRAM unload endpoint)
 	LOCAL_ROUTER_URL: str = "http://127.0.0.1:8780"  # Router local S-06/S-04: árbitro del lease de GPU y swap de modelos
 	LLM_GENERATE_TIMEOUT: int = 600  # Cota por llamada generate() al LLM local — un proxy mudo no puede congelar el sueño
 

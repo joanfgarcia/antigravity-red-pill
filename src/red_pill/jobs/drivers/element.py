@@ -94,9 +94,7 @@ class ElementJobDriver(ResumableJobDriver):
 		if state is not None:
 			self._gpu_admission_and_unload(payload, state)
 		elif pre.get("vram_unload"):
-			import red_pill.config as cfg
-
-			self._request_vram_unload(str(cfg.DUAL_BIND_PROXY_URL))
+			self._request_vram_unload()
 
 		if pre.get("llm_required") and not self._llm_healthy():
 			raise JobDeferred("LLM local no responde — se difiere hasta que la GPU/LLM se libere")
@@ -114,22 +112,24 @@ class ElementJobDriver(ResumableJobDriver):
 
 	@staticmethod
 	def _model_resident_on_gpu(payload: Dict[str, Any]) -> bool:
-		"""True si el daemon sirve ya el modelo del recipe en GPU (cero VRAM extra)."""
+		"""True si el router sirve ya el modelo del recipe residente (cero VRAM extra)."""
 		llm = payload.get("llm") or {}
 		model = str(llm.get("model") or "").strip()
 		if not model:
 			return False
-		import json as _json
-		import urllib.request
-
-		from red_pill.core.llm_endpoint import llm_base_url
-
 		try:
-			with urllib.request.urlopen(f"{llm_base_url()}/status", timeout=3) as resp:
-				data = _json.loads(resp.read().decode("utf-8"))
+			from red_pill.core.inference_client import InferenceClient
+
+			data = InferenceClient(timeout=3).status(timeout=3)
 		except Exception:
 			return False
-		return str(data.get("loaded_profile") or "") == model and str(data.get("mode") or "") == "gpu"
+		loaded = str(data.get("loaded_profile") or data.get("active_model") or "")
+		if loaded != model:
+			return False
+		if data.get("loading"):
+			return False
+		mode = str(data.get("mode") or "").strip()
+		return mode in ("", "gpu")
 
 	# ── Inicialización: origen de los elementos ────────────────────────────
 

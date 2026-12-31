@@ -38,9 +38,7 @@ def test_distill_engram_error_path():
 
 def test_synthesize_hub_error_path():
 	"""Test fallback on synthesis failure."""
-	mock_opener = MagicMock()
-	mock_opener.open.side_effect = Exception("LLM Down")
-	with patch("red_pill.metabolism.distiller.urllib.request.build_opener", return_value=mock_opener):
+	with patch("red_pill.core.inference_client.InferenceClient.chat", side_effect=Exception("LLM Down")):
 		result = synthesize_hub(["summary 1", "summary 2"])
 		assert "Aggregated Memory Sequence" in result
 

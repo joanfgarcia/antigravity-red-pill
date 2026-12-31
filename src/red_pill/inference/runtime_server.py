@@ -305,24 +305,19 @@ class RuntimeServer:
 			raise RuntimeServerError(f"VRAM insuficiente para '{self.profile_name}': {free_mb} MB libres < {required_mb} MB requeridos{hint}")
 
 	def _request_daemon_unload(self) -> bool:
-		"""Evict del modelo residente vía proxy dual-bind (/v1/unload, patrón script_job).
+		"""Evict del modelo residente vía router (/admin/unload).
 
-		Sin degradación: el daemon recarga bajo demanda después. Proxy
+		Sin degradación: el router recarga bajo demanda después. Router
 		inalcanzable o fallo → False (el gate decide con la medida fresca).
 		"""
 		try:
-			import red_pill.config as cfg
+			from red_pill.core.inference_client import InferenceClient
 
-			base = str(getattr(cfg, "DUAL_BIND_PROXY_URL", "") or "")
-			if not base:
-				return False
-			req = urllib.request.Request(f"{base.rstrip('/')}/v1/unload", method="POST")
-			with urllib.request.urlopen(req, timeout=5) as resp:
-				if resp.status == 200:
-					time.sleep(2.0)  # el driver CUDA no devuelve la memoria al instante
-					return True
+			InferenceClient(timeout=5).unload(force=True, timeout=5)
+			time.sleep(2.0)  # el driver CUDA no devuelve la memoria al instante
+			return True
 		except Exception as e:
-			logger.debug(f"[RUNTIME_SERVER] unload del daemon no disponible: {e}")
+			logger.debug(f"[RUNTIME_SERVER] unload vía router no disponible: {e}")
 		return False
 
 	def wait_ready(self, timeout: Optional[float] = None) -> None:

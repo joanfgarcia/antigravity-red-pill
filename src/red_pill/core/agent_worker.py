@@ -907,8 +907,6 @@ class IDEWorker:
 				self._restart_samantha_worker()
 			elif not self._samantha_worker.is_healthy():
 				logger.error(f"[Watchdog] SamanthaWorker hung (task: {self._samantha_worker._current_task_id}) — killing")
-				# Kill ephemeral process if running
-				self._samantha_worker.force_kill_ephemeral()
 				# Mark current task as frustrated
 				if self._samantha_worker._current_task_id:
 					try:

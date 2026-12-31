@@ -268,6 +268,8 @@ def _is_llm_connection_error(exc: Exception) -> bool:
 		"ReadTimeout",
 		"ConnectTimeout",
 		"Timeout",
+		"InferenceUnavailable",
+		"InferenceTimeout",
 	):
 		return True
 	if "Connection refused" in msg or "Failed to establish a new connection" in msg or "Connection aborted" in msg:
@@ -288,6 +290,10 @@ def _is_llm_connection_error(exc: Exception) -> bool:
 	# marcados `success`. Es entorno, no la sesión: se difiere.
 	response = getattr(exc, "response", None)
 	if getattr(response, "status_code", None) == 503:
+		return True
+	if getattr(exc, "status", None) in (502, 503, 504):
+		return True
+	if getattr(exc, "code", "") in ("unavailable", "timeout", "model_busy", "lease_held", "placement_unavailable", "load_timeout"):
 		return True
 	if "service unavailable" in low:
 		return True
