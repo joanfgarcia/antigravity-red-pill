@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/opt/llama.cpp-puli/build/bin/llama-server -m %h/.local/share/red-pill/models/granite-4.2-8b-Q4_K_M.gguf --alias granite_4_2_8b --host 127.0.0.1 --port 8760 -c 8192 -ngl 99 -np 1 --jinja -fa on -b 512 -ub 128
+ExecStart=%h/opt/llama.cpp-puli/build/bin/llama-server -m %h/.local/share/red-pill/models/granite-4.2-8b-Q4_K_M.gguf --alias granite_4_2_8b --host 127.0.0.1 --port 8760 -c 16384 -ngl 99 -np 1 --jinja -fa on -b 512 -ub 128
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=30
