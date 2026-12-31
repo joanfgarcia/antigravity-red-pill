@@ -148,6 +148,12 @@ class SessionNotFound(RouterError):
 	type = "invalid_request_error"
 
 
+class ClassifyTimeout(RouterError):
+	status = 504
+	code = "classify_timeout"
+	type = "server_error"
+
+
 def error_response(exc: RouterError) -> JSONResponse:
 	return JSONResponse(
 		{"error": {"message": exc.message, "type": exc.type, "code": exc.code}},
@@ -187,6 +193,157 @@ class ModelSpec:
 
 
 @dataclass(frozen=True)
+class ClassifierSpec:
+	"""Adaptador de capacidad `classify` (D-09)."""
+
+	id: str
+	adapter: str = "laya"
+	unit: str = ""
+	socket: str = ""
+	timeout_ms: int = 5000
+	model_name: str = ""
+
+
+class ClassifyAdapterError(RuntimeError):
+	"""Fallo del adaptador de clasificación (señalado como 502)."""
+
+
+class ClassifyTimeoutError(RuntimeError):
+	"""Timeout del adaptador de clasificación (señalado como 504)."""
+
+
+def default_laya_socket() -> str:
+	env = os.getenv("LAYA_TAG_SOCK")
+	if env:
+		return env
+	base = os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+	return str(Path(base) / "red-pill" / "laya_tag.sock")
+
+
+class ClassifierAdapter:
+	"""Interfaz mínima de un adaptador de clasificación sustituible."""
+
+	name = "base"
+
+	async def ready(self, spec: ClassifierSpec, timeout_s: float) -> bool:
+		return True
+
+	async def classify(
+		self,
+		spec: ClassifierSpec,
+		value: Any,
+		labels: list[str] | None,
+		schema: dict[str, Any] | None,
+		timeout_s: float,
+	) -> dict[str, Any]:
+		raise NotImplementedError
+
+
+class LayaClassifierAdapter(ClassifierAdapter):
+	"""Adaptador CPU de Laya detrás de `POST /v1/classify` (sidecar UDS NDJSON)."""
+
+	name = "laya"
+
+	async def _request(self, spec: ClassifierSpec, payload: dict[str, Any], timeout_s: float) -> dict[str, Any]:
+		path = spec.socket or default_laya_socket()
+		budget = max(0.01, float(timeout_s))
+		try:
+			reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path), timeout=budget)
+		except asyncio.TimeoutError:
+			raise ClassifyTimeoutError("socket connect timeout") from None
+		except OSError as exc:
+			raise ClassifyAdapterError(f"sidecar-down: {exc}") from None
+		try:
+			writer.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+			await asyncio.wait_for(writer.drain(), timeout=budget)
+			line = await asyncio.wait_for(reader.readline(), timeout=budget)
+		except asyncio.TimeoutError:
+			raise ClassifyTimeoutError("sidecar response timeout") from None
+		except OSError as exc:
+			raise ClassifyAdapterError(f"sidecar-down: {exc}") from None
+		finally:
+			try:
+				writer.close()
+				with contextlib.suppress(Exception):
+					await writer.wait_closed()
+			except Exception:  # noqa: BLE001
+				pass
+		if not line.strip():
+			raise ClassifyAdapterError("empty-response")
+		try:
+			resp = json.loads(line.decode("utf-8"))
+		except Exception as exc:  # noqa: BLE001
+			raise ClassifyAdapterError(f"bad-response: {type(exc).__name__}") from None
+		if not isinstance(resp, dict):
+			raise ClassifyAdapterError("bad-response: no es objeto")
+		return resp
+
+	async def ready(self, spec: ClassifierSpec, timeout_s: float) -> bool:
+		try:
+			resp = await self._request(spec, {"id": "probe", "ping": True}, timeout_s)
+		except Exception:  # noqa: BLE001
+			return False
+		return bool(resp.get("ok"))
+
+	@staticmethod
+	def _map_one(resp: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+		if not resp.get("ok"):
+			raise ClassifyAdapterError(str(resp.get("error") or "sidecar-error")[:200])
+		emo = resp.get("emotion") if isinstance(resp.get("emotion"), dict) else {}
+		thm = resp.get("theme") if isinstance(resp.get("theme"), dict) else {}
+		emo_label = str(emo.get("label") or "?")
+		thm_label = str(thm.get("label") or "?")
+		try:
+			emo_conf = float(emo.get("confidence") or 0.0)
+		except (TypeError, ValueError):
+			emo_conf = 0.0
+		try:
+			thm_conf = float(thm.get("confidence") or 0.0)
+		except (TypeError, ValueError):
+			thm_conf = 0.0
+		result = {
+			"emotion": {"label": emo_label, "confidence": round(emo_conf, 3)},
+			"theme": {"label": thm_label, "confidence": round(thm_conf, 3)},
+			"confidence": resp.get("confidence"),
+			"low_confidence": bool(resp.get("low_confidence")),
+		}
+		labels_out = [
+			{"label": f"emotion:{emo_label}", "score": round(emo_conf, 3)},
+			{"label": f"theme:{thm_label}", "score": round(thm_conf, 3)},
+		]
+		return result, labels_out
+
+	async def classify(
+		self,
+		spec: ClassifierSpec,
+		value: Any,
+		labels: list[str] | None,
+		schema: dict[str, Any] | None,
+		timeout_s: float,
+	) -> dict[str, Any]:
+		items = value if isinstance(value, list) else [value]
+		results: list[dict[str, Any]] = []
+		label_sets: list[list[dict[str, Any]]] = []
+		lat_s: list[Any] = []
+		for item in items:
+			resp = await self._request(spec, {"id": "classify", "text": str(item)}, timeout_s)
+			result, labels_out = self._map_one(resp)
+			results.append(result)
+			label_sets.append(labels_out)
+			lat_s.append(resp.get("lat_s"))
+		payload: dict[str, Any] = {
+			"result": results if isinstance(value, list) else results[0],
+			"labels": label_sets if isinstance(value, list) else label_sets[0],
+			"metadata": {"adapter": "laya", "engine": "laya-multilingual", "lat_s": lat_s if isinstance(value, list) else lat_s[0]},
+		}
+		if labels is not None:
+			payload["metadata"]["requested_labels"] = list(labels)
+		if schema is not None:
+			payload["metadata"]["requested_schema"] = True
+		return payload
+
+
+@dataclass(frozen=True)
 class RouterConfig:
 	host: str
 	port: int
@@ -206,6 +363,7 @@ class RouterConfig:
 	freeze_multi_session: bool = True
 	freeze_save_on_turn: bool = False
 	freeze_queue_timeout_s: float = 0.0
+	classifiers: dict[str, ClassifierSpec] = field(default_factory=dict)
 
 
 def load_config(path: Path) -> RouterConfig:
@@ -292,6 +450,29 @@ def load_config(path: Path) -> RouterConfig:
 	freeze_key_file_raw = freeze_raw.get("key_file")
 	freeze_key_file = str(Path(os.path.expanduser(str(freeze_key_file_raw)))) if freeze_key_file_raw else ""
 
+	classifiers_raw = raw.get("classifiers") or {}
+	if not isinstance(classifiers_raw, dict):
+		raise SystemExit(f"{path}: `classifiers` debe ser un objeto")
+	classifiers: dict[str, ClassifierSpec] = {}
+	for cid, item in classifiers_raw.items():
+		if not isinstance(item, dict):
+			raise SystemExit(f"{path}: classifier {cid} inválido")
+		raw_timeout = item.get("timeout_ms")
+		try:
+			ctimeout = 5000 if raw_timeout is None else int(raw_timeout)
+		except (TypeError, ValueError):
+			raise SystemExit(f"{path}: classifier {cid}: timeout_ms debe ser entero") from None
+		if ctimeout <= 0:
+			raise SystemExit(f"{path}: classifier {cid}: timeout_ms debe ser > 0")
+		classifiers[str(cid)] = ClassifierSpec(
+			id=str(cid),
+			adapter=str(item.get("adapter") or "laya"),
+			unit=str(item.get("unit") or ""),
+			socket=str(item.get("socket") or ""),
+			timeout_ms=ctimeout,
+			model_name=str(item.get("model_name") or cid),
+		)
+
 	return RouterConfig(
 		host=host,
 		port=port,
@@ -311,6 +492,7 @@ def load_config(path: Path) -> RouterConfig:
 		freeze_multi_session=bool(freeze_multi_session),
 		freeze_save_on_turn=freeze_save_on_turn,
 		freeze_queue_timeout_s=freeze_queue_timeout_s,
+		classifiers=classifiers,
 	)
 
 
@@ -424,8 +606,16 @@ class LocalRouter:
 		unit_state: UnitStateFn | None = None,
 		journal_path: Path | None = None,
 		now: Callable[[], float] | None = None,
+		classify_adapters: dict[str, ClassifierAdapter] | None = None,
 	):
 		self.cfg = cfg
+		self._classify_adapters: dict[str, ClassifierAdapter] = {"laya": LayaClassifierAdapter()}
+		if classify_adapters:
+			self._classify_adapters.update(classify_adapters)
+		self._classifier_metrics: dict[str, dict[str, Any]] = {
+			cid: {"requests": 0, "errors": 0, "last_latency_ms": None, "last_status": None}
+			for cid in cfg.classifiers
+		}
 		self._systemctl = systemctl or systemctl_user
 		self._health_override = health
 		self._client = client
@@ -1756,7 +1946,134 @@ class LocalRouter:
 				"queue": self._queue_public(),
 				"last_admission": self._last_admission,
 			},
+			"classifiers": self._classifiers_public(),
 		}
+
+	def _classifiers_public(self) -> dict[str, Any]:
+		out: dict[str, Any] = {}
+		for cid, spec in self.cfg.classifiers.items():
+			metrics = self._classifier_metrics.setdefault(
+				cid, {"requests": 0, "errors": 0, "last_latency_ms": None, "last_status": None}
+			)
+			out[cid] = {
+				"adapter": spec.adapter,
+				"unit": spec.unit or None,
+				"unit_state": self._unit_state(spec.unit) if spec.unit else None,
+				"timeout_ms": spec.timeout_ms,
+				"requests": metrics["requests"],
+				"errors": metrics["errors"],
+				"last_latency_ms": metrics["last_latency_ms"],
+				"last_status": metrics["last_status"],
+			}
+		return out
+
+	# ── clasificación (D-09) ────────────────────────────────────────────
+
+	CLASSIFY_ALLOWED_FIELDS = frozenset({"model", "input", "labels", "schema", "timeout_ms"})
+
+	def _classifier_adapter(self, spec: ClassifierSpec) -> ClassifierAdapter:
+		adapter = self._classify_adapters.get(spec.id) or self._classify_adapters.get(spec.adapter)
+		if adapter is None:
+			raise BackendUnavailable(f"adaptador de clasificación desconocido: {spec.adapter}")
+		return adapter
+
+	async def _ensure_classifier_ready(self, spec: ClassifierSpec, adapter: ClassifierAdapter, budget_s: float) -> None:
+		loop = asyncio.get_running_loop()
+		deadline = loop.time() + max(0.0, budget_s)
+		if spec.unit and self._unit_state(spec.unit) != "active":
+			await asyncio.to_thread(self._systemctl, "start", spec.unit)
+		while True:
+			remaining = deadline - loop.time()
+			if remaining <= 0:
+				raise ClassifyTimeout(f"classifier {spec.id} no listo en {budget_s:.2f}s")
+			try:
+				ok = await asyncio.wait_for(adapter.ready(spec, remaining), timeout=remaining)
+			except asyncio.TimeoutError:
+				raise ClassifyTimeout(f"classifier {spec.id} no listo en {budget_s:.2f}s") from None
+			if ok:
+				return
+			if not spec.unit:
+				raise BackendUnavailable(f"classifier {spec.id} no disponible")
+			remaining = deadline - loop.time()
+			if remaining <= 0:
+				raise ClassifyTimeout(f"classifier {spec.id} no listo en {budget_s:.2f}s")
+			await asyncio.sleep(min(0.25, remaining))
+
+	async def classify(self, body: dict[str, Any]) -> dict[str, Any]:
+		unknown = set(body) - self.CLASSIFY_ALLOWED_FIELDS
+		if unknown:
+			raise InvalidRequest(f"campos no permitidos en classify: {', '.join(sorted(unknown))}")
+		model_id = body.get("model")
+		if not isinstance(model_id, str) or not model_id.strip():
+			raise InvalidRequest('classify requiere {"model": "<id>"}')
+		value = body.get("input")
+		if isinstance(value, str):
+			if not value.strip():
+				raise InvalidRequest("input no puede estar vacío")
+		elif isinstance(value, list):
+			if not value or any(not isinstance(item, str) for item in value):
+				raise InvalidRequest("input lista debe contener textos no vacíos")
+		else:
+			raise InvalidRequest("input debe ser texto o lista")
+		labels = body.get("labels")
+		if labels is not None and (
+			not isinstance(labels, list) or not labels or any(not isinstance(lb, str) or not lb for lb in labels)
+		):
+			raise InvalidRequest("labels debe ser lista no vacía de textos")
+		schema = body.get("schema")
+		if schema is not None and not isinstance(schema, dict):
+			raise InvalidRequest("schema debe ser objeto")
+		timeout_ms = body.get("timeout_ms")
+		if timeout_ms is not None:
+			if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms <= 0:
+				raise InvalidRequest("timeout_ms debe ser entero > 0")
+		spec = self.cfg.classifiers.get(model_id)
+		if spec is None:
+			raise UnknownModel(f"modelo de clasificación desconocido: {model_id}")
+		metrics = self._classifier_metrics.setdefault(
+			spec.id, {"requests": 0, "errors": 0, "last_latency_ms": None, "last_status": None}
+		)
+		metrics["requests"] += 1
+		effective_ms = int(timeout_ms or spec.timeout_ms)
+		budget_s = effective_ms / 1000.0
+		t0 = time.monotonic()
+		try:
+			adapter = self._classifier_adapter(spec)
+			await self._ensure_classifier_ready(spec, adapter, budget_s)
+			remaining = budget_s - (time.monotonic() - t0)
+			if remaining <= 0:
+				raise ClassifyTimeout(f"classifier {spec.id} agotó {effective_ms} ms")
+			try:
+				out = await asyncio.wait_for(
+					adapter.classify(spec, value, labels, schema, remaining),
+					timeout=remaining,
+				)
+			except asyncio.TimeoutError:
+				raise ClassifyTimeout(f"classifier {spec.id} agotó {effective_ms} ms") from None
+			except ClassifyTimeoutError as exc:
+				raise ClassifyTimeout(f"classifier {spec.id}: {exc}") from None
+			except ClassifyAdapterError as exc:
+				raise BackendUnavailable(f"classifier {spec.id}: {exc}") from None
+			if not isinstance(out, dict) or "result" not in out:
+				raise BackendUnavailable(f"classifier {spec.id}: respuesta de adaptador inválida")
+		except RouterError:
+			metrics["errors"] += 1
+			metrics["last_status"] = "error"
+			metrics["last_latency_ms"] = int((time.monotonic() - t0) * 1000)
+			raise
+		latency_ms = int((time.monotonic() - t0) * 1000)
+		metrics["last_latency_ms"] = latency_ms
+		metrics["last_status"] = "ok"
+		payload: dict[str, Any] = {
+			"model": spec.id,
+			"latency_ms": latency_ms,
+			"result": out.get("result"),
+		}
+		if out.get("labels") is not None:
+			payload["labels"] = out.get("labels")
+		if out.get("metadata") is not None:
+			payload["metadata"] = out.get("metadata")
+		return payload
 
 	# ── ciclo de vida de los modelos ────────────────────────────────────
 
@@ -2070,6 +2387,7 @@ def build_app(
 	unit_state: UnitStateFn | None = None,
 	journal_path: Path | None = None,
 	now: Callable[[], float] | None = None,
+	classify_adapters: dict[str, ClassifierAdapter] | None = None,
 ) -> Starlette:
 	router = LocalRouter(
 		cfg,
@@ -2080,6 +2398,7 @@ def build_app(
 		unit_state=unit_state,
 		journal_path=journal_path,
 		now=now,
+		classify_adapters=classify_adapters,
 	)
 	owns_client = client is None
 
@@ -2282,6 +2601,22 @@ def build_app(
 			LOG.exception("fallo inesperado en /v1/chat/completions")
 			return error_response(RouterError(f"fallo interno: {exc}"))
 
+	async def classify(request: Request) -> Response:
+		try:
+			body = await request.json()
+		except Exception:  # noqa: BLE001
+			return error_response(InvalidRequest("el body no es JSON"))
+		if not isinstance(body, dict):
+			return error_response(InvalidRequest("el body debe ser un objeto JSON"))
+		try:
+			return JSONResponse(await router.classify(body))
+		except RouterError as exc:
+			LOG.info("classify %s -> %d %s", body.get("model"), exc.status, exc.code)
+			return error_response(exc)
+		except Exception as exc:  # noqa: BLE001
+			LOG.exception("fallo inesperado en /v1/classify")
+			return error_response(RouterError(f"fallo interno: {exc}"))
+
 	@contextlib.asynccontextmanager
 	async def lifespan(_app: Starlette):
 		if router._client is None:
@@ -2326,6 +2661,7 @@ def build_app(
 			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/admin/load", admin_load, methods=["POST"]),
 			Route("/v1/chat/completions", chat, methods=["POST"]),
+			Route("/v1/classify", classify, methods=["POST"]),
 		],
 		lifespan=lifespan,
 	)

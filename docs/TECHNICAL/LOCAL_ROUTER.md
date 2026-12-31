@@ -30,7 +30,7 @@ OpenCode / Pi
 - El router no arranca nada al inicio: adopta el modelo que ya esté escuchando.
 - `GET /v1/models` publica el catálogo; `GET /status` el modelo activo.
 
-## Cliente red-pill (RFC-INFER-001 R2/R3)
+## Cliente red-pill (RFC-INFER-001 R2/R3/R4)
 
 Los módulos de dominio de red-pill **no** abren endpoints de motores: hablan el
 contrato del router por el seam `red_pill.core.inference_client` (UDS por
@@ -53,6 +53,50 @@ defecto (`ProviderRegistry` key `router`, con alias de compatibilidad `sip`):
 existe el HTTP/UDS crudo al daemon SIP ni `LlamaCppInferenceProvider`/
 `local_gguf` en el runtime; `utils/sip.py` queda solo como adaptador de
 entrada legacy que proxya al router.
+
+Desde R4 el etiquetado de turnos (`core/realtime_tag.py`) ya no abre el socket
+de Laya: llama `InferenceClient.classify` (`POST /v1/classify`) con el
+`model_id` de clasificador configurado por red-pill
+(`MEMENTO_REALTIME_TAG_MODEL`, default `laya-multilingual`) y conserva
+`tag_status=ok|degraded|failed` y timeout explícito. La guardia de endpoints
+prohíbe `laya_tag.sock`/`LAYA_TAG_SOCKET` en el runtime de red-pill.
+
+Las métricas locales `task → model_id` (llamadas, errores, latencia total y
+última) se agregan en `core/inference_metrics.py` y persisten en
+`$XDG_DATA_HOME/red-pill/inference_metrics.json` (override
+`REDPILL_INFERENCE_METRICS_FILE`); las escribe cada `task_chat`/`task_generate`
+y el `classify` del tag. El router nunca recibe nombres de tarea (D-06).
+
+### Clasificación genérica (`POST /v1/classify`, D-09)
+
+El router expone una capacidad `classify` independiente del modelo que la
+implemente. Petición: `{model, input, labels?, schema?, timeout_ms?}` (campos
+desconocidos → `400 invalid_request`). Respuesta estable:
+`{model, latency_ms, result, labels?, metadata?}`; errores con el envelope
+habitual (`unknown_model`, `invalid_request`, `backend_unavailable`,
+`504 classify_timeout`).
+
+El adaptador se declara en la config del router (`classifiers`), con su unidad
+systemd y socket; el router la arranca si está inactiva y espera a que el
+adaptador responda (`ready`) dentro del timeout:
+
+```json
+"classifiers": {
+  "laya-multilingual": {
+    "adapter": "laya",
+    "unit": "redpill-laya-tag.service",
+    "timeout_ms": 5000
+  }
+}
+```
+
+`adapter: "laya"` usa el sidecar CPU existente (`scripts/laya_tag_server.py`,
+UDS `LAYA_TAG_SOCK` o `$XDG_RUNTIME_DIR/red-pill/laya_tag.sock`, nunca conocido
+por red-pill) y traduce su respuesta a `result.emotion/theme/confidence/
+low_confidence` + `labels` + `metadata`. Sustituir el adaptador por otro que
+cumpla el mismo contrato no cambia a red-pill. `GET /status` publica
+`classifiers` con estado de unidad, peticiones, errores y última latencia; el
+registro por `model_id` cubre la atribución del lado router (F1 #5).
 
 ## Ficheros
 

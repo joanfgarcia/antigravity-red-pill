@@ -877,7 +877,9 @@ class RedPillConfig(BaseSettings):
 	# (N turnos × timeout) para no retener el worker oneshot. Agotado → los
 	# turnos siguientes quedan sin tag (ausencia de dato, señalizada en log).
 	MEMENTO_REALTIME_TAG_BUDGET_S: float = 20.0
-	LAYA_TAG_SOCKET: str = ""  # vacío → $XDG_RUNTIME_DIR/red-pill/laya_tag.sock
+	# model_id del clasificador en el router (D-08/D-09): red-pill lo elige y
+	# habla `POST /v1/classify`; no conoce ni arranca el socket del adaptador.
+	MEMENTO_REALTIME_TAG_MODEL: str = "laya-multilingual"
 	MEMENTO_FRAGMENT_OVERLAP_MESSAGES: int = 2  # solape de turnos entre fragmentos del distill
 	# Presupuesto de contexto por fragmento de distill. 2026-09-15: se destila con
 	# granite (n_ctx 10240), no con aya (32K) — 12000 chars apretaba; 8000 chars

@@ -17,8 +17,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = ROOT / "src" / "red_pill"
 
-FORBIDDEN_NAMES = frozenset({"MLX_LM_URL", "DUAL_BIND_PROXY_URL"})
-FORBIDDEN_STRINGS = ("MLX_LM_URL", "DUAL_BIND_PROXY_URL", "core.llm_endpoint", "127.0.0.1:8760", ":8760")
+FORBIDDEN_NAMES = frozenset({"MLX_LM_URL", "DUAL_BIND_PROXY_URL", "LAYA_TAG_SOCKET"})
+FORBIDDEN_STRINGS = (
+	"MLX_LM_URL",
+	"DUAL_BIND_PROXY_URL",
+	"core.llm_endpoint",
+	"127.0.0.1:8760",
+	":8760",
+	"laya_tag.sock",
+	"LAYA_TAG_SOCKET",
+	"LAYA_TAG_SOCK",
+)
 FORBIDDEN_INT_PORTS = frozenset({8760})
 SIP_SOCKET_NAME = "SIP_SOCKET_PATH"
 

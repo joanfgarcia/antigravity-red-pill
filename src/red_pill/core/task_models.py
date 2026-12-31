@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any, Iterable
 
 from red_pill.core.inference_client import InferenceClient, InferenceError, InferenceResponse
+from red_pill.core.inference_metrics import record_call
 from red_pill.core.model_runtime import ModelRuntimeConfigError, resolve_task_conduct
 
 logger = logging.getLogger(__name__)
@@ -195,15 +197,22 @@ def task_chat(
 		if value is not None and key not in params:
 			call[key] = value
 	call.update(params)
-	return client.chat(
-		messages,
-		model=chosen,
-		placement=placement,
-		timeout=timeout,
-		session_id=session_id,
-		continuity=continuity,
-		**call,
-	)
+	t0 = time.monotonic()
+	try:
+		response = client.chat(
+			messages,
+			model=chosen,
+			placement=placement,
+			timeout=timeout,
+			session_id=session_id,
+			continuity=continuity,
+			**call,
+		)
+	except Exception as exc:
+		record_call(task_id, chosen, (time.monotonic() - t0) * 1000.0, error=str(getattr(exc, "code", "") or type(exc).__name__))
+		raise
+	record_call(task_id, chosen, (time.monotonic() - t0) * 1000.0)
+	return response
 
 
 def task_generate(

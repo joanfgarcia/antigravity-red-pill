@@ -1,118 +1,57 @@
-"""RFC-004 P2 — tests del cliente de etiquetado (sin torch, sin Qdrant real).
+"""RFC-004 P2 + RFC-INFER-001 R4 — cliente de etiquetado sobre router.
 
-Usa el servidor real (`scripts/laya_tag_server.py`) en un hilo con un agente
-falso: así se valida de paso que cliente y servidor hablan el mismo protocolo.
+`realtime_tag` ya no conoce ni habla el socket UDS de Laya: consume
+`InferenceClient.classify` (`POST /v1/classify`). El protocolo real del sidecar
+se prueba en `tests/test_laya_tag_server.py`; aquí se fija el contrato del
+consumidor: `tag_status=ok|degraded|failed`, timeout y fail-visible.
 """
 
 from __future__ import annotations
 
-import asyncio
-import importlib.util
-import socket
-import threading
 import time
-from pathlib import Path
 
 import red_pill.config as cfg
 from red_pill.core import realtime_tag
+from red_pill.core.inference_client import InferenceError, InferenceResponse
 
-SERVER_PY = Path(__file__).resolve().parents[1] / "scripts" / "laya_tag_server.py"
 CANNED = {
-	"answers": {
-		"emotion": {"choice": "calm", "answer_confidence": 0.91},
-		"theme": {"choice": "work", "answer_confidence": 0.8},
-	}
+	"emotion": {"label": "calm", "confidence": 0.91},
+	"theme": {"label": "work", "confidence": 0.8},
+	"confidence": 0.8,
+	"low_confidence": False,
 }
 LOWCONF = {
-	"answers": {
-		"emotion": {"choice": "neutral", "answer_confidence": 0.3},
-		"theme": {"choice": "other", "answer_confidence": 0.9},
-	}
+	"emotion": {"label": "neutral", "confidence": 0.3},
+	"theme": {"label": "other", "confidence": 0.9},
+	"confidence": 0.3,
+	"low_confidence": True,
 }
 
 
-def _load_server():
-	spec = importlib.util.spec_from_file_location("laya_tag_server_p2", SERVER_PY)
-	mod = importlib.util.module_from_spec(spec)
-	assert spec and spec.loader
-	spec.loader.exec_module(mod)
-	return mod
-
-
-class _FakeAgent:
-	def __init__(self, result):
-		self.result = result
-
-	def predict(self, text, questions):
-		return self.result
-
-
-SERVER_TIMEOUT = 10.0
-
-
-def _wait_ready(sock: str, timeout: float = 10.0) -> None:
-	"""Espera a que el sidecar ACEPTE conexiones (no basta con que exista el fichero):
-	elimina la carrera del runner entre `start_unix_server` y el primer `connect`."""
-	deadline = time.time() + timeout
-	while time.time() < deadline:
-		probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-		probe.settimeout(0.2)
-		try:
-			probe.connect(sock)
-			return
-		except OSError:
-			time.sleep(0.01)
-		finally:
-			probe.close()
-	raise AssertionError(f"sidecar no aceptó conexiones en {sock}")
-
-
-class _ServerThread:
-	"""Servidor UDS real en un hilo con su propio event loop."""
-
-	def __init__(self, sock: str, result: dict):
-		self.sock = sock
-		self.result = result
-
-	def __enter__(self):
-		mod = _load_server()
-		ready = threading.Event()
-
-		def _run():
-			loop = asyncio.new_event_loop()
-			asyncio.set_event_loop(loop)
-			self.loop = loop
-			srv = mod.TagServer(_FakeAgent(self.result), self.sock)
-			self._task = loop.create_task(srv.serve())
-			loop.call_soon(ready.set)
-
-			async def _wait():
-				try:
-					await self._task
-				except asyncio.CancelledError:
-					pass
-
-			try:
-				loop.run_until_complete(_wait())
-			finally:
-				loop.close()
-
-		self.t = threading.Thread(target=_run, daemon=True)
-		self.t.start()
-		_wait_ready(self.sock)
-		return self
-
-	def __exit__(self, *a):
-		self.loop.call_soon_threadsafe(self._task.cancel)
-		self.t.join(3)
-
-
-def _set_enabled(monkeypatch, enabled=True, sock=None, timeout=None):
+def _set_enabled(monkeypatch, enabled=True, timeout=None):
 	monkeypatch.setattr(cfg, "MEMENTO_REALTIME_TAG_ENABLED", enabled)
-	if sock is not None:
-		monkeypatch.setattr(cfg, "LAYA_TAG_SOCKET", sock)
 	if timeout is not None:
 		monkeypatch.setattr(cfg, "MEMENTO_REALTIME_TAG_TIMEOUT_S", timeout)
+
+
+def _fake_classify(monkeypatch, *, result=None, error: Exception | None = None):
+	seen: dict = {}
+
+	def fake(self, input, **kwargs):
+		seen["input"] = input
+		seen.update(kwargs)
+		if error is not None:
+			raise error
+		return InferenceResponse(
+			{
+				"model": kwargs.get("model"),
+				"latency_ms": 5,
+				"result": CANNED if result is None else result,
+			}
+		)
+
+	monkeypatch.setattr("red_pill.core.inference_client.InferenceClient.classify", fake)
+	return seen
 
 
 class _FakeClient:
@@ -131,61 +70,76 @@ class _FakeMemory:
 		self.client = _FakeClient(boom=boom)
 
 
-def test_disabled_no_toca_socket(monkeypatch, tmp_path):
-	_set_enabled(monkeypatch, False, sock=str(tmp_path / "nope.sock"))
+def test_disabled_no_llama_router(monkeypatch):
+	_set_enabled(monkeypatch, False)
+	called = []
+	monkeypatch.setattr("red_pill.core.inference_client.InferenceClient.classify", lambda *a, **k: called.append(a))
 	assert realtime_tag.tag_turn("hola") == {"tag_status": "disabled"}
 	assert realtime_tag.maybe_tag(_FakeMemory(), "u1", "hola") == {"tag_status": "disabled"}
+	assert called == []
 
 
-def test_default_socket_path(monkeypatch):
-	monkeypatch.setattr(cfg, "LAYA_TAG_SOCKET", "/tmp/x.sock")
-	assert realtime_tag.default_socket_path() == "/tmp/x.sock"
-	monkeypatch.setattr(cfg, "LAYA_TAG_SOCKET", "")
-	monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/4242")
-	assert realtime_tag.default_socket_path() == "/run/user/4242/red-pill/laya_tag.sock"
+def test_classify_model_lee_config(monkeypatch):
+	monkeypatch.setattr(cfg, "MEMENTO_REALTIME_TAG_MODEL", "otro-clf")
+	assert realtime_tag.classify_model() == "otro-clf"
+	monkeypatch.setattr(cfg, "MEMENTO_REALTIME_TAG_MODEL", "")
+	assert realtime_tag.classify_model() == "laya-multilingual"
 
 
-def test_ok(monkeypatch, tmp_path):
-	sock = str(tmp_path / "ok.sock")
-	_set_enabled(monkeypatch, True, sock=sock, timeout=SERVER_TIMEOUT)
-	with _ServerThread(sock, CANNED):
-		tag = realtime_tag.tag_turn("hola")
+def test_ok_usa_seam_classify_con_model_y_timeout(monkeypatch):
+	_set_enabled(monkeypatch, True, timeout=2.5)
+	seen = _fake_classify(monkeypatch)
+	tag = realtime_tag.tag_turn("hola")
 	assert tag["tag_status"] == "ok"
 	assert tag["tag_emotion"] == "calm" and tag["tag_theme"] == "work"
 	assert tag["tag_confidence"] == 0.8
+	assert seen["model"] == "laya-multilingual"
+	assert seen["timeout_ms"] == 2500
+	assert seen["timeout"] == 2.5
+	assert seen["input"] == "hola"
 
 
-def test_degraded_por_baja_confianza(monkeypatch, tmp_path):
-	sock = str(tmp_path / "low.sock")
-	_set_enabled(monkeypatch, True, sock=sock, timeout=SERVER_TIMEOUT)
-	with _ServerThread(sock, LOWCONF):
-		tag = realtime_tag.tag_turn("hola")
+def test_degraded_por_baja_confianza(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch, result=LOWCONF)
+	tag = realtime_tag.tag_turn("hola")
 	assert tag["tag_status"] == "degraded"
 	assert tag["tag_reason"] == "low-confidence"
 	assert tag["tag_emotion"] == "neutral"
 
 
-def test_sidecar_down(monkeypatch, tmp_path):
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "missing.sock"), timeout=2.0)
+def test_timeout_se_senializa_failed(monkeypatch):
+	_set_enabled(monkeypatch, True, timeout=0.4)
+	_fake_classify(monkeypatch, error=InferenceError("timeout", code="timeout", type="timeout_error"))
+	t0 = time.time()
+	tag = realtime_tag.tag_turn("hola")
+	assert tag == {"tag_status": "failed", "tag_reason": "timeout"}
+	assert time.time() - t0 < 1.0
+
+
+def test_router_caido_se_senializa_failed(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch, error=InferenceError("router down", code="unavailable", type="connection_error"))
+	tag = realtime_tag.tag_turn("hola")
+	assert tag == {"tag_status": "failed", "tag_reason": "classifier-unavailable"}
+
+
+def test_backend_unavailable_se_senializa_failed(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(
+		monkeypatch,
+		error=InferenceError("sidecar", status=502, code="backend_unavailable", type="server_error"),
+	)
+	tag = realtime_tag.tag_turn("hola")
+	assert tag == {"tag_status": "failed", "tag_reason": "classifier-unavailable"}
+
+
+def test_respuesta_invalida_se_senializa_failed(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch, result="no-es-objeto")
 	tag = realtime_tag.tag_turn("hola")
 	assert tag["tag_status"] == "failed"
-	assert tag["tag_reason"] == "sidecar-down"
-
-
-def test_timeout(monkeypatch, tmp_path):
-	"""Socket que acepta conexión pero nunca responde → timeout, no cuelgue."""
-	sock = str(tmp_path / "slow.sock")
-	dummy = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-	dummy.bind(sock)
-	dummy.listen(1)
-	try:
-		_set_enabled(monkeypatch, True, sock=sock, timeout=0.4)
-		t0 = time.time()
-		tag = realtime_tag.tag_turn("hola")
-		assert tag["tag_status"] == "failed" and tag["tag_reason"] == "timeout"
-		assert time.time() - t0 < 3.0
-	finally:
-		dummy.close()
+	assert tag["tag_reason"].startswith("bad-response:")
 
 
 def test_apply_tag_escribe_campos():
@@ -208,57 +162,45 @@ def test_apply_tag_no_lanza_si_falla():
 	assert realtime_tag.apply_tag(mem, "u1", {"tag_status": "ok"}) is False
 
 
-def test_maybe_tag_ok_escribe(monkeypatch, tmp_path):
-	sock = str(tmp_path / "mt.sock")
-	_set_enabled(monkeypatch, True, sock=sock, timeout=SERVER_TIMEOUT)
+def test_maybe_tag_ok_escribe(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch)
 	mem = _FakeMemory()
-	with _ServerThread(sock, CANNED):
-		tag = realtime_tag.maybe_tag(mem, "u9", "hola")
+	tag = realtime_tag.maybe_tag(mem, "u9", "hola")
 	assert tag["tag_status"] == "ok"
 	assert mem.client.calls[0]["points"] == ["u9"]
 	assert mem.client.calls[0]["payload"]["tag_status"] == "ok"
 
 
-def test_maybe_tag_failed_escribe_fallo(monkeypatch, tmp_path):
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "none.sock"), timeout=2.0)
+def test_maybe_tag_failed_escribe_fallo(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch, error=InferenceError("down", code="unavailable", type="connection_error"))
 	mem = _FakeMemory()
 	tag = realtime_tag.maybe_tag(mem, "u9", "hola")
 	assert tag["tag_status"] == "failed"
 	# el fallo SÍ se persiste (señalizado, no oculto)
 	assert mem.client.calls[0]["payload"]["tag_status"] == "failed"
-	assert mem.client.calls[0]["payload"]["tag_reason"] == "sidecar-down"
+	assert mem.client.calls[0]["payload"]["tag_reason"] == "classifier-unavailable"
 
 
-def test_sin_texto_no_llama(monkeypatch, tmp_path):
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "x.sock"))
+def test_sin_texto_no_llama_router(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	called = []
+	monkeypatch.setattr("red_pill.core.inference_client.InferenceClient.classify", lambda *a, **k: called.append(a))
 	tag = realtime_tag.tag_turn("   ")
 	assert tag == {"tag_status": "failed", "tag_reason": "empty-text"}
+	assert called == []
 
 
-def _canned_ok_response():
-	return {"ok": True, "emotion": {"label": "calm"}, "theme": {"label": "work"}, "confidence": 0.9}
-
-
-def test_texto_largo_no_revienta(monkeypatch, tmp_path):
-	"""Texto enorme: el cliente recorta antes de enviar (hermético, sin servidor)."""
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "big2.sock"))
-	sent = {}
-	monkeypatch.setattr(realtime_tag, "_send", lambda payload, sock_path, timeout: (sent.update(text=payload["text"]), _canned_ok_response())[1])
-	tag = realtime_tag.tag_turn("A" * 20000)
-	assert tag["tag_status"] in ("ok", "degraded")
-	assert len(sent["text"]) < 20000  # se recortó
-
-
-def test_texto_largo_se_recorta_y_marca_degraded(monkeypatch, tmp_path):
-	"""Recorte: no se miente con un `ok` sobre una vista parcial (lógica de cliente)."""
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "big.sock"))
+def test_texto_largo_se_recorta_y_marca_degraded(monkeypatch):
+	_set_enabled(monkeypatch, True)
 	monkeypatch.setattr(cfg, "MEMENTO_REALTIME_TAG_MAX_CHARS", 100)
-	sent = {}
-	monkeypatch.setattr(realtime_tag, "_send", lambda payload, sock_path, timeout: (sent.update(text=payload["text"]), _canned_ok_response())[1])
+	seen = _fake_classify(monkeypatch)
 	tag = realtime_tag.tag_turn("A" * 20000)
 	assert tag["tag_status"] == "degraded"
 	assert tag["tag_reason"] == "truncated"
 	assert tag["tag_emotion"] == "calm"
+	assert len(seen["input"]) < 20000
 
 
 def test_clip_conserva_cabeza_y_cola():
@@ -294,14 +236,22 @@ def test_max_chars(monkeypatch):
 	assert realtime_tag.max_chars() == 1500
 
 
-def test_maybe_tag_reporta_persistencia(monkeypatch, tmp_path):
+def test_maybe_tag_reporta_persistencia(monkeypatch):
 	"""Un set_payload fallido no debe devolverse como si se hubiera escrito."""
-	sock = str(tmp_path / "np.sock")
-	_set_enabled(monkeypatch, True, sock=sock, timeout=SERVER_TIMEOUT)
-	with _ServerThread(sock, CANNED):
-		tag = realtime_tag.maybe_tag(_FakeMemory(boom=True), "u1", "hola")
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch)
+	tag = realtime_tag.maybe_tag(_FakeMemory(boom=True), "u1", "hola")
 	assert tag["tag_status"] == "ok"
 	assert tag["tag_persisted"] is False
+
+
+def test_tag_pair_preserva_dos_moods(monkeypatch):
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch)
+	tag = realtime_tag.tag_pair("hola", "respuesta")
+	assert tag["tag_status"] == "ok"
+	assert tag["tag_emotion_operator"] == "calm"
+	assert tag["tag_emotion_assistant"] == "calm"
 
 
 # ── wiring del worker (comportamiento, no grep) ────────────────────────────
@@ -376,7 +326,7 @@ def test_worker_gate_off_no_llama_maybe_tag(monkeypatch):
 
 
 def test_worker_presupuesto_agotado_no_llama(monkeypatch):
-	"""Presupuesto de drenaje 0 → no se llama al sidecar (acota N×timeout)."""
+	"""Presupuesto de drenaje 0 → no se llama al clasificador (acota N×timeout)."""
 	from red_pill.core import realtime_tag
 	from red_pill.core.queue_worker import drain_memory_queue
 
@@ -390,17 +340,16 @@ def test_worker_presupuesto_agotado_no_llama(monkeypatch):
 	assert calls == []
 
 
-def test_worker_gate_on_etiqueta(monkeypatch, tmp_path):
-	"""Flag ON: se escribe tag_status=ok en el engrama."""
+def test_worker_gate_on_etiqueta(monkeypatch):
+	"""Flag ON: se escribe tag_status=ok en el engrama vía classify del router."""
 	from red_pill.core.queue_worker import drain_memory_queue
 
-	sock = str(tmp_path / "w.sock")
-	_set_enabled(monkeypatch, True, sock=sock, timeout=SERVER_TIMEOUT)
+	_set_enabled(monkeypatch, True)
+	_fake_classify(monkeypatch)
 	client = _FakeClient()
 	mem = _FakeWorkerMemory(client)
 	q = _FakeQueue([dict(_ITEM)])
-	with _ServerThread(sock, CANNED):
-		n = drain_memory_queue(q, mem, limit=10, max_batches=1)
+	n = drain_memory_queue(q, mem, limit=10, max_batches=1)
 	assert n == 1
 	# Dos engramas por turno → dos tags: el del Operador y el del agente.
 	puntos = [c["points"][0] for c in client.calls]
@@ -410,11 +359,12 @@ def test_worker_gate_on_etiqueta(monkeypatch, tmp_path):
 	assert ("q1", "completed") in q.statuses
 
 
-def test_worker_sidecar_caido_no_rompe_drenaje(monkeypatch, tmp_path):
-	"""Flag ON y sidecar caído: el engrama se escribe igual, tag failed."""
+def test_worker_clasificador_caido_no_rompe_drenaje(monkeypatch):
+	"""Flag ON y router/capability caído: el engrama se escribe igual, tag failed."""
 	from red_pill.core.queue_worker import drain_memory_queue
 
-	_set_enabled(monkeypatch, True, sock=str(tmp_path / "down.sock"), timeout=1.0)
+	_set_enabled(monkeypatch, True, timeout=1.0)
+	_fake_classify(monkeypatch, error=InferenceError("down", code="unavailable", type="connection_error"))
 	client = _FakeClient()
 	mem = _FakeWorkerMemory(client)
 	q = _FakeQueue([dict(_ITEM)])

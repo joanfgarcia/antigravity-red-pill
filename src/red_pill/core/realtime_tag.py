@@ -1,7 +1,8 @@
-"""RFC-004 P2 — cliente del sidecar de etiquetado (UDS, fail-visible).
+"""RFC-004 P2 — cliente del sidecar de etiquetado vía router (RFC-INFER-001 R4).
 
-Etiqueta cada turno capturado (emoción/tema) con el sidecar Laya y lo persiste
-como metadata aditiva del engrama. Contrato RFC-004:
+Etiqueta cada turno capturado (emoción/tema) con la capacidad genérica
+`classify` del router local (`POST /v1/classify`) y lo persiste como metadata
+aditiva del engrama. Contrato RFC-004:
 
 1. El registro NUNCA espera al tag: `record_interaction_pair` escribe primero y
 	el tag se aplica después con un timeout corto; si falla, el engrama queda
@@ -10,26 +11,25 @@ como metadata aditiva del engrama. Contrato RFC-004:
 	(`ok|degraded|failed`) + `tag_reason`; el interceptor lo comunica (WEAK).
 3. Sin reintentos en caliente y sin garantizar el servicio.
 
-Este módulo NO importa torch ni el daemon: habla el protocolo JSON newline del
-sidecar (`scripts/laya_tag_server.py`) por `AF_UNIX`.
+Este módulo NO conoce ni arranca el sidecar Laya ni su socket: habla SOLO el
+seam `core.inference_client` (`classify`); el router gestiona el adaptador CPU.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import socket
-from pathlib import Path
-from typing import Any, Optional, cast
+import time
+from typing import Any, Optional
 
 import red_pill.config as cfg
-from red_pill.core.paths import _assert_not_production_runtime
+from red_pill.core.inference_client import InferenceClient, InferenceError
+from red_pill.core.inference_metrics import record_call
 
 logger = logging.getLogger(__name__)
 
 COLLECTION = "interaction_memories"
 TAG_ENGINE = "laya-multilingual"
+DEFAULT_CLASSIFY_MODEL = "laya-multilingual"
 
 # Campos aditivos que se escriben en el payload del engrama (prefijo `tag_` para
 # no colisionar con `metadata` ni otros campos; `set_payload` es shallow).
@@ -53,18 +53,14 @@ _TAG_FIELDS = (
 )
 
 
-def default_socket_path() -> str:
-	explicit = str(getattr(cfg, "LAYA_TAG_SOCKET", "") or "").strip()
-	if explicit:
-		return explicit
-	base = os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-	path = Path(base) / "red-pill" / "laya_tag.sock"
-	_assert_not_production_runtime(path, "realtime_tag.default_socket_path()")
-	return str(path)
-
-
 def enabled() -> bool:
 	return bool(getattr(cfg, "MEMENTO_REALTIME_TAG_ENABLED", False))
+
+
+def classify_model() -> str:
+	"""`model_id` del clasificador en el router (elegido por red-pill, D-08)."""
+	explicit = str(getattr(cfg, "MEMENTO_REALTIME_TAG_MODEL", "") or "").strip()
+	return explicit or DEFAULT_CLASSIFY_MODEL
 
 
 def budget_s() -> float:
@@ -106,59 +102,77 @@ def _clip(text: str, cap: int) -> tuple[str, bool]:
 	return text[:half] + "\n...\n" + text[-half:], True
 
 
-def _send(payload: dict, sock_path: str, timeout: float) -> dict:
-	"""Request/response UDS de una línea. Lanza si no hay respuesta parseable."""
-	s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-	s.settimeout(timeout)
-	try:
-		s.connect(sock_path)
-		s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-		buf = b""
-		while not buf.endswith(b"\n"):
-			chunk = s.recv(65536)
-			if not chunk:
-				break
-			buf += chunk
-		if not buf.strip():
-			raise RuntimeError("empty-response")
-		return cast("dict[Any, Any]", json.loads(buf.decode("utf-8")))
-	finally:
-		s.close()
+def _error_reason(exc: InferenceError) -> str:
+	code = str(getattr(exc, "code", "") or "")
+	if code in ("timeout", "classify_timeout"):
+		return "timeout"
+	if code in ("unavailable", "backend_unavailable"):
+		return "classifier-unavailable"
+	return f"classify-error: {code or type(exc).__name__}"
 
 
-def tag_turn(text: str, *, socket_path: Optional[str] = None, timeout: Optional[float] = None) -> dict:
+def _parse_result(result: Any) -> tuple[str, str, Any, bool]:
+	"""Extrae (emotion, theme, confidence, low_confidence) del `result` genérico."""
+	if not isinstance(result, dict):
+		raise ValueError("result no es objeto")
+
+	def _part(raw: Any) -> tuple[str, Any]:
+		if isinstance(raw, dict):
+			return str(raw.get("label") or "?"), raw.get("confidence")
+		return str(raw or "?"), None
+
+	emo, emo_c = _part(result.get("emotion"))
+	thm, thm_c = _part(result.get("theme"))
+	conf = result.get("confidence")
+	if conf is None:
+		conf = emo_c if emo_c is not None else thm_c
+	low = result.get("low_confidence")
+	if low is None:
+		try:
+			low = conf is not None and float(conf) < 0.5
+		except (TypeError, ValueError):
+			low = False
+	return emo, thm, conf, bool(low)
+
+
+def tag_turn(text: str, *, timeout: Optional[float] = None) -> dict:
 	"""Devuelve SIEMPRE un dict con `tag_status`; nunca lanza.
 
-	- disabled: flag OFF (no se toca el socket).
+	- disabled: flag OFF (no se toca la red).
 	- ok: etiqueta fiable.
 	- degraded: respondió pero con baja confianza (heurística, no verdad).
-	- failed: sin sidecar / timeout / respuesta inválida (con `tag_reason`).
+	- failed: sin router / timeout / respuesta inválida (con `tag_reason`).
 	"""
 	if not enabled():
 		return {"tag_status": "disabled"}
 	body = (text or "").strip()
 	if not body:
 		return {"tag_status": "failed", "tag_reason": "empty-text"}
-	sock_path = socket_path or default_socket_path()
 	tmo = timeout if timeout is not None else timeout_s()
+	timeout_ms = max(1, int(round(float(tmo) * 1000)))
 	clipped, truncated = _clip(body, max_chars())
+	model = classify_model()
+	t0 = time.monotonic()
 	try:
-		resp = _send({"id": "drain", "text": clipped}, sock_path, tmo)
-	except FileNotFoundError:
-		return {"tag_status": "failed", "tag_reason": "sidecar-down"}
-	except socket.timeout:
-		return {"tag_status": "failed", "tag_reason": "timeout"}
-	except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError, OSError):
-		return {"tag_status": "failed", "tag_reason": "sidecar-down"}
-	except Exception as e:  # json inválido, etc.
-		return {"tag_status": "failed", "tag_reason": f"bad-response: {type(e).__name__}"}
+		resp = InferenceClient().classify(
+			clipped,
+			model=model,
+			timeout_ms=timeout_ms,
+			timeout=float(tmo),
+		)
+	except InferenceError as exc:
+		record_call("classify", model, (time.monotonic() - t0) * 1000.0, error=exc.code)
+		return {"tag_status": "failed", "tag_reason": _error_reason(exc)}
+	except Exception as exc:  # noqa: BLE001 — fail-visible, nunca tumba el drenaje
+		record_call("classify", model, (time.monotonic() - t0) * 1000.0, error=type(exc).__name__)
+		return {"tag_status": "failed", "tag_reason": f"bad-response: {type(exc).__name__}"}
 
-	if not resp.get("ok"):
-		return {"tag_status": "failed", "tag_reason": str(resp.get("error") or "sidecar-error")[:120]}
-	emo = (resp.get("emotion") or {}).get("label", "?")
-	thm = (resp.get("theme") or {}).get("label", "?")
-	conf = resp.get("confidence")
-	if resp.get("low_confidence"):
+	record_call("classify", model, (time.monotonic() - t0) * 1000.0)
+	try:
+		emo, thm, conf, low = _parse_result(resp.get("result"))
+	except ValueError as exc:
+		return {"tag_status": "failed", "tag_reason": f"bad-response: {exc}"}
+	if low:
 		return {
 			"tag_status": "degraded",
 			"tag_reason": "low-confidence",
@@ -189,8 +203,6 @@ def apply_tag(memory: Any, uid: str, tag: dict, *, collection: str = COLLECTION,
 	payload = {k: v for k, v in tag.items() if k in _TAG_FIELDS}
 	payload["tag_engine"] = TAG_ENGINE
 	try:
-		import time
-
 		payload["tagged_at"] = now if now is not None else time.time()
 		memory.client.set_payload(collection_name=collection, payload=payload, points=[uid])
 		return True
@@ -200,7 +212,7 @@ def apply_tag(memory: Any, uid: str, tag: dict, *, collection: str = COLLECTION,
 
 
 def pair_tag(operator: dict, assistant: dict) -> dict:
-	"""Compone los campos de un turno con DOS moods (puro: sin socket).
+	"""Compone los campos de un turno con DOS moods (puro: sin red).
 
 	- `tag_emotion` = el del Operador (compatibilidad: quien ya leía `tag_emotion`
 		sigue leyendo el ánimo de quien escribe, no la mezcla de los dos).	- `tag_emotion_assistant` = el del agente, desde su respuesta.
@@ -308,7 +320,7 @@ def aggregate_tags(tags: list[dict]) -> dict:
 	}
 
 
-def tag_turn_chunked(text: str, *, socket_path: Optional[str] = None, timeout: Optional[float] = None) -> dict:
+def tag_turn_chunked(text: str, *, timeout: Optional[float] = None) -> dict:
 	"""Etiqueta un texto largo por trozos y agrega. Nunca lanza."""
 	if not enabled():
 		return {"tag_status": "disabled"}
@@ -316,24 +328,22 @@ def tag_turn_chunked(text: str, *, socket_path: Optional[str] = None, timeout: O
 	if not chunks:
 		return {"tag_status": "failed", "tag_reason": "empty-text"}
 	if len(chunks) == 1:
-		return tag_turn(chunks[0], socket_path=socket_path, timeout=timeout)
-	return aggregate_tags([tag_turn(c, socket_path=socket_path, timeout=timeout) for c in chunks])
+		return tag_turn(chunks[0], timeout=timeout)
+	return aggregate_tags([tag_turn(c, timeout=timeout) for c in chunks])
 
 
-def tag_pair(operator_text: str, assistant_text: str, *, socket_path: Optional[str] = None, timeout: Optional[float] = None) -> dict:
+def tag_pair(operator_text: str, assistant_text: str, *, timeout: Optional[float] = None) -> dict:
 	"""Etiqueta las dos mitades por separado: su ánimo y el del agente."""
 	if not enabled():
 		return {"tag_status": "disabled"}
-	op = tag_turn_chunked(operator_text, socket_path=socket_path, timeout=timeout)
-	asst = tag_turn_chunked(assistant_text, socket_path=socket_path, timeout=timeout)
+	op = tag_turn_chunked(operator_text, timeout=timeout)
+	asst = tag_turn_chunked(assistant_text, timeout=timeout)
 	return pair_tag(op, asst)
 
 
-def maybe_tag_pair(
-	memory: Any, uid: str, operator_text: str, assistant_text: str, *, socket_path: Optional[str] = None, timeout: Optional[float] = None
-) -> dict:
+def maybe_tag_pair(memory: Any, uid: str, operator_text: str, assistant_text: str, *, timeout: Optional[float] = None) -> dict:
 	"""Pipeline completo del turno con dos moods. Nunca lanza."""
-	tag = tag_pair(operator_text, assistant_text, socket_path=socket_path, timeout=timeout)
+	tag = tag_pair(operator_text, assistant_text, timeout=timeout)
 	if tag.get("tag_status") == "disabled":
 		return tag
 	persisted = False
@@ -345,13 +355,13 @@ def maybe_tag_pair(
 	return tag
 
 
-def maybe_tag(memory: Any, uid: str, text: str, *, socket_path: Optional[str] = None, timeout: Optional[float] = None) -> dict:
+def maybe_tag(memory: Any, uid: str, text: str, *, timeout: Optional[float] = None) -> dict:
 	"""Pipeline completo: gate → etiqueta → persiste. Nunca lanza.
 
 	Devuelve el tag más `tag_persisted` (False si el `set_payload` falló): el
 	worker lo usa para no dar por escrito algo que no se guardó.
 	"""
-	tag = tag_turn(text, socket_path=socket_path, timeout=timeout)
+	tag = tag_turn(text, timeout=timeout)
 	if tag.get("tag_status") == "disabled":
 		return tag
 	persisted = False

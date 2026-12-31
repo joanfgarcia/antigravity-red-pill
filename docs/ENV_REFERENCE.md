@@ -337,11 +337,11 @@ Plugins 05–10. Each is independently toggleable.
 | `SW_INTERACTIVE_PHASE_ENABLED` | `False` | Proceso aparte de engramas interactivos (`interactive_refine.py`). |
 | `INTERACTION_MAX_AGE_DAYS` | `30` | Tope duro de edad del buffer en **días activos** de `BUFFER_CLOCK` (`agent` por defecto: la interacción del agente genera los turnos): lo no renderizado más viejo se purga (con señal). |
 | `INTERACTION_WARN_BEFORE_DAYS` | `7` | Aviso previo en **días activos** de `BUFFER_CLOCK` (`interaction_expiring_soon`) antes del tope duro. |
-| `MEMENTO_REALTIME_TAG_ENABLED` | `False` | **RFC-004.** Etiqueta emoción/tema por turno vía el sidecar UDS Laya (`scripts/laya_tag_server.py`). |
-| `MEMENTO_REALTIME_TAG_TIMEOUT_S` | `3.0` | Timeout del cliente UDS por turno. |
+| `MEMENTO_REALTIME_TAG_ENABLED` | `False` | **RFC-004.** Etiqueta emoción/tema por turno vía `POST /v1/classify` del router local; el router gestiona el adaptador CPU (Laya u otro). |
+| `MEMENTO_REALTIME_TAG_MODEL` | `"laya-multilingual"` | `model_id` del clasificador en el router (elegido por red-pill, D-08/D-09). |
+| `MEMENTO_REALTIME_TAG_TIMEOUT_S` | `3.0` | Timeout de la llamada `classify` por turno (se envía como `timeout_ms` al router). |
 | `MEMENTO_REALTIME_TAG_MAX_CHARS` | `1500` | Recorte del turno etiquetado (cabeza+cola); si recorta → `degraded/truncated`. |
 | `MEMENTO_REALTIME_TAG_BUDGET_S` | `20` | Presupuesto agregado de etiquetado por drenaje (cota N×timeout). |
-| `LAYA_TAG_SOCKET` | `""` | Ruta del socket UDS del sidecar (vacío → `$XDG_RUNTIME_DIR/red-pill/laya_tag.sock`). |
 
 ### RhizoDB washout (ciclo de sueño)
 | Parameter | Default | Description |
