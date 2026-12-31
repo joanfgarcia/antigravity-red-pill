@@ -22,11 +22,11 @@ def run_async(coro):
 		loop.close()
 
 
-def _make_engine(synthesize_return="CLEAN", llm=True):
+def _make_engine(synthesize_return="CLEAN", available=True):
 	engine = MagicMock()
-	engine.llm = MagicMock() if llm else None
-	engine.synthesize.return_value = synthesize_return
-	engine.model_path = "/fake/model.gguf"
+	engine.available = available
+	engine.model = "granite_4_2_8b" if available else None
+	engine.synthesize_strict.return_value = synthesize_return
 	return engine
 
 
@@ -39,7 +39,7 @@ class TestSmithExecute:
 		py_file = tmp_path / "clean.py"
 		py_file.write_text("x = 1\nprint(x)\n")
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert result["files_scanned"] >= 1
 		assert result["status"] == "pass"
@@ -49,7 +49,7 @@ class TestSmithExecute:
 		py_file = tmp_path / "evil.py"
 		py_file.write_text("eval('x = 1')\nexec('print(1)')\n")
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert any((f["severity"] == "CRITICAL" for f in result["findings"]))
 		assert result["security_score"] < 100.0
@@ -61,7 +61,7 @@ class TestSmithExecute:
 
 		py_file.write_text("api" + f'_key = "{os.urandom(16).hex()}"\n')
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert any(("LEAK" in f.get("msg", "") for f in result["findings"]))
 
@@ -70,7 +70,7 @@ class TestSmithExecute:
 		py_file = tmp_path / "unreadable.py"
 		py_file.write_text("x = 1")
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				with patch("builtins.open", side_effect=PermissionError("denied")):
 					result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert result["files_scanned"] == 0
@@ -81,7 +81,7 @@ class TestSmithExecute:
 		venv_dir.mkdir()
 		(venv_dir / "setup.py").write_text("eval('bad')")
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert result["files_scanned"] == 0
 
@@ -96,7 +96,7 @@ class TestSmithExecute:
 			with patch(_EDGE_PATCH, return_value=engine):
 				result = run_async(smith.execute("industrial_audit", path=str(tmp_path)))
 		assert result["files_scanned"] >= 1
-		assert engine.synthesize.called
+		assert engine.synthesize_strict.called
 
 	def test_super_deep_audit(self, smith, tmp_path):
 		"""Lines 114, 133: super_deep_audit → smaller chunks used."""
@@ -106,7 +106,7 @@ class TestSmithExecute:
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
 			with patch(_EDGE_PATCH, return_value=engine):
 				run_async(smith.execute("super_deep_audit", path=str(tmp_path)))
-		assert engine.synthesize.called
+		assert engine.synthesize_strict.called
 
 	def test_budget_guard_limits_files(self, smith, tmp_path):
 		"""Lines 118-120: max_files=2 → stops after 2 deep scanned files."""
@@ -132,7 +132,7 @@ class TestSmithExecute:
 	def test_gpu_telemetry_peak_temp(self, smith, tmp_path):
 		"""Lines 185-186: GPU telemetry → peak_temp from max temp."""
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={"gpu": [{"temp": 75}, {"temp": 82}]}):
-			with patch(_EDGE_PATCH, return_value=_make_engine(llm=False)):
+			with patch(_EDGE_PATCH, return_value=_make_engine(available=False)):
 				result = run_async(smith.execute("audit", path=str(tmp_path)))
 		assert result["peak_temp"] == 82.0
 
@@ -141,7 +141,7 @@ class TestSmithExecute:
 		py_file = tmp_path / "service.py"
 		py_file.write_text("def authenticate(token):\n    pass\n")
 		engine = _make_engine()
-		engine.synthesize.side_effect = RuntimeError("GPU crash")
+		engine.synthesize_strict.side_effect = RuntimeError("GPU crash")
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
 			with patch(_EDGE_PATCH, return_value=engine):
 				result = run_async(smith.execute("industrial_audit", path=str(tmp_path)))
@@ -179,7 +179,7 @@ class TestSmithExecute:
 		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
 			with patch(_EDGE_PATCH, return_value=engine):
 				run_async(smith.execute("industrial_audit", path=str(tmp_path)))
-		assert engine.synthesize.call_count == 0
+		assert engine.synthesize_strict.call_count == 0
 
 	def test_deep_non_clean_finding_appended(self, smith, tmp_path):
 		"""Lines 161-169: synthesize returns non-CLEAN → finding appended, score reduced."""
@@ -194,3 +194,27 @@ class TestSmithExecute:
 		forensic_findings = [f for f in result["findings"] if "FORENSIC" in f.get("msg", "")]
 		assert len(forensic_findings) > 0
 		assert result["security_score"] < 100.0
+
+	def test_inference_failure_does_not_forge_forensic_findings(self, smith, tmp_path):
+		"""Router caído en modo deep: no se inventan hallazgos CRITICAL."""
+		py_file = tmp_path / "service.py"
+		py_file.write_text("def authenticate(token):\n    return token\n")
+		engine = _make_engine()
+		engine.synthesize_strict.side_effect = RuntimeError("router down")
+		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
+			with patch(_EDGE_PATCH, return_value=engine):
+				result = run_async(smith.execute("industrial_audit", path=str(tmp_path)))
+		assert not [f for f in result["findings"] if "FORENSIC" in f.get("msg", "")]
+		assert result["security_score"] == 100.0
+
+	def test_validation_failure_is_omitted(self, smith, tmp_path):
+		"""Hallazgo heurístico + router caído: se conserva sin slm_validation."""
+		py_file = tmp_path / "vuln.py"
+		py_file.write_text("eval('os.system(cmd)')\n")
+		engine = _make_engine()
+		engine.synthesize_strict.side_effect = RuntimeError("router down")
+		with patch("red_pill.swarm.agents.smith.HardwareSentinel.get_stats", return_value={}):
+			with patch(_EDGE_PATCH, return_value=engine):
+				result = run_async(smith.execute("audit", path=str(tmp_path)))
+		assert result["findings"]
+		assert "slm_validation" not in result["findings"][0]

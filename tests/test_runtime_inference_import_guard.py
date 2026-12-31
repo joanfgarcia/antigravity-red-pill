@@ -29,14 +29,6 @@ ALLOWLIST: dict[str, tuple[set[str], str]] = {
 		{"import:llama_cpp"},
 		"R3/F2: fallback stock in-process sale del runtime",
 	),
-	"swarm/agents/edge_engine.py": (
-		{"import:llama_cpp"},
-		"R1: EdgeEngine pasa a inference_client",
-	),
-	"config.py": (
-		{"import:torch", "torch.cuda"},
-		"Telemetría VRAM de configuración (BE_WATER); revisar en medición F1",
-	),
 	"rituals.py": (
 		{"import:torch", "torch.cuda"},
 		"Telemetría de mantenimiento (CUDA); revisar en limpieza F1/F3",

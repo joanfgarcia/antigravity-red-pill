@@ -281,8 +281,8 @@ class TestConfigValidators:
 		cfg = RedPillConfig(MAX_PAYLOAD_CHARS=9999)
 		assert cfg.MAX_PAYLOAD_CHARS == 9999
 
-	def test_be_water_no_torch(self):
-		with patch.dict("sys.modules", {"torch": None}):
+	def test_be_water_no_gpu_probe(self):
+		with patch("red_pill.core.vram_probe.VramProbe.get_total_mb", return_value=0):
 			cfg = RedPillConfig()
 			# Should not crash; MAX_PAYLOAD_CHARS stays None
 			assert cfg.MAX_PAYLOAD_CHARS is None
@@ -325,30 +325,18 @@ class TestConfigValidators:
 				cfg = RedPillConfig()
 				assert cfg.RUNTIME_DIR == tempfile.gettempdir()
 
-	def test_be_water_torch_low_vram(self):
-		fake_torch = MagicMock()
-		fake_props = MagicMock()
-		fake_props.total_memory = 3e9  # 3 GB
-		fake_torch.cuda.get_device_properties.return_value = fake_props
-		with patch.dict("sys.modules", {"torch": fake_torch}):
+	def test_be_water_low_vram(self):
+		with patch("red_pill.core.vram_probe.VramProbe.get_total_mb", return_value=2800):  # ~3 GB
 			cfg = RedPillConfig()
 			assert cfg.MAX_PAYLOAD_CHARS == 1_000
 
-	def test_be_water_torch_medium_vram(self):
-		fake_torch = MagicMock()
-		fake_props = MagicMock()
-		fake_props.total_memory = 6e9  # 6 GB
-		fake_torch.cuda.get_device_properties.return_value = fake_props
-		with patch.dict("sys.modules", {"torch": fake_torch}):
+	def test_be_water_medium_vram(self):
+		with patch("red_pill.core.vram_probe.VramProbe.get_total_mb", return_value=5600):  # ~6 GB
 			cfg = RedPillConfig()
 			assert cfg.MAX_PAYLOAD_CHARS == 5_000
 
-	def test_be_water_torch_high_vram(self):
-		fake_torch = MagicMock()
-		fake_props = MagicMock()
-		fake_props.total_memory = 16e9  # 16 GB
-		fake_torch.cuda.get_device_properties.return_value = fake_props
-		with patch.dict("sys.modules", {"torch": fake_torch}):
+	def test_be_water_high_vram(self):
+		with patch("red_pill.core.vram_probe.VramProbe.get_total_mb", return_value=16384):  # 16 GB
 			cfg = RedPillConfig()
 			assert cfg.MAX_PAYLOAD_CHARS is None
 

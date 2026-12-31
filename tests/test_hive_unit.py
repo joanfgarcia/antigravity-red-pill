@@ -167,8 +167,8 @@ class TestAgenticKnowHowReview:
 		"""Lines 121-125: LLM returns KNOW-HOW → True."""
 		hive = _make_hive()
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
-		mock_engine.synthesize.return_value = "KNOW-HOW: this is a reusable directive"
+		mock_engine.available = True
+		mock_engine.synthesize_strict.return_value = "KNOW-HOW: this is a reusable directive"
 		with patch("red_pill.hive.EdgeEngine", return_value=mock_engine):
 			with patch("os.path.exists", return_value=True):
 				result = hive._agentic_know_how_review("Always prefer explicit imports over wildcard imports in Python.")
@@ -178,8 +178,8 @@ class TestAgenticKnowHowReview:
 		"""Lines 126-128: LLM returns NOISE → False."""
 		hive = _make_hive()
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
-		mock_engine.synthesize.return_value = "NOISE: personal chatter"
+		mock_engine.available = True
+		mock_engine.synthesize_strict.return_value = "NOISE: personal chatter"
 		with patch("red_pill.hive.EdgeEngine", return_value=mock_engine):
 			with patch("os.path.exists", return_value=True):
 				result = hive._agentic_know_how_review("Joan said he liked his coffee this morning.")
@@ -189,8 +189,8 @@ class TestAgenticKnowHowReview:
 		"""Lines 129-136: LLM raises → fallback heuristic."""
 		hive = _make_hive()
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
-		mock_engine.synthesize.side_effect = RuntimeError("GPU dead")
+		mock_engine.available = True
+		mock_engine.synthesize_strict.side_effect = RuntimeError("GPU dead")
 		with patch("red_pill.hive.EdgeEngine", return_value=mock_engine):
 			with patch("os.path.exists", return_value=True):
 				result = hive._agentic_know_how_review("Always use type hints in Python code for clarity.")
@@ -200,7 +200,7 @@ class TestAgenticKnowHowReview:
 		"""Lines 132-136: no model path → fallback heuristic directly."""
 		hive = _make_hive()
 		mock_engine = MagicMock()
-		mock_engine.model_path = None
+		mock_engine.available = False
 		with patch("red_pill.hive.EdgeEngine", return_value=mock_engine):
 			result = hive._agentic_know_how_review("prefer explicit configuration over implicit defaults always.")
 		assert result is True
@@ -209,7 +209,7 @@ class TestAgenticKnowHowReview:
 		"""Lines 132-136: fallback heuristic → no markers → False."""
 		hive = _make_hive()
 		mock_engine = MagicMock()
-		mock_engine.model_path = None
+		mock_engine.available = False
 		with patch("red_pill.hive.EdgeEngine", return_value=mock_engine):
 			result = hive._agentic_know_how_review("The user went to the store to buy some milk and eggs.")
 		assert result is False

@@ -145,30 +145,21 @@ class GruOrchestrator:
 				"bitnet", BitNetInferenceProvider(runner_path=bitnet_bin, model_path=bitnet_model, grammar_path=grammar_path)
 			)
 
-		from red_pill.core.paths import get_bunker_root
-		from red_pill.core.providers import LlamaCppInferenceProvider
-
-		workspace = os.getenv("WORKSPACE_ROOT", str(get_bunker_root().parent))
-		gguf_dir = os.path.join(workspace, "models", "gguf")
-		if os.path.exists(gguf_dir):
-			gguf_files = [f for f in os.listdir(gguf_dir) if f.endswith(".gguf")]
-			if gguf_files:
-				# Sort by size to pick the lightest model (conservatively) to avoid OOM on smaller GPUs
-				gguf_files.sort(key=lambda x: os.path.getsize(os.path.join(gguf_dir, x)))
-				lightest_model = gguf_files[0]
-				local_gguf_provider = LlamaCppInferenceProvider.create_be_water(lightest_model)
-				if local_gguf_provider:
-					ProviderRegistry.register_inference_provider("local_gguf", local_gguf_provider)
+		# R1 (RFC-INFER-001): la inferencia local vive fuera del runtime de
+		# red-pill (router local + runners). `local_gguf`/LlamaCpp in-process
+		# queda fuera del registro; los minions edge hablan vía inference_client.
 
 	def is_local_ready(self) -> bool:
-		"""Check if local SLM infrastructure is available."""
-		from red_pill.core.paths import get_bunker_root
+		"""True si el router local está sano y la tarea edge resuelve a un model_id."""
+		try:
+			from red_pill.core.inference_client import InferenceClient
+			from red_pill.core.task_models import resolve_edge_model
 
-		ia_dir = os.getenv("WORKSPACE_ROOT", str(get_bunker_root().parent))
-		model_dir = os.path.join(ia_dir, "models")
-		if not os.path.exists(model_dir):
+			if not resolve_edge_model():
+				return False
+			return InferenceClient(timeout=2.0).healthz().get("status") == "ok"
+		except Exception:
 			return False
-		return any(f.endswith(".gguf") for f in os.listdir(model_dir))
 
 	async def deploy_swarm(self, task: str, minions: List[Union[Minion, str]], trace: bool = True, **kwargs) -> List[SwarmResult]:
 		"""Deploys a swarm of specialized agents with automatic context injection."""

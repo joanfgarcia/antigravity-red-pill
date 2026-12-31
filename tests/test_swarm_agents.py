@@ -68,7 +68,7 @@ class TestSmithMinion:
 		"""Helper: run smith on a given path without LLM."""
 		with patch("red_pill.swarm.agents.edge_engine.EdgeEngine") as mock_engine_cls:
 			mock_engine = MagicMock()
-			mock_engine.llm = None
+			mock_engine.available = False
 			mock_engine_cls.return_value = mock_engine
 			return run(smith.execute("audit", path=str(target_path), super_deep=super_deep))
 
@@ -281,7 +281,7 @@ class TestCompressorMinion:
 	def test_output_has_protocol_header(self, mock_engine_cls, compressor):
 		"""Result always includes the EDGE COMPRESSION PROTOCOL V2 header."""
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
+		mock_engine.model = "granite_4_2_8b"
 		mock_engine.compress.return_value = "compressed content"
 		mock_engine_cls.return_value = mock_engine
 		result = run(compressor.execute("task", text="This is a long verbose prompt about something important."))
@@ -292,7 +292,7 @@ class TestCompressorMinion:
 	def test_lengths_reported(self, mock_engine_cls, compressor):
 		"""original_length and compressed_length are returned in the result."""
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
+		mock_engine.model = "granite_4_2_8b"
 		mock_engine.compress.return_value = "short"
 		mock_engine_cls.return_value = mock_engine
 		text = "A" * 500
@@ -305,7 +305,7 @@ class TestCompressorMinion:
 	def test_engine_compress_called(self, mock_engine_cls, compressor):
 		"""CompressorMinion calls engine.compress() with the input text."""
 		mock_engine = MagicMock()
-		mock_engine.model_path = "/fake/model.gguf"
+		mock_engine.model = "granite_4_2_8b"
 		mock_engine.compress.return_value = "distilled"
 		mock_engine_cls.return_value = mock_engine
 		run(compressor.execute("task", text="some text"))
@@ -323,7 +323,7 @@ class TestCompressorMinion:
 	def test_task_used_as_text_if_no_kwarg(self, mock_engine_cls, compressor):
 		"""If 'text' kwarg is not provided, the task string itself is used."""
 		mock_engine = MagicMock()
-		mock_engine.model_path = None
+		mock_engine.available = False
 		mock_engine.compress.return_value = "compressed task"
 		mock_engine_cls.return_value = mock_engine
 		result = run(compressor.execute("the task is also the text"))
@@ -334,7 +334,7 @@ class TestCompressorMinion:
 	def test_result_schema(self, mock_engine_cls, compressor):
 		"""CompressorMinion result always has the expected schema."""
 		mock_engine = MagicMock()
-		mock_engine.model_path = None
+		mock_engine.available = False
 		mock_engine.compress.return_value = "x"
 		mock_engine_cls.return_value = mock_engine
 		result = run(compressor.execute("test", text="hello"))

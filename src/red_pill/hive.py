@@ -1,6 +1,5 @@
 import logging
 import math
-import os
 import random
 import re
 from typing import Any, Dict, List
@@ -122,13 +121,13 @@ class HiveMind:
 			return False
 
 		engine = EdgeEngine()
-		if engine.model_path and os.path.exists(engine.model_path):
+		if engine.available:
 			try:
 				from red_pill.core import prompts as core
 
 				prompt = core.render("swarm", "hive_guard_user", content=content)
 				# Use a very low max_tokens to save GPU/Time
-				analysis = engine.synthesize("HiveGuard Protocol v5.6.0", prompt).upper()
+				analysis = engine.synthesize_strict("HiveGuard Protocol v5.6.0", prompt).upper()
 
 				if "KNOW-HOW" in analysis:
 					logger.debug("HiveGuard: Engram validated as high-value know-how.")

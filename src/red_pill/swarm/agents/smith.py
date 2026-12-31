@@ -1,6 +1,5 @@
 import ast
 import asyncio
-import os
 import pathlib
 import re
 import time
@@ -110,9 +109,9 @@ class SmithMinion(Minion):
 
 		engine = EdgeEngine()
 
-		if is_deep and engine.llm:
+		if is_deep and engine.available:
 			mode_label = "SOLO GRANULAR (QUIRÚRGICO)" if is_super_deep else "INDUSTRIAL (BLOQUES)"
-			self.log(f"☢️ MODO {mode_label} ACTIVADO: Auditoría con {os.path.basename(engine.model_path) if engine.model_path else 'No model path'}")
+			self.log(f"☢️ MODO {mode_label} ACTIVADO: Auditoría con {engine.model or 'sin modelo edge'}")
 
 			for py_file in python_files:
 				if deep_files_count >= max_deep_files:
@@ -155,7 +154,8 @@ class SmithMinion(Minion):
 							"If clean, reply with 'CLEAN'."
 						)
 
-						analysis = engine.synthesize(block_text, prompt)
+						# Estricto: si el router falla no se inventa un hallazgo forense.
+						analysis = engine.synthesize_strict(block_text, prompt)
 
 						if "CLEAN" not in analysis.upper():
 							results["findings"].append(
@@ -171,15 +171,17 @@ class SmithMinion(Minion):
 				except Exception as e:
 					self.log(f"Deep scan error on {py_file}: {e}")
 
-		elif results["findings"] and engine.llm:
-			self.log(f"🔍 Validando hallazgos previos con {os.path.basename(engine.model_path) if engine.model_path else 'No model path'}...")
+		elif results["findings"] and engine.available:
+			self.log(f"🔍 Validando hallazgos previos con {engine.model or 'sin modelo edge'}...")
 			for finding in results["findings"][:5]:  # Limit to top 5 for speed
 				snippet = finding.get("context", finding["msg"])
 				from red_pill.core import prompts as core
 
 				prompt = core.render("swarm", "smith_security_user", snippet=snippet, finding=finding["msg"])
-				analysis = engine.synthesize(snippet, prompt)
-				finding["slm_validation"] = analysis
+				try:
+					finding["slm_validation"] = engine.synthesize_strict(snippet, prompt)
+				except Exception as e:  # noqa: BLE001 — sin router la validación es opcional
+					self.log(f"Validación SLM omitida para {finding.get('file')}:{finding.get('line')}: {e}")
 
 		# Thermal check from real hardware
 		current_temp = 0.0

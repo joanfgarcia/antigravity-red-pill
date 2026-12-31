@@ -6,26 +6,45 @@ import pytest
 
 
 class TestGruOrchestrator:
-	def test_is_local_ready_no_dir(self, tmp_path):
-		"""Line 24: model dir doesn't exist → returns False."""
+	def test_is_local_ready_without_edge_model(self):
+		"""Sin model_id para task edge (aunque haya GGUF) → False."""
+		from red_pill.core.model_runtime import ModelRuntimeConfigError
 		from red_pill.swarm.orchestrator import GruOrchestrator
 
 		gru = GruOrchestrator()
-		with patch("os.path.exists", return_value=False):
-			result = gru.is_local_ready()
+		with patch(
+			"red_pill.core.task_models.resolve_task_conduct",
+			side_effect=ModelRuntimeConfigError("no task"),
+		), patch("red_pill.core.task_models.DEFAULT_EDGE_MODEL", ""):
+			with patch("os.getenv", return_value=""):
+				result = gru.is_local_ready()
 		assert result is False
 
-	def test_is_local_ready_with_gguf(self, tmp_path):
-		"""Line 25: model dir exists with .gguf → returns True."""
+	def test_is_local_ready_with_router(self):
+		"""Router sano + task edge resuelto → True."""
 		from red_pill.swarm.orchestrator import GruOrchestrator
 
-		model_dir = tmp_path / "models"
-		model_dir.mkdir()
-		(model_dir / "model.gguf").write_bytes(b"fake")
-		with patch("os.getenv", return_value=str(tmp_path)):
-			gru = GruOrchestrator()
+		gru = GruOrchestrator()
+		client = MagicMock()
+		client.healthz.return_value = {"status": "ok"}
+		with patch("red_pill.core.task_models.resolve_task_conduct", return_value={"profile": "granite_4_2_8b"}), patch(
+			"red_pill.core.inference_client.InferenceClient", return_value=client
+		):
 			result = gru.is_local_ready()
 		assert result is True
+
+	def test_is_local_ready_router_down(self):
+		"""Modelo resuelto pero router caído → False."""
+		from red_pill.swarm.orchestrator import GruOrchestrator
+
+		gru = GruOrchestrator()
+		client = MagicMock()
+		client.healthz.side_effect = OSError("router down")
+		with patch("red_pill.core.task_models.resolve_task_conduct", return_value={"profile": "granite_4_2_8b"}), patch(
+			"red_pill.core.inference_client.InferenceClient", return_value=client
+		):
+			result = gru.is_local_ready()
+		assert result is False
 
 	@pytest.mark.asyncio
 	async def test_deploy_swarm_success(self):

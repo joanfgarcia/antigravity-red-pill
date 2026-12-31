@@ -30,8 +30,8 @@ class HealerMinion(Minion):
 		path = kwargs.get("path", "src/red_pill/")
 		self.log(f"--- [Healer] Initializing Healing Cycle for: {path} ---")
 
-		if not engine.model_path:
-			return {"status": "error", "error": "No GGUF model found for healing cognition."}
+		if not engine.available:
+			return {"status": "error", "error": "No edge model configured for the local router."}
 
 		# 1. Run Mypy to find targets
 		raw_errors = self._run_mypy(path)
@@ -114,7 +114,11 @@ class HealerMinion(Minion):
 				original_line=original_line,
 			)
 
-			raw_correction = engine.synthesize(context, prompt)
+			try:
+				raw_correction = engine.synthesize_strict(context, prompt)
+			except Exception as e:  # noqa: BLE001 — sin inferencia no se toca la línea
+				self.log(f"  [SKIP] L{err['line']}: inferencia no disponible ({e})")
+				continue
 			correction = self._clean_correction(raw_correction)
 			# El LLM (o la limpieza) puede perder la indentación inicial: si la línea
 			# original estaba indentada y la corrección llega a columna 0, re-indentar

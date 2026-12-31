@@ -26,7 +26,7 @@ def test_heal_file_reindents_column_zero_corrections(tmp_path):
 
 	healer = HealerMinion()
 	engine = MagicMock()
-	engine.synthesize.return_value = "value: int = compute()"  # column 0, would break
+	engine.synthesize_strict.return_value = "value: int = compute()"  # column 0, would break
 
 	fixes = healer._heal_file(str(target), [{"line": 2, "msg": "Need type annotation"}], engine, dry_run=False)
 
@@ -44,9 +44,36 @@ def test_heal_file_syntax_gate_discards_broken_result(tmp_path):
 
 	healer = HealerMinion()
 	engine = MagicMock()
-	engine.synthesize.return_value = "\t\treturn 1 if else"  # syntactically invalid
+	engine.synthesize_strict.return_value = "\t\treturn 1 if else"  # syntactically invalid
 
 	fixes = healer._heal_file(str(target), [{"line": 3, "msg": "bad return"}], engine, dry_run=False)
 
 	assert fixes == 0
 	assert target.read_text() == original
+
+def test_heal_file_skips_on_router_failure(tmp_path):
+	"""Sin inferencia no se escribe nada: la línea queda intacta."""
+	from red_pill.core.inference_client import InferenceError
+
+	original = "def f():\n\tvalue = compute()\n\treturn value\n"
+	target = tmp_path / "mod.py"
+	target.write_text(original)
+	healer = HealerMinion()
+	engine = MagicMock()
+	engine.available = True
+	engine.synthesize_strict.side_effect = InferenceError("router down")
+	fixes = healer._heal_file(str(target), [{"line": 2, "msg": "Need type annotation"}], engine, dry_run=False)
+	assert fixes == 0
+	assert target.read_text() == original
+
+
+def test_execute_requires_available_model():
+	import asyncio
+	from unittest.mock import patch
+
+	healer = HealerMinion()
+	with patch("red_pill.swarm.agents.healer.EdgeEngine") as cls:
+		cls.return_value.available = False
+		result = asyncio.run(healer.execute("heal"))
+	assert result["status"] == "error"
+	assert "edge model" in result["error"]

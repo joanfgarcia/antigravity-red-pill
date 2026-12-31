@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import subprocess
+from functools import lru_cache
 from typing import Literal
 
 logger = logging.getLogger(__name__)
@@ -26,10 +27,9 @@ _DRM_ROOT = "/sys/class/drm"
 class VramProbe:
 	"""Detects available (free) VRAM on the host GPU at query time.
 
-	All methods are stateless and cache-free. Each call performs a fresh
-	hardware query so that the result reflects the actual state of the GPU
-	*right now* — accounting for other processes (games, other models, IDE)
-	that may have loaded since the last call.
+	Todas las consultas de disponibilidad son stateless y sin caché: cada
+	llamada mide el estado real de la GPU *ahora* (otros procesos pueden haber
+	cargado modelos). `get_total_mb` sí cachea porque el total es estático.
 	"""
 
 	@staticmethod
@@ -61,6 +61,33 @@ class VramProbe:
 				if os.path.exists(busy_path):
 					return "rocm"
 		return "cpu"
+
+	@staticmethod
+	@lru_cache(maxsize=1)
+	def get_total_mb() -> int:
+		"""Total VRAM in MiB (0 si no hay GPU). Cache estática: el total no cambia."""
+		if shutil.which("nvidia-smi"):
+			try:
+				output = subprocess.check_output(
+					["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+					stderr=subprocess.DEVNULL,
+					timeout=5,
+				).decode()
+				first = output.strip().splitlines()[0].strip()
+				if first:
+					return int(first)
+			except Exception as e:  # noqa: BLE001
+				logger.debug(f"[VramProbe] nvidia total query failed: {e}")
+		if os.path.isdir(_DRM_ROOT):
+			try:
+				for card in sorted(os.listdir(_DRM_ROOT)):
+					total_path = os.path.join(_DRM_ROOT, card, "device", "mem_info_vram_total")
+					if os.path.exists(total_path):
+						with open(total_path, encoding="utf-8") as fh:
+							return int(fh.read().strip()) // (1024 * 1024)
+			except Exception as e:  # noqa: BLE001
+				logger.debug(f"[VramProbe] AMD total query failed: {e}")
+		return 0
 
 	@staticmethod
 	def get_free_mb() -> int:

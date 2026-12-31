@@ -68,6 +68,16 @@ tasks:
     # su perfil (receta IBM). Candidatos para poder pedirlos con `model` (K1).
     - profile: granite_4_2_8b
     - profile: granite_4_2_3b
+  edge:
+    # Carril edge (EdgeEngine: compresión/síntesis, RFC-INFER-001 R1). El
+    # `profile` es el model_id que red-pill pide al router local.
+    temperature: 0.2
+    max_tokens: 1024
+    thinking: 'off'
+    models:
+    - profile: granite_4_2_8b
+      default: true
+
   hub:
     temperature: 0.1
     models:

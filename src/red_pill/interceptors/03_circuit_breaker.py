@@ -28,25 +28,20 @@ class CircuitBreakerPlugin(BaseInterceptorPlugin):
 				from red_pill.swarm.agents.edge_engine import EdgeEngine
 
 				engine = EdgeEngine()
-				engine._ensure_loaded()
-
-				if not engine.llm:
+				if not engine.available:
 					return ""
 
 				from red_pill.core import prompts as core
 
 				eval_sys = core.render("interceptors", "circuit_breaker_system")
-				formatted_prompt = f"<|im_start|>system\n{eval_sys}<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
-
 				try:
-					output = engine.llm(
-						formatted_prompt,
+					return engine.generate(
+						eval_sys,
+						prompt,
 						max_tokens=64,
-						stop=["<|im_end|>", "<|im_start|>", "</s>", "<|endoftext|>"],
 						temperature=0.0,
+						stop=["<|im_end|>", "<|im_start|>", "</s>", "<|endoftext|>"],
 					)
-					if isinstance(output, dict):
-						return str(output["choices"][0]["text"]).strip()
 				except Exception as e:
 					logger.error(f"Circuit Breaker SLM failed: {e}")
 				return "INSUFFICIENT_CONTEXT"

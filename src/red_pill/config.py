@@ -1554,16 +1554,19 @@ class RedPillConfig(BaseSettings):
 		if self.MAX_PAYLOAD_CHARS is not None:
 			return self  # User override takes precedence
 		try:
-			import torch
+			# R1 (RFC-INFER-001): nvidia-smi, sin importar torch ni abrir CUDA.
+			from red_pill.core.vram_probe import VramProbe
 
-			vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
-			if vram_gb < 4:
-				self.MAX_PAYLOAD_CHARS = 1_000
-			elif vram_gb < 8:
-				self.MAX_PAYLOAD_CHARS = 5_000
+			total_mb = VramProbe.get_total_mb()
+			if total_mb > 0:
+				vram_gb = total_mb * 1024 * 1024 / 1e9
+				if vram_gb < 4:
+					self.MAX_PAYLOAD_CHARS = 1_000
+				elif vram_gb < 8:
+					self.MAX_PAYLOAD_CHARS = 5_000
 			# > 8 GB: no limit (None)
 		except Exception:
-			pass  # CPU or torch unavailable: no limit applied
+			pass  # CPU o probe no disponible: no limit applied
 		return self
 
 	# -----------------------------------------------------------------------

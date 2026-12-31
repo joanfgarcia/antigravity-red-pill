@@ -20,19 +20,15 @@ class CompressorMinion(Minion):
 		self.log(f"Comprimiendo texto de entrada ({len(text)} chars)...")
 
 		try:
-			# We'll expect the operator to put their model in IA_DIR/models for now
-			import os
-
 			from red_pill.swarm.agents.edge_engine import EdgeEngine
 
 			engine = EdgeEngine()
 
-			if engine.model_path:
-				self.log(f"🧠 Edge Engine activo: {os.path.basename(engine.model_path)}")
-				synthesis = engine.compress(text)
+			if engine.available:
+				self.log(f"🧠 Edge Engine activo: {engine.model} (router local)")
 			else:
-				self.log("⚠️ No model found. Use fallback.")
-				synthesis = engine.compress(text)  # Fallback handled by engine
+				self.log("⚠️ Sin modelo edge configurado; usando heurística local.")
+			synthesis = engine.compress(text)  # Fallback handled by engine
 
 		except Exception as e:
 			self.log(f"Engine failure: {e}. Usando heurística pura.")

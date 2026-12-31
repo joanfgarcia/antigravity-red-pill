@@ -230,3 +230,35 @@ class TestGetFreeMb:
 					with patch("os.getpid", return_value=999999):
 						with patch("psutil.pid_exists", return_value=True):
 							assert VramProbe.get_free_mb() == 8192
+
+
+class TestGetTotalMb:
+	def teardown_method(self):
+		from red_pill.core.vram_probe import VramProbe
+
+		VramProbe.get_total_mb.cache_clear()
+
+	def test_parses_nvidia_total(self):
+		from red_pill.core.vram_probe import VramProbe
+
+		VramProbe.get_total_mb.cache_clear()
+		with patch("shutil.which", return_value="/usr/bin/nvidia-smi"):
+			with patch("subprocess.check_output", return_value=b"8192\n"):
+				assert VramProbe.get_total_mb() == 8192
+
+	def test_returns_zero_without_gpu(self):
+		from red_pill.core.vram_probe import VramProbe
+
+		VramProbe.get_total_mb.cache_clear()
+		with patch("shutil.which", return_value=None):
+			with patch("os.path.isdir", return_value=False):
+				assert VramProbe.get_total_mb() == 0
+
+	def test_returns_zero_on_error_without_drm(self):
+		from red_pill.core.vram_probe import VramProbe
+
+		VramProbe.get_total_mb.cache_clear()
+		with patch("shutil.which", return_value="/usr/bin/nvidia-smi"):
+			with patch("subprocess.check_output", side_effect=OSError("boom")):
+				with patch("os.path.isdir", return_value=False):
+					assert VramProbe.get_total_mb() == 0

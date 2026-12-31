@@ -1,117 +1,114 @@
-import logging
-import os
-from typing import Any, Optional
+"""EdgeEngine — adaptador de dominio sobre ``inference_client`` (RFC-INFER-001 R1).
 
-from red_pill.core.paths import get_models_dir
+El motor de inferencia vive fuera de red-pill: aquí no se cargan pesos ni se
+importa ``llama_cpp``/``torch``. Red-pill resuelve ``task edge → model_id`` y
+habla al router local; los fallbacks de compresión y síntesis se conservan en
+este adaptador (o en cada llamante) para no romper a los minions.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Optional
+
+from red_pill.core.inference_client import InferenceClient, InferenceError
+from red_pill.core.task_models import resolve_edge_model
 
 logger = logging.getLogger(__name__)
 
-# 1. Fallback to basic extraction if llama_cpp is not available
-try:
-	from llama_cpp import Llama
-
-	LLAMA_AVAILABLE = True
-except ImportError:
-	LLAMA_AVAILABLE = False
+SYNTHESIS_SYSTEM = (
+	"[Refraction: 760_ORACLE] Style: Analytical, concise. "
+	"Tone: Precise, technical. Focus: Synthesize context based on query, prioritizing security truths."
+)
 
 
 class EdgeEngine:
-	"""
-	Local SLM logic for edge-node processing.
-	Used for compression, synthesis, and technical extraction.
+	"""SLM de borde (compresión/síntesis) servido por el router local."""
 
-	PERF-F01: Lazy-loading model — the GGUF is only loaded on the
-	first call to compress() or synthesize(), not at instantiation.
-	This avoids a multi-GB VRAM allocation for agents that are
-	spawned but may never be invoked.
-	"""
+	def __init__(
+		self,
+		model: Optional[str] = None,
+		*,
+		client: Optional[InferenceClient] = None,
+		timeout: float = 120.0,
+	):
+		# `model=None` resuelve task edge; `model=""` significa explícitamente sin
+		# modelo (útil para tests y para forzar el camino de fallback).
+		self.model = resolve_edge_model() if model is None else model
+		self._client = client or InferenceClient(timeout=timeout)
 
-	def __init__(self, model_path: Optional[str] = None, n_gpu_layers: int = -1):
-		self.llm: Optional[Any] = None
-		self._llm_loaded = False
-		self._n_gpu_layers = n_gpu_layers
+	@property
+	def available(self) -> bool:
+		"""True si hay un ``model_id`` resuelto (el router puede estar caído y se maneja al llamar)."""
+		return bool(self.model)
 
-		# XDG is the source of truth (RULE 1 — CONVENTIONS.md)
-		model_dir = str(get_models_dir())
-		# Optional override: WORKSPACE_ROOT/models for developer profiles
-		workspace_override = os.getenv("WORKSPACE_ROOT")
-		if workspace_override:
-			candidate = os.path.join(workspace_override, "models")
-			if os.path.isdir(candidate):
-				model_dir = candidate
-
-		# Perfil EXPLÍCITO (2026-11-23). Antes se elegía "el primer .gguf del
-		# directorio": con varios modelos en disco el healer podía cargar un 27B
-		# ternario que su runtime no abre. El perfil se puede cambiar por env sin
-		# tocar código; si no existe, el motor queda en modo extracción.
-		if not model_path:
-			profile_name = os.getenv("REDPILL_EDGE_PROFILE", "granite_4_2_8b")
-			try:
-				from red_pill.core.model_registry import ModelRegistry
-
-				profile = ModelRegistry.get_profile(profile_name) or {}
-				mp = str(profile.get("model_path") or "")
-				if mp:
-					model_path = mp if os.path.isabs(mp) else os.path.join(model_dir, mp)
-			except Exception as exc:  # noqa: BLE001
-				logger.warning("EdgeEngine: no se pudo resolver el perfil '%s': %s", profile_name, exc)
-
-		self.model_path = model_path
-
-	def _ensure_loaded(self) -> None:
-		"""PERF-F01: Lazy-load the LLM on first use."""
-		if self._llm_loaded:
-			return
-		self._llm_loaded = True  # Mark before attempt to avoid retry storms
-
-		if not LLAMA_AVAILABLE or not self.model_path or not os.path.exists(self.model_path):
-			if not LLAMA_AVAILABLE:
-				logger.debug("CQ-001: llama_cpp not installed — EdgeEngine running in fallback-only mode.")
-			elif not self.model_path:
-				logger.debug("CQ-001: No GGUF model found in model directory — EdgeEngine running in fallback-only mode.")
-			else:
-				logger.warning(f"CQ-001: Model path does not exist: {self.model_path} — EdgeEngine running in fallback-only mode.")
-			return
-
-		try:
-			self.llm = Llama(
-				model_path=self.model_path,
-				n_ctx=8192,
-				n_gpu_layers=self._n_gpu_layers,
-				verbose=False,
+	def generate(
+		self,
+		system: str,
+		user: str,
+		*,
+		max_tokens: int = 1024,
+		temperature: float = 0.2,
+		timeout: Optional[float] = None,
+		stop: Optional[list[str]] = None,
+	) -> str:
+		"""Una llamada chat al router; propaga ``InferenceError`` si falla."""
+		if not self.model:
+			raise InferenceError(
+				"EdgeEngine sin modelo configurado (task 'edge' no resuelve model_id)",
+				status=None,
+				code="invalid_request",
+				type="invalid_request_error",
 			)
-		except Exception as e:
-			logger.warning(f"CQ-001: Model load failed for '{self.model_path}': {e}. EdgeEngine will use fallback extraction for this session.")
-			self.llm = None
+		params: dict[str, object] = {"thinking": "off"}
+		if stop is not None:
+			params["stop"] = stop
+		content = self._client.generate(
+			user,
+			model=self.model,
+			system=system,
+			max_tokens=max_tokens,
+			temperature=temperature,
+			timeout=timeout,
+			session_id=None,
+			continuity="none",
+			**params,
+		)
+		return content.strip()
+
+	def synthesize_strict(
+		self,
+		background: str,
+		query: str,
+		*,
+		max_tokens: int = 1024,
+		temperature: float = 0.2,
+		timeout: Optional[float] = None,
+	) -> str:
+		"""Síntesis contexto+query que propaga errores (para quien decide fallback)."""
+		return self.generate(
+			SYNTHESIS_SYSTEM,
+			f"Context:\n{background}\n\nQuery: {query}",
+			max_tokens=max_tokens,
+			temperature=temperature,
+			timeout=timeout,
+		)
 
 	def compress(self, text: str) -> str:
-		self._ensure_loaded()
-		if not self.llm:
+		"""Comprime texto; si el router falla, cae a la extracción heurística local."""
+		if not self.available:
 			return self._fallback_compress(text)
-
 		try:
 			from red_pill.core import prompts as core
 
 			system_prompt = core.render("swarm", "technical_extractor_system")
-			# ChatML format for Qwen
-			prompt = f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n"
-
-			output = self.llm(
-				prompt, max_tokens=256, stop=["<|im_end|>", "<|im_start|>", "</s>", "<|endoftext|>"], temperature=0.1, repeat_penalty=1.1
-			)
-			if isinstance(output, dict):
-				return str(output["choices"][0]["text"]).strip()
-			return ""
-
-		except Exception as e:
-			print(f"Edge compression failed: {e}")
+			return self.generate(system_prompt, text, max_tokens=256, temperature=0.1)
+		except Exception as e:  # noqa: BLE001 — fallback de dominio
+			logger.warning("EdgeEngine compress vía router falló (%s); usando fallback local", e)
 			return self._fallback_compress(text)
-		# PERF-F03: gc.collect() removed — GGUF model stays resident in VRAM;
-		# forcing a GC cycle here is ineffective and adds 50-200ms of latency.
 
 	def _fallback_compress(self, text: str) -> str:
-		import re
-
 		# 7B Surgical Patch: Ensure sanitized extraction even in fallback
 		clean_text = re.sub(r"^(hola|buenos\s+d[íi]as|oye|por\s+favor)[,\s]*", "", text, flags=re.IGNORECASE)
 		clean_text = re.sub(r"[,\s]*(gracias|un\s+saludo|adi[óo]s)$", "", clean_text, flags=re.IGNORECASE)
@@ -141,37 +138,12 @@ class EdgeEngine:
 		return synthesis if synthesis else text.strip()
 
 	def synthesize(self, background: str, query: str) -> str:
-		"""Synthesize retrieved context into a coherent summary."""
-		self._ensure_loaded()
-		if not self.llm:
-			# 7B Surgical Patch: Sanitized Fallback
-			# We never just truncate background if it could contain raw engrams
-			self._log_warn("Falling back to sanitized concatenation (no LLM)")
+		"""Síntesis con fallback degradado (API histórica de EdgeEngine)."""
+		if not self.available:
 			return f"Contexto Refinado (Sanitizado):\n{background[:800]}..."
 
 		try:
-			system_prompt = (
-				"[Refraction: 760_ORACLE] Style: Analytical, concise. "
-				"Tone: Precise, technical. Focus: Synthesize context based on query, prioritizing security truths."
-			)
-			prompt = (
-				f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
-				f"<|im_start|>user\nContext:\n{background}\n\nQuery: {query}<|im_end|>\n"
-				f"<|im_start|>assistant\n"
-			)
-
-			output = self.llm(
-				prompt,
-				max_tokens=1024,  # Increased for 7B capacity
-				stop=["<|im_end|>", "<|im_start|>", "</s>", "<|endoftext|>"],
-				temperature=0.2,
-			)
-			if isinstance(output, dict):
-				return str(output["choices"][0]["text"]).strip()
-			return ""
-		except Exception:
+			return self.synthesize_strict(background, query, max_tokens=1024, temperature=0.2)
+		except Exception as e:  # noqa: BLE001 — fallback de dominio
+			logger.warning("EdgeEngine synthesize vía router falló (%s); usando fallback sanitizado", e)
 			return f"Err: Synthesis Failure. Raw snippet: {background[:200]}..."
-
-	def _log_warn(self, msg: str):
-		# Internal minimal logging
-		print(f"[EdgeEngine:WARN] {msg}")

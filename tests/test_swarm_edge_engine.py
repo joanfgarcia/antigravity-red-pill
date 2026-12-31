@@ -1,217 +1,188 @@
-"""Tests for swarm/agents/edge_engine.py — targeting lines 12-13, 46-48, 55, 59-65, 74-76, 81, 97-101, 106-134, 138-167, 171."""
+"""Tests de EdgeEngine sobre el router local (RFC-INFER-001 R1).
+
+Sin llama_cpp, sin torch, sin model_path: el adaptador resuelve task edge →
+model_id y habla por inference_client; los fallbacks de dominio se conservan.
+"""
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from red_pill.core.inference_client import InferenceError
+
+
+def _client(content="  resultado  "):
+	client = MagicMock()
+	client.generate.return_value = content
+	return client
+
 
 class TestEdgeEngineInit:
-	@patch("red_pill.swarm.agents.edge_engine.get_models_dir")
-	def test_model_path_from_profile(self, mock_get_models_dir, tmp_path):
-		"""El perfil explícito manda (2026-11-23): ya no se elige "el primer .gguf"."""
-		mock_get_models_dir.return_value = tmp_path
-		with patch("red_pill.core.model_registry.ModelRegistry.get_profile", return_value={"model_path": "granite-4.2-8b-Q4_K_M.gguf"}):
-			from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-			engine = EdgeEngine()
-		assert engine.model_path == str(tmp_path / "granite-4.2-8b-Q4_K_M.gguf")
-
-	@patch("red_pill.swarm.agents.edge_engine.get_models_dir")
-	def test_profile_missing_leaves_none(self, mock_get_models_dir, tmp_path):
-		"""Perfil sin resolución → None (modo extracción), nunca un GGUF al azar."""
-		mock_get_models_dir.return_value = tmp_path
-		(tmp_path / "other_model.gguf").write_bytes(b"fake")
-		with patch("red_pill.core.model_registry.ModelRegistry.get_profile", return_value={}):
-			from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-			engine = EdgeEngine()
-		assert engine.model_path is None
-
-	@patch("red_pill.swarm.agents.edge_engine.get_models_dir")
-	def test_no_model_dir(self, mock_get_models_dir, tmp_path):
-		"""Model dir ausente y perfil vacío → model_path None."""
-		mock_get_models_dir.return_value = tmp_path / "fake_xdg"
-		with patch("red_pill.core.model_registry.ModelRegistry.get_profile", return_value={}):
-			from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-			engine = EdgeEngine()
-		assert engine.model_path is None
-
-
-class TestEnsureLoaded:
-	def test_already_loaded_returns_early(self):
-		"""Line 54-55: _llm_loaded=True → immediate return."""
+	def test_explicit_model(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine._ensure_loaded()
+		engine = EdgeEngine(model="granite_4_2_8b", client=_client())
+		assert engine.model == "granite_4_2_8b"
+		assert engine.available is True
 
-	def test_llama_not_available(self):
-		"""Lines 59-60: LLAMA_AVAILABLE=False → llm stays None."""
-		import red_pill.swarm.agents.edge_engine as ee_mod
+	def test_resolves_edge_task_model(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		original = ee_mod.LLAMA_AVAILABLE
-		try:
-			ee_mod.LLAMA_AVAILABLE = False
-			engine = EdgeEngine(model_path=None)
-			engine._ensure_loaded()
-			assert engine.llm is None
-		finally:
-			ee_mod.LLAMA_AVAILABLE = original
+		with patch("red_pill.swarm.agents.edge_engine.resolve_edge_model", return_value="granite_4_2_8b"):
+			engine = EdgeEngine(client=_client())
+		assert engine.model == "granite_4_2_8b"
 
-	def test_no_model_path(self):
-		"""Lines 61-62: LLAMA_AVAILABLE but no model_path → llm stays None."""
-		import red_pill.swarm.agents.edge_engine as ee_mod
+	def test_no_model_is_unavailable(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		ee_mod.LLAMA_AVAILABLE = True
-		engine = EdgeEngine(model_path=None)
-		engine.model_path = None
-		engine._ensure_loaded()
-		assert engine.llm is None
+		with patch("red_pill.swarm.agents.edge_engine.resolve_edge_model", return_value=None):
+			engine = EdgeEngine(client=_client())
+		assert engine.available is False
 
-	def test_model_path_not_exists(self, tmp_path):
-		"""Lines 63-64: model path provided but doesn't exist → warning, llm=None."""
-		import red_pill.swarm.agents.edge_engine as ee_mod
+	def test_no_in_process_engine_attributes(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		ee_mod.LLAMA_AVAILABLE = True
-		engine = EdgeEngine(model_path=str(tmp_path / "nonexistent.gguf"))
-		engine._ensure_loaded()
-		assert engine.llm is None
+		engine = EdgeEngine(model="granite_4_2_8b", client=_client())
+		assert not hasattr(engine, "llm")
+		assert not hasattr(engine, "model_path")
+		assert not hasattr(engine, "_ensure_loaded")
 
-	def test_llama_load_exception(self, tmp_path):
-		"""Lines 74-76: Llama() raises → llm set to None, no crash."""
-		import red_pill.swarm.agents.edge_engine as ee_mod
 
-		model_file = tmp_path / "model.gguf"
-		model_file.write_bytes(b"fake")
-		original_avail = ee_mod.LLAMA_AVAILABLE
-		try:
-			ee_mod.LLAMA_AVAILABLE = True
-			with patch.object(ee_mod, "Llama", create=True, side_effect=RuntimeError("load failed")):
-				from red_pill.swarm.agents.edge_engine import EdgeEngine
+class TestGenerate:
+	def test_generate_calls_router(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-				engine = EdgeEngine(model_path=str(model_file))
-				engine._llm_loaded = False
-				engine._ensure_loaded()
-			assert engine.llm is None
-		finally:
-			ee_mod.LLAMA_AVAILABLE = original_avail
+		client = _client("  hola  ")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		out = engine.generate("sys", "user", max_tokens=64, temperature=0.0, timeout=5.0)
+		assert out == "hola"
+		client.generate.assert_called_once_with(
+			"user",
+			model="granite_4_2_8b",
+			system="sys",
+			max_tokens=64,
+			temperature=0.0,
+			timeout=5.0,
+			session_id=None,
+			continuity="none",
+			thinking="off",
+		)
+
+	def test_generate_passes_stop_when_given(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
+
+		client = _client()
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		engine.generate("sys", "user", stop=["<|im_end|>"])
+		assert client.generate.call_args.kwargs["stop"] == ["<|im_end|>"]
+
+	def test_generate_without_model_raises(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
+
+		engine = EdgeEngine(model="", client=_client())
+		with pytest.raises(InferenceError):
+			engine.generate("sys", "user")
+
+	def test_generate_propagates_router_error(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
+
+		client = _client()
+		client.generate.side_effect = InferenceError("boom", status=502, code="backend_unavailable")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		with pytest.raises(InferenceError):
+			engine.generate("sys", "user")
 
 
 class TestCompress:
-	def test_fallback_when_no_llm(self):
-		"""Line 81: no llm → _fallback_compress called."""
+	def test_uses_router_and_rendered_prompt(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = None
-		result = engine.compress("Hello world, I need help with my project")
-		assert isinstance(result, str)
-		assert len(result) > 0
-
-	def test_llm_compress_returns_text(self):
-		"""Lines 92-96: llm output is dict → text extracted."""
-		from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(return_value={"choices": [{"text": "  compressed output  "}]})
+		client = _client("  compressed output  ")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
 		result = engine.compress("Long text to compress")
 		assert result == "compressed output"
+		kwargs = client.generate.call_args.kwargs
+		assert kwargs["model"] == "granite_4_2_8b"
+		assert kwargs["max_tokens"] == 256
+		assert kwargs["temperature"] == 0.1
+		assert kwargs["continuity"] == "none"
+		assert "TECHNICAL_EXTRACTOR" in kwargs["system"]
 
-	def test_llm_compress_non_dict_returns_empty(self):
-		"""Lines 97: llm output not dict → returns ''."""
+	def test_router_error_falls_back_to_local_extraction(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(return_value="raw string")
-		result = engine.compress("text")
-		assert result == ""
-
-	def test_llm_compress_exception_fallback(self):
-		"""Lines 99-101: llm raises → _fallback_compress used."""
-		from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(side_effect=RuntimeError("VRAM OOM"))
-		result = engine.compress("important text")
+		client = _client()
+		client.generate.side_effect = InferenceError("router down")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		result = engine.compress("Necesito que implementes autenticación. Podrías usar JWT.")
 		assert isinstance(result, str)
+		assert "jwt" in result.lower()
+
+	def test_unavailable_uses_fallback(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
+
+		client = _client()
+		engine = EdgeEngine(model="", client=client)
+		result = engine.compress("Texto de prueba importante")
+		assert isinstance(result, str)
+		assert len(result) > 0
+		client.generate.assert_not_called()
 
 
 class TestFallbackCompress:
 	def test_removes_fluff_patterns(self):
-		"""Lines 106-134: fluff patterns removed, bullet points returned."""
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = None
+		engine = EdgeEngine(model="", client=_client())
 		text = "Necesito que implementes un sistema de auth. Creo que podría usar JWT."
 		result = engine._fallback_compress(text)
 		assert isinstance(result, str)
+		assert "jwt" in result.lower()
 
 	def test_empty_result_returns_original(self):
-		"""Line 134: synthesis is empty → returns original stripped text."""
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
+		engine = EdgeEngine(model="", client=_client())
 		result = engine._fallback_compress("   ")
 		assert isinstance(result, str)
 
 
 class TestSynthesize:
-	def test_fallback_when_no_llm(self):
-		"""Lines 139-143: no llm → sanitized fallback returned."""
+	def test_synthesize_strict_uses_router(self):
+		from red_pill.swarm.agents.edge_engine import SYNTHESIS_SYSTEM, EdgeEngine
+
+		client = _client("  synthesis result  ")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		result = engine.synthesize_strict("background", "query")
+		assert result == "synthesis result"
+		kwargs = client.generate.call_args.kwargs
+		assert kwargs["system"] == SYNTHESIS_SYSTEM
+		assert "Context:\nbackground" in client.generate.call_args.args[0]
+		assert "Query: query" in client.generate.call_args.args[0]
+		assert kwargs["max_tokens"] == 1024
+		assert kwargs["temperature"] == 0.2
+
+	def test_synthesize_strict_propagates_error(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = None
+		client = _client()
+		client.generate.side_effect = InferenceError("down")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
+		with pytest.raises(InferenceError):
+			engine.synthesize_strict("bg", "q")
+
+	def test_synthesize_fallback_when_unavailable(self):
+		from red_pill.swarm.agents.edge_engine import EdgeEngine
+
+		engine = EdgeEngine(model="", client=_client())
 		result = engine.synthesize("some background", "what is this?")
 		assert "Contexto Refinado" in result
 
-	def test_llm_synthesize_returns_text(self):
-		"""Lines 157-164: llm returns dict → text extracted."""
+	def test_synthesize_fallback_on_router_error(self):
 		from red_pill.swarm.agents.edge_engine import EdgeEngine
 
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(return_value={"choices": [{"text": "  synthesis result  "}]})
-		result = engine.synthesize("background", "query")
-		assert result == "synthesis result"
-
-	def test_llm_synthesize_non_dict_returns_empty(self):
-		"""Line 165: output not dict → returns ''."""
-		from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(return_value="raw")
-		result = engine.synthesize("bg", "q")
-		assert result == ""
-
-	def test_llm_synthesize_exception(self):
-		"""Lines 166-167: exception → returns error snippet."""
-		from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-		engine = EdgeEngine(model_path=None)
-		engine._llm_loaded = True
-		engine.llm = MagicMock(side_effect=RuntimeError("crash"))
+		client = _client()
+		client.generate.side_effect = InferenceError("crash")
+		engine = EdgeEngine(model="granite_4_2_8b", client=client)
 		result = engine.synthesize("background text", "query")
 		assert "Synthesis Failure" in result or "Err:" in result
-
-
-class TestLogWarn:
-	def test_prints_warning(self, capsys):
-		"""Line 171: _log_warn prints message."""
-		from red_pill.swarm.agents.edge_engine import EdgeEngine
-
-		engine = EdgeEngine(model_path=None)
-		engine._log_warn("test warning message")
-		captured = capsys.readouterr()
-		assert "test warning message" in captured.out
