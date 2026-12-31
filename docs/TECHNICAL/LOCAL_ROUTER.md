@@ -34,6 +34,11 @@ OpenCode / Pi / red-pill (inference_client)
   `red_pill.*`; posee config/paths, `kv_freeze`, catálogo, placement, sesión y
   CLI. `python -m local_router --check` valida la config sin cargar motores ni
   pesos. El TCP y el UDS exponen el mismo contrato.
+- **Legacy retirado (RFC-INFER-001 F2-d)**: `redpill-llm.service`,
+  `run_dual_bind.py` y `scripts/setup_background_model.sh` desaparecen; los
+  runners (`llama-server`/PolyStrata) son unidades tontas que solo escuchan en
+  loopback detrás del router. `utils/sip.py` queda solo como adaptador de
+  entrada legacy que proxy al router.
 
 ## CLI del router
 
@@ -133,6 +138,7 @@ registro por `model_id` cubre la atribución del lado router (F1 #5).
 | Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py`, `tests/test_local_router_freeze_f2.py`, `tests/test_local_router_classify.py`, `tests/test_local_router_f2.py`, `tests/test_local_router_isolation.py` |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
+| Runner Granite (F2-d) | `deploy/local_router/redpill-granite.service` (llama-server detrás del router) |
 
 La config real es del equipo: unidades, puertos, modelos instalados y flavors
 probados. En el repo solo vive el código y la unidad de ejemplo.

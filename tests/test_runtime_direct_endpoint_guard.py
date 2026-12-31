@@ -35,11 +35,8 @@ SIP_SOCKET_NAME = "SIP_SOCKET_PATH"
 SIP_ALLOWLIST: dict[str, str] = {
 	"config.py": "R3: definición de SIP_SOCKET_PATH para el adaptador de entrada legacy y su centinela",
 	"utils/sip.py": "R3: adaptador UDS entrante legacy (ya proxya al router)",
-	"metabolism/sentinel_plugins/check_sip_provisioning.py": "R3: centinela del aprovisionamiento SIP legacy",
 }
-PORT_ALLOWLIST: dict[str, str] = {
-	"metabolism/sentinel_plugins/check_sip.py": "R3: centinela del servicio SIP legacy (:8760) hasta retirarlo",
-}
+PORT_ALLOWLIST: dict[str, str] = {}
 
 
 def _docstring_nodes(tree: ast.AST) -> set[int]:

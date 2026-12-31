@@ -14,8 +14,6 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup_background_model.sh"
-
 # Perfiles sintéticos: CI no tiene el model_profiles.yaml de la máquina, así que
 # get_profile() devolvía {} → sin vram_tiers → "no-gpu-tier-fits". Los tests son
 # puros y no deben depender del host.
@@ -30,14 +28,6 @@ def _perfiles_sinteticos(monkeypatch):
 	from red_pill.core.model_registry import ModelRegistry
 
 	monkeypatch.setattr(ModelRegistry, "get_profile", classmethod(lambda cls, name: dict(_PROFILES.get(name, {}))))
-
-
-def _generated_daemon() -> str:
-	source = SCRIPT.read_text(encoding="utf-8")
-	lines = source.splitlines()
-	start = next(i for i, ln in enumerate(lines) if ln.startswith("cat << 'DUAL_BIND_EOF'"))
-	end = next(i for i, ln in enumerate(lines) if ln == "DUAL_BIND_EOF" and i > start)
-	return "\n".join(lines[start + 1 : end])
 
 
 # ── should_fallup: 12 ramas ────────────────────────────────────────────────
@@ -181,56 +171,6 @@ def test_constantes_v2():
 	assert f.FALLUP_MARGIN_GB == 0.5
 
 
-# ── Generator: fuente de verdad ────────────────────────────────────────────
-
-
-def test_generated_daemon_compiles():
-	compile(_generated_daemon(), "run_dual_bind.py", "exec")
-
-
-def test_generated_contiene_fallup():
-	src = _generated_daemon()
-	assert "from red_pill.core.fallup import" in src
-	assert "should_fallup" in src
-	assert "FALLUP_" in src
-	assert "fallup_stable" in src
-	assert "fallup_last_check" in src
-	assert "fallup_last_result" in src
-	assert "fallup_last_at" in src
-
-
-def test_generated_reaper_gated_y_serve_cpu_fix():
-	src = _generated_daemon()
-	assert "if not IS_CPU_WORKER:" in src  # reaper gated (E1)
-	assert "global IS_CPU_WORKER" in src
-	assert 'os.environ["MINION_CPU_WORKER"] = "1"' in src
-	assert "IS_CPU_WORKER = True" in src
-
-
-def test_generated_status_con_fallup():
-	src = _generated_daemon()
-	assert '"fallup"' in src
-	assert '"enabled"' in src and '"stable"' in src and '"required"' in src
-	assert '"last_result"' in src and '"last_check_ts"' in src and '"last_fallup_ts"' in src
-	assert "_fallup_enabled" in src  # P3: antes muerto, ahora gatea
-
-
-def test_generated_toctou_y_e2():
-	src = _generated_daemon()
-	assert "elapsed2" in src
-	assert "_waiters" in src
-	assert "queue_worker" in src and "oneshot" in src
-	assert "GpuReservationManager" in src
-	assert '("unstable", "stable-fallup")' in src
-
-
-def test_generated_sin_timeout_modificado():
-	# La rama de timeout existente NO se toca (solo se añade el bloque fallup).
-	src = _generated_daemon()
-	assert "DEFAULT_LOW_TIMEOUT" in src and "DEFAULT_HIGH_TIMEOUT" in src
-	assert "Idle timeout reached" in src
-
-
 # ── Regresión 2590: histéresis intacta ─────────────────────────────────────
 
 
@@ -243,16 +183,6 @@ def test_same_model_ignora_n_ctx():
 	b = ResolvedModel(profile_name="granite_8b", model_path="/m/g.gguf", mode="curated", flash_attn="true", n_ctx=16384)
 	# Misma lógica que ModelManager._same_model del generado (3 campos, sin n_ctx).
 	assert (a.model_path == b.model_path and a.mode == b.mode and a.flash_attn == b.flash_attn) is True
-	src = _generated_daemon()
-	assert "def _same_model" in src
-	# El método documenta que NO compara n_ctx (solo comentario, no comparación).
-	import re
-
-	m = re.search(r"def _same_model\(.*?\).*?(?=\n\tdef |\nclass |\n@app)", src, re.DOTALL)
-	assert m is not None
-	body = m.group(0)
-	assert "model_path" in body and "flash_attn" in body
-	assert "b.n_ctx" not in body and "a.n_ctx" not in body
 
 
 def test_sin_llamadas_a_red_ni_servicios():
