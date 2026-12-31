@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import red_pill.config as cfg  # noqa: E402
-from red_pill.core.providers import ProviderRegistry, SipInferenceProvider  # noqa: E402
+from red_pill.core.providers import ProviderRegistry, RouterInferenceProvider  # noqa: E402
 from red_pill.memory import MemoryManager  # noqa: E402
 from red_pill.metabolism.distiller import load_prompt_text, render_hub_items, synthesize_hub_v2  # noqa: E402
 from red_pill.metabolism.hub_synthesis import load_session_members, members_to_chunks  # noqa: E402
@@ -91,7 +91,7 @@ def _coverage(master: str, terms: List[str]) -> float:
 def _alias(model: str) -> str:
 	alias = f"hub_bakeoff_{model}"
 	try:
-		ProviderRegistry.register_inference_provider(alias, SipInferenceProvider(socket_path=cfg.SIP_SOCKET_PATH, model=model))
+		ProviderRegistry.register_inference_provider(alias, RouterInferenceProvider(model=model))
 	except Exception:
 		# Si ya estaba registrado, seguimos: el alias apunta a un provider válido.
 		pass

@@ -43,7 +43,7 @@ class SamanthaMinion(Minion):
 			from red_pill.core.providers import ProviderRegistry
 
 			try:
-				provider = ProviderRegistry.get_inference_provider("sip")
+				provider = ProviderRegistry.get_inference_provider("router")
 			except RuntimeError:
 				return {"status": "error", "error": "No inference provider found for Samantha."}
 

@@ -244,9 +244,9 @@ async def handle_control_bunker(arguments: Dict[str, Any]):
 	elif cmd == "status":
 		output = get_telemetry_report()
 	elif cmd == "sleep":
-		from red_pill.core.providers import ProviderRegistry, SipInferenceProvider
+		from red_pill.core.providers import ProviderRegistry, RouterInferenceProvider
 
-		ProviderRegistry.register_inference_provider("sip", SipInferenceProvider(socket_path=cfg.SIP_SOCKET_PATH))
+		ProviderRegistry.register_inference_provider("router", RouterInferenceProvider())
 
 		from red_pill.metabolism.sleep import perform_sleep_cycle
 

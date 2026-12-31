@@ -56,16 +56,22 @@ def test_base_provider_behavior():
 	assert chunks == ["Mock chunk for: test"]
 
 
-def test_sip_generate_times_out_against_mute_server(tmp_path):
-	"""Un proxy que acepta la conexión pero nunca responde no puede bloquear
+def test_router_generate_times_out_against_mute_server(tmp_path, monkeypatch):
+	"""Un router que acepta la conexión pero nunca responde no puede bloquear
 	generate() indefinidamente — el sueño del 29 jul 2026 se quedó 4h colgado
-	en hub synthesis por esto. El timeout debe aflorar como excepción para que
-	el llamante lo cuente como fallo (consecutive_llm_failures)."""
+	en hub synthesis por esto. El timeout debe aflorar como excepción tipada."""
 	import socket
 	import threading
 
-	from red_pill.core.providers import SipInferenceProvider
+	from red_pill.core import task_models
+	from red_pill.core.inference_client import InferenceError
+	from red_pill.core.providers import RouterInferenceProvider
 
+	monkeypatch.setattr(
+		task_models,
+		"resolve_task_conduct",
+		lambda task: {"profile": "granite_4_2_8b", "temperature": 0.1, "max_tokens": 128, "thinking": "off"},
+	)
 	sock_path = str(tmp_path / "mute.sock")
 	server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 	server.bind(sock_path)
@@ -81,10 +87,12 @@ def test_sip_generate_times_out_against_mute_server(tmp_path):
 
 	thread = threading.Thread(target=_accept_and_ignore, daemon=True)
 	thread.start()
+	monkeypatch.setenv("REDPILL_ROUTER_SOCKET", sock_path)
+	monkeypatch.delenv("REDPILL_ROUTER_URL", raising=False)
 	try:
-		provider = SipInferenceProvider(socket_path=sock_path)
-		with pytest.raises(Exception) as exc:
+		provider = RouterInferenceProvider()
+		with pytest.raises(InferenceError) as exc:
 			provider.generate("hola", timeout=1)
-		assert isinstance(exc.value, (TimeoutError, socket.timeout, OSError))
+		assert getattr(exc.value, "code", "") == "timeout"
 	finally:
 		server.close()

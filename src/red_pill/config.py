@@ -289,6 +289,8 @@ class RedPillConfig(BaseSettings):
 	# -----------------------------------------------------------------------
 	BRAIN_PATH: str = os.path.join(os.path.expanduser("~"), ".gemini/antigravity/brain")
 	SIP_ENABLED: bool = True
+	# Ruta del adaptador UDS de ENTRADA legacy (`utils/sip.py`), que ya proxya al
+	# router; red-pill no abre este socket como cliente (RFC-INFER-001 R3).
 	SIP_SOCKET_PATH: str = os.path.join(os.getenv("XDG_RUNTIME_DIR", "/tmp"), "red-pill", "red_pill.sock")
 	# Mini harness bodies (Forge GPU over UDS; Loom FLM on loopback v0).
 	MINI_FORGE_SOCKET: str = os.path.join(os.getenv("XDG_RUNTIME_DIR", "/tmp"), "red-pill", "forge", "forge.sock")

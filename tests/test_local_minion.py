@@ -693,7 +693,7 @@ async def test_mirror_capture_with_continuity(monkeypatch):
 	assert [t["role"] for t in turns] == ["user", "assistant"]
 	assert turns[0]["content"] == "hola"
 	assert turns[1]["content"] == "hecho"
-	assert turns[0]["source"] == "sip"
+	assert turns[0]["source"] == "router"
 
 
 async def test_compactor_reduces_history_before_provider(monkeypatch):
@@ -950,3 +950,32 @@ async def test_tope_de_llamadas_finaliza_con_los_resultados(monkeypatch):
 	assert res["ok"] is True
 	assert res["answer"] == "3"
 	assert res["tool_calls"] == local_minion.MAX_TOOL_CALLS
+
+
+async def test_local_minion_chat_con_tools_usa_router_y_task_local(monkeypatch):
+	"""El provider router resuelve minion_tool localmente y reenvía tools."""
+	from red_pill.core import task_models
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+	from red_pill.core.providers import RouterInferenceProvider
+
+	seen = {}
+
+	def fake_chat(self, messages, *, model, **params):
+		seen["model"] = model
+		seen["params"] = params
+		return InferenceResponse({"choices": [{"message": {"role": "assistant", "content": "respuesta"}}]})
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
+	monkeypatch.setattr(
+		task_models,
+		"resolve_task_conduct",
+		lambda task: {"profile": "k2_horizon_7b", "temperature": 0.3, "max_tokens": 512, "thinking": "off"},
+	)
+	monkeypatch.setattr(local_minion, "_minion_conduct", lambda model="": dict(_DEFAULT_CONDUCT))
+	_use_provider(monkeypatch, RouterInferenceProvider())
+	res = await local_minion.run_local_minion("2+2?")
+	assert res["ok"] is True and res["answer"] == "respuesta"
+	assert seen["model"] == "k2_horizon_7b"
+	assert seen["params"]["tools"] is not None
+	assert seen["params"]["tool_choice"] == "auto"
+	assert "task" not in seen["params"]

@@ -607,7 +607,7 @@ Code-default value shown; override by the field name via env.
 | `SAMANTHA_DRAIN_TIMEOUT` | `int(os.getenv("SAMANTHA_DRAIN_TIMEOUT", "240"))` |
 | `SEMANTIC_INTENT_THRESHOLD_STR` | `Field(` |
 | `SIP_ENABLED` | `True` |
-| `SIP_SOCKET_PATH` | `os.path.join(os.getenv("XDG_RUNTIME_DIR", "/tmp"), "red-pill", "red_pill.sock")` |
+| `SIP_SOCKET_PATH` | `os.path.join(os.getenv("XDG_RUNTIME_DIR", "/tmp"), "red-pill", "red_pill.sock")` — solo ruta del adaptador UDS de **entrada** legacy (`utils/sip.py`), que proxya al router; red-pill ya no conecta a este socket (RFC-INFER-001 R3). |
 | `SITUATION_MAX_AFFINITIES_PER_CYCLE` | `10` |
 | `SITUATION_SOLERA_RATIO` | `0.2  # peso de lo previo en el merge solera (0.2 = 20/80)` |
 | `SITUATION_TTL_DAYS` | `30` | Evicción de semáforos inactivos, en días del reloj `SITUATION_CLOCK` (`system` por defecto; sin reloj legible no se purga). |

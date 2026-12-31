@@ -6,13 +6,13 @@ from pydantic import BaseModel, Field
 class DistillEngramParams(BaseModel):
 	temperature: float = Field(default=0.1, ge=0.0, le=2.0)
 	max_retries: int = Field(default=2, ge=1, le=10)
-	provider_alias: str = Field(default="sip")
+	provider_alias: str = Field(default="router")
 	prompt_file: str = Field(default="distiller_v3.txt")
 
 
 class SynthesizeHubV2Params(BaseModel):
 	temperature: float = Field(default=0.1, ge=0.0, le=2.0)
-	provider_alias: str = Field(default="sip")
+	provider_alias: str = Field(default="router")
 	prompt_file: str = Field(default="hub_synthesis_v2.txt")
 	# Tope de generación por llamada. No es un recorte de texto: es el
 	# presupuesto de salida del modelo. Sin él, un modelo con thinking (Spark)
@@ -30,7 +30,7 @@ class SynthesizeHubV2Params(BaseModel):
 
 class ClassifyCategoryParams(BaseModel):
 	temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-	provider_alias: str = Field(default="sip")
+	provider_alias: str = Field(default="router")
 	prompt_file: str = Field(default="classify_category.txt")
 
 

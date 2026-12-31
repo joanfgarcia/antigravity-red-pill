@@ -31,8 +31,8 @@ BASH_TIMEOUT = 60  # seconds per command
 _RESULT_CLAMP = 4000  # chars of tool output fed back to the model
 
 # Conduct (temperature / max_tokens / tool_format) comes from task_profiles ×
-# model_profiles for the task SipInferenceProvider.chat sends; these are the
-# fallbacks when neither resolves.
+# model_profiles for the task RouterInferenceProvider.chat sends (resolved
+# locally); these are the fallbacks when neither resolves.
 MINION_TASK = "minion_tool"
 DEFAULT_TEMPERATURE = 0.3
 DEFAULT_MAX_TOKENS = 1024
@@ -536,7 +536,7 @@ def _canonical_turns(
 def _resolve_context_tokens(model: object) -> int:
 	"""n_ctx del modelo servido; 8192 conservador si no se puede resolver.
 
-	El SIP se registra con `model=''` y resuelve por `task=minion_tool`; no se
+	El provider router se registra con `model=''` y resuelve por `task=minion_tool`; no se
 	puede asumir 8192 porque el tier real (p. ej. Granite 8B) puede ser 6144.
 	"""
 	from pathlib import Path
@@ -578,7 +578,7 @@ async def run_local_minion(
 	task: str,
 	*,
 	cwd: Optional[str] = None,
-	provider_name: str = "sip",
+	provider_name: str = "router",
 	continuity_id: Optional[str] = None,
 	mission_id: Optional[str] = None,
 	originator: str = "",

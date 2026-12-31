@@ -30,7 +30,7 @@ OpenCode / Pi
 - El router no arranca nada al inicio: adopta el modelo que ya esté escuchando.
 - `GET /v1/models` publica el catálogo; `GET /status` el modelo activo.
 
-## Cliente red-pill (RFC-INFER-001 R2)
+## Cliente red-pill (RFC-INFER-001 R2/R3)
 
 Los módulos de dominio de red-pill **no** abren endpoints de motores: hablan el
 contrato del router por el seam `red_pill.core.inference_client` (UDS por
@@ -44,6 +44,15 @@ pasan por este seam; `MLX_LM_URL`/`DUAL_BIND_PROXY_URL` y `core/llm_endpoint.py`
 desaparecieron. La guardia `tests/test_runtime_direct_endpoint_guard.py` impide
 reintroducir URLs/puertos/sockets directos en `src/red_pill` (salvo allowlist
 R3 del adaptador SIP legacy).
+
+Desde R3, `core/providers.py::RouterInferenceProvider` es el provider por
+defecto (`ProviderRegistry` key `router`, con alias de compatibilidad `sip`):
+`generate`/`chat` resuelven `task → model_id` localmente (task por defecto
+`conversation` en generate y `minion_tool` en chat), reenvían
+`tools`/`tool_choice`/`response_format` y errores tipados del seam. Ya no
+existe el HTTP/UDS crudo al daemon SIP ni `LlamaCppInferenceProvider`/
+`local_gguf` en el runtime; `utils/sip.py` queda solo como adaptador de
+entrada legacy que proxya al router.
 
 ## Ficheros
 

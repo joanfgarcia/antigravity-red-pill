@@ -1,123 +1,156 @@
-"""SIP provider: el payload NO manda `model` si está vacío (fix 2026-09-28).
+"""Provider de inferencia local sobre el router (RFC-INFER-001 R3).
 
-Un `model` inválido tiene prioridad sobre `task` en el selector (AD-030) y
-tumbaba la síntesis de hubs con HTTP 500 (glob muerto `*Q4_K_M.gguf`).
+Sustituye al antiguo `SipInferenceProvider` UDS: no hay payload crudo con
+`task` al daemon. El provider resuelve `task → model_id` y conducta en
+red-pill con `task_models` y habla el contrato de `inference_client`; el
+router solo recibe `model` + contrato OpenAI-compatible (tools incluidos).
 """
+
+import socket
+import threading
 
 import pytest
 
-from red_pill.core.providers import SipInferenceError, SipInferenceProvider
+from red_pill.core import task_models
+from red_pill.core.inference_client import InferenceClient, InferenceError, InferenceResponse
+from red_pill.core.providers import RouterInferenceProvider, SipInferenceProvider
 
 
-def test_payload_omite_model_si_vacio():
-	p = SipInferenceProvider(socket_path="/tmp/no.sock")
-	pl = p._build_payload(task="conversation", messages=[{"role": "user", "content": "hi"}], temperature=0.3)
-	assert "model" not in pl
-	assert pl["task"] == "conversation"
-	assert pl["temperature"] == 0.3
+def _conduct(task):
+	return {
+		"profile": "granite_4_2_8b",
+		"temperature": 0.1,
+		"max_tokens": 1024,
+		"thinking": "off",
+		"sampling": {"top_p": 0.95},
+	}
 
 
-def test_payload_incluye_model_si_set():
-	p = SipInferenceProvider(socket_path="/tmp/no.sock", model="granite_8b")
-	pl = p._build_payload(task="conversation", messages=[], temperature=0.1)
-	assert pl["model"] == "granite_8b"
-
-
-def test_payload_model_por_llamada_gana_sobre_el_del_provider():
-	# AD-115: el híbrido de hubs fija el modelo por llamada.
-	p = SipInferenceProvider(socket_path="/tmp/no.sock", model="granite_8b")
-	pl = p._build_payload(task="hub", messages=[], temperature=0.1, model="k2_horizon_7b")
-	assert pl["model"] == "k2_horizon_7b"
-
-
-def test_payload_model_vacio_no_pisa_el_del_provider():
-	p = SipInferenceProvider(socket_path="/tmp/no.sock", model="granite_8b")
-	pl = p._build_payload(task="hub", messages=[], temperature=0.1, model="")
-	assert pl["model"] == "granite_8b"
-
-
-def test_payload_extra_solo_si_presentes():
-	p = SipInferenceProvider(socket_path="/tmp/no.sock")
-	pl = p._build_payload(task="minion_tool", messages=[], temperature=0.2, max_tokens=8, stop=None, tools=[{"x": 1}])
-	assert pl["max_tokens"] == 8
-	assert "stop" not in pl
-	assert pl["tools"] == [{"x": 1}]
-
-
-def test_default_model_es_vacio():
-	# No debe reaparecer el wildcard muerto.
-	assert SipInferenceProvider(socket_path="/tmp/no.sock").model == ""
-
-
-def _serve_once(sock_path, status, body):
-	"""Servidor HTTP mínimo sobre UDS: atiende UNA petición y guarda su payload."""
-	import json
-	import socket
-	import threading
-
-	server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-	server.bind(sock_path)
-	server.listen(1)
+def _capture_chat(monkeypatch, response=None):
 	seen = {}
 
-	def _handle():
-		conn, _ = server.accept()
-		with conn:
-			data = b""
-			while b"\r\n\r\n" not in data:
-				data += conn.recv(65536)
-			head, _, rest = data.partition(b"\r\n\r\n")
-			length = next(int(h.split(b":", 1)[1]) for h in head.split(b"\r\n") if h.lower().startswith(b"content-length"))
-			while len(rest) < length:
-				rest += conn.recv(65536)
-			seen["payload"] = json.loads(rest)
-			raw = body.encode()
-			conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\n\r\n".encode() + raw)
-		server.close()
+	def fake_chat(self, messages, *, model, **params):
+		seen["model"] = model
+		seen["messages"] = messages
+		seen["params"] = params
+		if response is not None:
+			return response
+		return InferenceResponse({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
 
-	threading.Thread(target=_handle, daemon=True).start()
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
+	monkeypatch.setattr(task_models, "resolve_task_conduct", _conduct)
 	return seen
 
 
-def test_chat_aflora_el_error_del_daemon(tmp_path):
-	# Regresión: un 400 del daemon ({"error": ...}) reventaba con KeyError 'choices'.
-	sock = str(tmp_path / "sip.sock")
-	_serve_once(sock, 400, "{\"error\": \"model 'granite_4_2_8b' no es candidato de la task 'minion_tool' (K1)\"}")
-	with pytest.raises(SipInferenceError) as exc:
-		SipInferenceProvider(socket_path=sock, model="granite_4_2_8b").chat([{"role": "user", "content": "hi"}], timeout=5)
-	assert "HTTP 400" in str(exc.value) and "K1" in str(exc.value)
+def test_generate_resuelve_task_local_y_no_manda_task_al_router(monkeypatch):
+	seen = _capture_chat(monkeypatch)
+	out = RouterInferenceProvider().generate("hola", task="hub", temperature=0.2, max_tokens=16)
+	assert out == "ok"
+	assert seen["model"] == "granite_4_2_8b"
+	assert seen["params"]["temperature"] == 0.2
+	assert seen["params"]["max_tokens"] == 16
+	assert seen["params"]["thinking"] == "off"
+	assert seen["params"]["top_p"] == 0.95
+	assert "task" not in seen["params"]
 
 
-def test_generate_aflora_el_503_del_daemon(tmp_path):
-	"""Regresión 2026-12-05: un 503 por VRAM se filtraba como KeyError 'choices'.
+def test_generate_model_explicito_gana_sobre_task(monkeypatch):
+	seen = _capture_chat(monkeypatch)
+	RouterInferenceProvider(model="granite_8b").generate("hola", task="hub")
+	assert seen["model"] == "granite_8b"
+	seen2 = _capture_chat(monkeypatch)
+	RouterInferenceProvider(model="granite_8b").generate("hola", task="hub", model="k2_horizon_7b")
+	assert seen2["model"] == "k2_horizon_7b"
 
-	`generate` debe lanzar el error tipado con el status y el cuerpo, para que
-	el distiller lo clasifique como transitorio (`llm_unavailable`) y no como
-	una salida inválida del modelo.
-	"""
-	sock = str(tmp_path / "sip.sock")
-	_serve_once(
-		sock,
-		503,
-		'{"error":"No usable device in [\'gpu\']: VRAM insuficiente para \'k2_horizon_7b\'"}',
+
+def test_model_vacio_por_llamada_no_pisa_el_del_provider(monkeypatch):
+	seen = _capture_chat(monkeypatch)
+	RouterInferenceProvider(model="granite_8b").generate("hola", task="hub", model="")
+	assert seen["model"] == "granite_8b"
+
+
+def test_generate_mensajes_explicitos_y_system_prompt(monkeypatch):
+	seen = _capture_chat(monkeypatch)
+	RouterInferenceProvider().generate("user", system_prompt="sys")
+	assert seen["messages"] == [
+		{"role": "system", "content": "sys"},
+		{"role": "user", "content": "user"},
+	]
+	seen2 = _capture_chat(monkeypatch)
+	RouterInferenceProvider().generate(
+		"ignored", messages=[{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
 	)
-	with pytest.raises(SipInferenceError, match="HTTP 503.*VRAM insuficiente"):
-		SipInferenceProvider(socket_path=sock).generate("hi", task="hub", timeout=5)
+	assert len(seen2["messages"]) == 2
 
 
-def test_chat_respuesta_no_json_es_error_claro(tmp_path):
-	sock = str(tmp_path / "sip.sock")
-	_serve_once(sock, 502, "Bad Gateway")
-	with pytest.raises(SipInferenceError, match="HTTP 502.*Bad Gateway"):
-		SipInferenceProvider(socket_path=sock).chat([{"role": "user", "content": "hi"}], timeout=5)
-
-
-def test_chat_devuelve_el_mensaje_y_reenvia_la_conducta(tmp_path):
-	sock = str(tmp_path / "sip.sock")
-	seen = _serve_once(sock, 200, '{"choices": [{"message": {"role": "assistant", "content": "ok"}}]}')
-	msg = SipInferenceProvider(socket_path=sock).chat(
-		[{"role": "user", "content": "hi"}], tools=[{"x": 1}], tool_choice="auto", temperature=1.0, max_tokens=2048, timeout=5
+def test_chat_reenvia_tools_y_devuelve_message(monkeypatch):
+	msg = {
+		"role": "assistant",
+		"content": None,
+		"tool_calls": [{"id": "c1", "type": "function", "function": {"name": "run_bash", "arguments": "{}"}}],
+	}
+	seen = _capture_chat(monkeypatch, InferenceResponse({"choices": [{"message": msg}]}))
+	out = RouterInferenceProvider().chat(
+		[{"role": "user", "content": "hi"}],
+		tools=[{"type": "function", "function": {"name": "run_bash"}}],
+		tool_choice="auto",
+		temperature=1.0,
+		max_tokens=2048,
+		response_format={"type": "json_object"},
 	)
-	assert msg == {"role": "assistant", "content": "ok"}
-	assert seen["payload"]["task"] == "minion_tool"
-	assert seen["payload"]["temperature"] == 1.0 and seen["payload"]["max_tokens"] == 2048
+	assert out == msg
+	assert seen["model"] == "granite_4_2_8b"
+	assert seen["params"]["tools"][0]["function"]["name"] == "run_bash"
+	assert seen["params"]["tool_choice"] == "auto"
+	assert seen["params"]["response_format"] == {"type": "json_object"}
+	assert seen["params"]["temperature"] == 1.0
+	assert seen["params"]["max_tokens"] == 2048
+	assert "task" not in seen["params"]
+
+
+def test_error_del_router_se_propaga_tipado(monkeypatch):
+	def fail_chat(self, messages, *, model, **params):
+		raise InferenceError("VRAM insuficiente", status=503, code="backend_unavailable", type="server_error")
+
+	monkeypatch.setattr(InferenceClient, "chat", fail_chat)
+	monkeypatch.setattr(task_models, "resolve_task_conduct", _conduct)
+	with pytest.raises(InferenceError) as exc:
+		RouterInferenceProvider().generate("hi", task="hub")
+	assert exc.value.status == 503 and "VRAM" in str(exc.value)
+
+
+def test_chat_sin_choices_es_error_claro(monkeypatch):
+	_capture_chat(monkeypatch, InferenceResponse({"choices": []}))
+	with pytest.raises(InferenceError, match="sin choices"):
+		RouterInferenceProvider().chat([{"role": "user", "content": "hi"}])
+
+
+def test_provider_es_alias_de_compatibilidad():
+	assert SipInferenceProvider is RouterInferenceProvider
+
+
+def test_generate_timeout_contra_router_mudo(tmp_path, monkeypatch):
+	"""Un router que acepta la conexión y nunca responde expira tipado."""
+	monkeypatch.setattr(task_models, "resolve_task_conduct", _conduct)
+	sock_path = str(tmp_path / "mute.sock")
+	server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+	server.bind(sock_path)
+	server.listen(1)
+
+	def _accept_and_ignore():
+		try:
+			conn, _ = server.accept()
+			threading.Event().wait(5)
+			conn.close()
+		except Exception:
+			pass
+
+	threading.Thread(target=_accept_and_ignore, daemon=True).start()
+	monkeypatch.setenv("REDPILL_ROUTER_SOCKET", sock_path)
+	monkeypatch.delenv("REDPILL_ROUTER_URL", raising=False)
+	try:
+		with pytest.raises(InferenceError) as exc:
+			RouterInferenceProvider().generate("hola", timeout=1)
+		assert getattr(exc.value, "code", "") == "timeout"
+	finally:
+		server.close()

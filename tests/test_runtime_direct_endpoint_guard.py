@@ -24,11 +24,7 @@ SIP_SOCKET_NAME = "SIP_SOCKET_PATH"
 
 # Excepciones con su razón y rodaja de eliminación. Claves relativas a src/red_pill.
 SIP_ALLOWLIST: dict[str, str] = {
-	"cli.py": "R3: registro SipInferenceProvider en CLI",
-	"config.py": "R3: definición de SIP_SOCKET_PATH hasta retirar el adaptador",
-	"core/providers.py": "R3: SipInferenceProvider/ProviderRegistry salen del runtime",
-	"mcp_server.py": "R3: registro SipInferenceProvider en MCP",
-	"swarm/orchestrator.py": "R3: registro SipInferenceProvider en orquestador",
+	"config.py": "R3: definición de SIP_SOCKET_PATH para el adaptador de entrada legacy y su centinela",
 	"utils/sip.py": "R3: adaptador UDS entrante legacy (ya proxya al router)",
 	"metabolism/sentinel_plugins/check_sip_provisioning.py": "R3: centinela del aprovisionamiento SIP legacy",
 }

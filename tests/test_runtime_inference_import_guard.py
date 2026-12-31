@@ -17,10 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = ROOT / "src" / "red_pill"
 
 ALLOWLIST: dict[str, tuple[set[str], str]] = {
-	"core/providers.py": (
-		{"import:llama_cpp", "import:torch", "torch.cuda"},
-		"R3: SipInferenceProvider/LlamaCppInferenceProvider salen del runtime",
-	),
 	"inference/runtime.py": (
 		{"import:llama_cpp"},
 		"F2: handlers de thinking se mueven al router/runner",

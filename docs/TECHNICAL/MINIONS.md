@@ -222,5 +222,6 @@ Is there an LLM decision to make?
   see the ROADMAP item to promote it to a versioned source file.
 
 See also: `swarm/bridges/` (bridge implementations & the cascade), `swarm/agents/local_minion.py`
-(the in-house loop), `core/providers.py::SipInferenceProvider` (local inference client),
+(the in-house loop), `core/providers.py::RouterInferenceProvider` (local inference
+provider over `inference_client`; alias legado `SipInferenceProvider`),
 and the CPU-fallback worker isolation rationale in `docs/TECHNICAL/DECISION_LOG.md`.

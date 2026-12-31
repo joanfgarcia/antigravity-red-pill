@@ -6,11 +6,11 @@ import time
 import uuid
 from typing import List, Union, cast
 
-from red_pill.config import FLOW_REGISTRY_PATH, SIP_SOCKET_PATH
+from red_pill.config import FLOW_REGISTRY_PATH
 from red_pill.core.inbox import MinionInbox
 from red_pill.core.model_registry import ModelRegistry
 from red_pill.core.notifier import SovereignNotifier
-from red_pill.core.providers import BitNetInferenceProvider, OpenAIInferenceProvider, ProviderRegistry, SipInferenceProvider
+from red_pill.core.providers import BitNetInferenceProvider, OpenAIInferenceProvider, ProviderRegistry, RouterInferenceProvider
 from red_pill.swarm.base import Minion, SwarmResult
 from red_pill.swarm.factory import MinionFactory
 from red_pill.swarm.flow_engine import FlowEngine
@@ -131,9 +131,8 @@ class GruOrchestrator:
 		if api_key:
 			ProviderRegistry.register_inference_provider("openai", OpenAIInferenceProvider(api_key=api_key), default=True)
 
-		# 2. SIP Provider (Local Socket)
-		if os.path.exists(SIP_SOCKET_PATH):
-			ProviderRegistry.register_inference_provider("sip", SipInferenceProvider(socket_path=SIP_SOCKET_PATH))
+		# 2. Router Provider (local inference via inference_client; RFC-INFER-001 R3)
+		ProviderRegistry.register_inference_provider("router", RouterInferenceProvider())
 
 		# 3. BitNet Provider (Direct Binary)
 		# Path from experimental investigation

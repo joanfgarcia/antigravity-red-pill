@@ -309,3 +309,39 @@ class TestHardening:
 		]
 		window = trim_history_window(turns, 2)
 		assert [t["role"] for t in window] == ["assistant", "tool", "user"]
+
+
+
+def test_mini_session_accepts_router_provider(tmp_path, monkeypatch):
+	"""MiniSession es provider-agnóstico (ChatProvider): acepta RouterInferenceProvider."""
+	from red_pill.core import task_models
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+	from red_pill.core.providers import RouterInferenceProvider
+
+	seen = {}
+
+	def fake_chat(self, messages, *, model, **params):
+		seen["model"] = model
+		seen["params"] = params
+		return InferenceResponse({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
+	monkeypatch.setattr(
+		task_models,
+		"resolve_task_conduct",
+		lambda task: {"profile": "granite_4_2_8b", "temperature": 0.0, "max_tokens": 512, "thinking": "off"},
+	)
+	workspace = tmp_path / "ws"
+	workspace.mkdir()
+	config = MiniConfig(
+		workspace=str(workspace),
+		continuity_id="alma-mini-router",
+		mission_id="mission:mini-router",
+		db_path=str(tmp_path / "session.db"),
+		affinity=["mission:mini-router"],
+	)
+	session = MiniSession(config, {"forge": RouterInferenceProvider()})
+	result = session.run("forge", system_prompt="s", task="hola")
+	assert result["text"] == "ok"
+	assert seen["model"] == "granite_4_2_8b"
+	assert "task" not in seen["params"]

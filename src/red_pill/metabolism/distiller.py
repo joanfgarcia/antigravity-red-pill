@@ -340,7 +340,7 @@ def distill_engram(
 	}
 
 	prompt_text = f"DATA:\n{raw_content}"
-	provider_alias = params.get("provider_alias", "sip")
+	provider_alias = params.get("provider_alias", "router")
 
 	try:
 		# Intentar obtener el proveedor configurado, fallback al por defecto
@@ -1151,7 +1151,7 @@ def synthesize_hub_v2(
 	`SLEEP_HUB_SUMMARY_TARGET_CHARS`; si aun así sigue largo, se recorta en
 	frontera de frase (contrato de salida, AD-116).
 	"""
-	from red_pill.core.providers import ProviderRegistry, SipInferenceProvider
+	from red_pill.core.providers import ProviderRegistry, RouterInferenceProvider
 
 	cfg_params = load_distiller_config(config_yaml_path).synthesize_hub_v2
 	params = cfg_params.model_dump()
@@ -1221,7 +1221,7 @@ def synthesize_hub_v2(
 	large_threshold = max(0, int(getattr(cfg, "SLEEP_HUB_LARGE_INPUT_CHARS", 0) or 0))
 	large_model = str(getattr(cfg, "SLEEP_HUB_LARGE_MODEL", "") or "").strip()
 	large_prompt_file = str(getattr(cfg, "SLEEP_HUB_LARGE_PROMPT", "") or "").strip()
-	large_enabled = bool(large_threshold and large_model and str(params.get("provider_alias") or "") == "sip")
+	large_enabled = bool(large_threshold and large_model and str(params.get("provider_alias") or "router") in ("router", "sip"))
 	large_system_prompt = ""
 	if large_enabled and large_prompt_file and not override_prompt and prompt_file == "hub_synthesis_v2.txt":
 		large_system_prompt = load_prompt_text(large_prompt_file)
@@ -1273,7 +1273,7 @@ def synthesize_hub_v2(
 			"truncated": False,
 		}
 
-	provider_alias = params.get("provider_alias", "sip")
+	provider_alias = params.get("provider_alias", "router")
 	temperature = float(params.get("temperature", 0.1))
 	forced_model = str(params.get("model") or "").strip()
 	fallback_models = [str(m).strip() for m in (params.get("fallback_models") or []) if str(m).strip()]
@@ -1324,7 +1324,7 @@ def synthesize_hub_v2(
 		base_model = (
 			forced_model
 			or str(getattr(provider, "model", "") or "")
-			or (large_model if use_large and isinstance(provider, SipInferenceProvider) else "")
+			or (large_model if use_large and isinstance(provider, RouterInferenceProvider) else "")
 		)
 		# Cadena de modelos: el titular y, si falla, los respaldos declarados para
 		# la task. Es PEGAJOSA: el primer respaldo que responde sirve al resto de
@@ -1758,7 +1758,7 @@ def classify_category(
 
 	prompt_file = params.get("prompt_file", "classify_category.txt")
 	system_prompt = load_prompt_text(prompt_file, override_text=override_prompt)
-	provider_alias = params.get("provider_alias", "sip")
+	provider_alias = params.get("provider_alias", "router")
 	temperature = float(params.get("temperature", 0.0))
 
 	try:
@@ -1808,7 +1808,7 @@ def audit_engram_quality(
 
 	try:
 		try:
-			provider = ProviderRegistry.get_inference_provider("sip")
+			provider = ProviderRegistry.get_inference_provider("router")
 		except RuntimeError:
 			provider = ProviderRegistry.get_inference_provider()
 

@@ -3,6 +3,8 @@ import os
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Iterator, List, Optional
 
+from red_pill.core.inference_client import InferenceError
+
 logger = logging.getLogger(__name__)
 
 
@@ -95,6 +97,12 @@ class ProviderRegistry:
 	@classmethod
 	def get_inference_provider(cls, name: Optional[str] = None) -> BaseInferenceProvider:
 		key = name or cls._default_inference_key
+		# Alias legado: configs/scripts antiguos pueden pedir `sip` o `router`
+		# (RFC-INFER-001 R3); ambos resuelven al mismo provider registrado.
+		if key in ("sip", "router"):
+			alt = "router" if key == "sip" else "sip"
+			if key not in cls._inference_providers and alt in cls._inference_providers:
+				key = alt
 		if not key or key not in cls._inference_providers:
 			raise RuntimeError(f"No inference provider registered for key: {key}")
 		return cls._inference_providers[key]
@@ -142,155 +150,158 @@ class OpenAIInferenceProvider(BaseInferenceProvider):
 		return iter([])
 
 
-class SipInferenceError(RuntimeError):
-	"""El daemon SIP respondió sin `choices` (400/503 con `error`, o no-JSON)."""
+# Compatibilidad de nombre: los errores del provider local son los del seam.
+SipInferenceError = InferenceError
+
+_GENERATE_CHAT_PARAMS = frozenset(
+	{
+		"max_tokens",
+		"stop",
+		"seed",
+		"response_format",
+		"tools",
+		"tool_choice",
+		"top_p",
+		"top_k",
+		"min_p",
+		"thinking",
+		"reasoning_effort",
+		"chat_template_kwargs",
+		"repeat_penalty",
+		"repeat_last_n",
+		"metadata",
+		"temperature",
+	}
+)
 
 
-class SipInferenceProvider(BaseInferenceProvider):
-	"""Provider for Sovereign Inference Proxy (SIP) over Unix Sockets.
+class RouterInferenceProvider(BaseInferenceProvider):
+	"""Provider de inferencia local sobre el router (RFC-INFER-001 D-06/R3).
 
-	`model` vacío (default) = NO se envía el campo `model`: el daemon resuelve el
-	selector por `task`/config/env. Un `model` inválido tiene prioridad sobre
-	`task` (AD-030) y tumbaba la llamada con HTTP 500 — el viejo default
-	`"*Q4_K_M.gguf"` (glob muerto) rompía la síntesis de hubs (2026-09-28).
+	No abre sockets ni conoce endpoints de motores: habla el contrato a través
+	de ``core.inference_client`` y resuelve ``task → model_id`` y la conducta
+	localmente con ``core.task_models``. ``model`` explícito (constructor o por
+	llamada, p. ej. el híbrido de hubs) gana al candidato default de la tarea;
+	el router nunca recibe el nombre de la tarea.
 	"""
 
-	def __init__(self, socket_path: str, model: str = ""):
-		self.socket_path = socket_path
+	def __init__(self, model: str = "", *, client: Any = None, timeout: float = 600.0):
 		self.model = model
+		self._client = client
+		self.timeout = float(timeout)
 
-	def _build_payload(self, *, task: str, messages: list, temperature: float, **extra) -> dict:
-		"""Payload OpenAI-compatible para el daemon (sin `model` si está vacío)."""
-		payload: dict = {"task": task, "messages": messages, "temperature": temperature}
-		# `model` por llamada (AD-115 híbrido de hubs): gana sobre el modelo del
-		# provider; vacío = no se envía y el daemon resuelve por `task`.
-		model = str(extra.get("model") or self.model or "").strip()
-		if model:
-			payload["model"] = model
-		for key in (
-			"max_tokens",
-			"stop",
-			"seed",
-			"response_format",
-			"tools",
-			"tool_choice",
-			"top_p",
-			"top_k",
-			"min_p",
-			"thinking",
-			"reasoning_effort",
-			"chat_template_kwargs",
-		):
-			if extra.get(key) is not None:
-				payload[key] = extra[key]
-		return payload
+	def _get_client(self) -> Any:
+		if self._client is None:
+			from red_pill.core.inference_client import InferenceClient
+
+			self._client = InferenceClient(timeout=self.timeout)
+		return self._client
+
+	def health(self, timeout: float = 2.0) -> bool:
+		try:
+			return self._get_client().healthz(timeout=timeout).get("status") == "ok"
+		except Exception:
+			return False
+
+	@staticmethod
+	def _messages(prompt: str, kwargs: Dict[str, Any]) -> List[Dict[str, Any]]:
+		messages = kwargs.get("messages")
+		if isinstance(messages, list) and messages:
+			return list(messages)
+		out: List[Dict[str, Any]] = []
+		system = kwargs.get("system_prompt", kwargs.get("system"))
+		if system is not None:
+			out.append({"role": "system", "content": str(system)})
+		out.append({"role": "user", "content": prompt})
+		return out
+
+	@staticmethod
+	def _chat_params(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+		return {key: value for key, value in kwargs.items() if key in _GENERATE_CHAT_PARAMS and value is not None}
+
+	def _model_override(self, model: Any = None) -> Optional[str]:
+		chosen = str(model or self.model or "").strip()
+		return chosen or None
 
 	def generate(self, prompt: str, **kwargs) -> str:
-		import http.client
-		import json
-		import socket
+		from red_pill.core.task_models import extract_chat_content, task_chat
 
-		import red_pill.config as cfg
-
-		# Sin timeout, un proxy que acepta la conexión pero nunca responde (modelo
-		# descargado, GPU comprometida) bloquea INDEFINIDAMENTE: el sueño del
-		# 29 jul 2026 se quedó 4h colgado en hub synthesis por esto. El error debe
-		# fluir al manejo de fallos del llamante (consecutive_llm_failures), no
-		# congelar el ciclo entero.
-		timeout = int(kwargs.get("timeout", cfg.LLM_GENERATE_TIMEOUT))
-
-		class UnixHTTPConnection(http.client.HTTPConnection):
-			def __init__(self, path: str, timeout: int):
-				super().__init__("localhost", timeout=timeout)
-				self.path = path
-
-			def connect(self):
-				self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-				self.sock.settimeout(self.timeout)
-				self.sock.connect(self.path)
-
-		payload = self._build_payload(
-			task=str(kwargs.get("task") or "conversation"),  # AD-030
-			messages=kwargs.get("messages", [{"role": "user", "content": prompt}]),
-			temperature=kwargs.get("temperature", 0.3),
-			max_tokens=kwargs.get("max_tokens"),
-			stop=kwargs.get("stop"),
-			seed=kwargs.get("seed"),
-			response_format=kwargs.get("response_format"),
-			model=kwargs.get("model"),
-			top_p=kwargs.get("top_p"),
-			top_k=kwargs.get("top_k"),
-			min_p=kwargs.get("min_p"),
-			thinking=kwargs.get("thinking"),
-			reasoning_effort=kwargs.get("reasoning_effort"),
-			chat_template_kwargs=kwargs.get("chat_template_kwargs"),
+		task_id = str(kwargs.get("task") or kwargs.get("task_id") or "conversation")
+		timeout = kwargs.get("timeout")
+		response = task_chat(
+			self._get_client(),
+			task_id,
+			self._messages(prompt, kwargs),
+			model=self._model_override(kwargs.get("model")),
+			placement=kwargs.get("placement"),
+			timeout=float(timeout) if timeout is not None else None,
+			**self._chat_params(kwargs),
 		)
+		return extract_chat_content(response)
 
-		conn = UnixHTTPConnection(self.socket_path, timeout=timeout)
-		headers = {"Content-Type": "application/json"}
-		conn.request("POST", "/v1/chat/completions", body=json.dumps(payload), headers=headers)
-		response = conn.getresponse()
-		raw_resp = response.read().decode()
-		try:
-			data = json.loads(raw_resp)
-			return str(data["choices"][0]["message"]["content"])
-		except (KeyError, IndexError, TypeError, json.JSONDecodeError) as e:
-			# El daemon responde 503/400 con {"error": ...} cuando no puede
-			# cargar el modelo (p.ej. VRAM). Antes se filtraba el KeyError
-			# 'choices' y el llamante no podía distinguir «no hubo respuesta»
-			# de «respuesta inservible». El tipo es la frontera (2026-12-05).
-			detail = raw_resp[:1000]
-			logger.error(f"[SIP] generate sin choices (HTTP {response.status}, {e}): {detail}")
-			raise SipInferenceError(f"SIP generate failed (HTTP {response.status}): {detail}") from e
+	def chat(
+		self,
+		messages: List[Dict[str, Any]],
+		*,
+		tools: Optional[List[Dict[str, Any]]] = None,
+		tool_choice: Optional[str] = None,
+		temperature: float = 0.3,
+		max_tokens: int = 1024,
+		response_format: Optional[Dict[str, Any]] = None,
+		timeout: int = 600,
+		task: Optional[str] = None,
+		model: Optional[str] = None,
+		**params: Any,
+	) -> Dict[str, Any]:
+		"""Chat con tools/conducta; devuelve el ``message`` assistant (incl. tool_calls)."""
+		from red_pill.core.task_models import task_chat
 
-	def chat(self, messages, *, tools=None, tool_choice=None, temperature=0.3, max_tokens=1024, response_format=None, timeout=600):
-		"""Full chat call returning the assistant MESSAGE dict (incl. tool_calls).
-
-		Unlike generate() (which returns only text content, used by the distiller),
-		this forwards tools/tool_choice so the endpoint emits OpenAI-style tool_calls.
-		"""
-		import http.client
-		import json
-		import socket
-
-		class UnixHTTPConnection(http.client.HTTPConnection):
-			def __init__(self, path: str, timeout: int):
-				super().__init__("localhost", timeout=timeout)
-				self.path = path
-
-			def connect(self):
-				self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-				self.sock.settimeout(self.timeout)
-				self.sock.connect(self.path)
-
-		payload = self._build_payload(
-			task="minion_tool",
-			messages=messages,
+		task_id = str(task or "minion_tool")
+		call = self._chat_params(params)
+		if tools is not None:
+			call["tools"] = tools
+		if tool_choice is not None:
+			call["tool_choice"] = tool_choice
+		if response_format is not None:
+			call["response_format"] = response_format
+		response = task_chat(
+			self._get_client(),
+			task_id,
+			messages,
+			model=self._model_override(model),
 			temperature=temperature,
 			max_tokens=max_tokens,
-			tools=tools,
-			tool_choice=tool_choice,
-			response_format=response_format,
+			timeout=float(timeout) if timeout is not None else None,
+			**call,
 		)
-
-		conn = UnixHTTPConnection(self.socket_path, timeout=timeout)
-		conn.request("POST", "/v1/chat/completions", body=json.dumps(payload), headers={"Content-Type": "application/json"})
-		response = conn.getresponse()
-		raw = response.read().decode(errors="replace")
-		try:
-			data = json.loads(raw)
-		except ValueError:
-			data = None
-		choices = data.get("choices") if isinstance(data, dict) else None
-		if not choices:
-			# El daemon rechaza con {"error": ...} (p. ej. K1: model no candidato
-			# de la task → 400; sin dispositivo → 503). Antes: KeyError 'choices'.
-			detail = data.get("error") if isinstance(data, dict) and data.get("error") else raw[:500]
-			raise SipInferenceError(f"SIP chat failed (HTTP {response.status}): {detail}")
-		return choices[0]["message"]
+		choices = response.get("choices") if isinstance(response, dict) else None
+		if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+			raise InferenceError(
+				"respuesta sin choices",
+				status=200,
+				code="invalid_response",
+				type="server_error",
+				headers=getattr(response, "headers", None),
+				body=dict(response) if isinstance(response, dict) else None,
+			)
+		message = choices[0].get("message")
+		if not isinstance(message, dict):
+			raise InferenceError(
+				"respuesta sin choices[0].message",
+				status=200,
+				code="invalid_response",
+				type="server_error",
+				headers=getattr(response, "headers", None),
+				body=dict(response) if isinstance(response, dict) else None,
+			)
+		return message
 
 	def stream(self, prompt: str, **kwargs) -> Iterator[str]:
 		return iter([])
+
+
+# Alias legado para scripts/consumidores antiguos; el provider ya no habla SIP.
+SipInferenceProvider = RouterInferenceProvider
 
 
 class BitNetInferenceProvider(BaseInferenceProvider):
@@ -382,333 +393,6 @@ class BitNetInferenceProvider(BaseInferenceProvider):
 
 	def stream(self, prompt: str, **kwargs) -> Iterator[str]:
 		# BitNet subprocess doesn't support easy streaming yet in this wrapper
-		yield self.generate(prompt, **kwargs)
-
-
-class LlamaCppInferenceProvider(BaseInferenceProvider):
-	"""
-	Provider for local GGUF inference using llama-cli directly.
-	Implements BE_WATER: auto-detects CUDA VRAM, systemd-run for OOM shielding,
-	and gracefully degrades to CPU if necessary.
-	"""
-
-	def __init__(self, runner_path: str, model_path: str, use_oom_shield: bool = False, memory_max: str = "10G", ngl: int = 0):
-		self.runner_path = runner_path
-		self.model_path = model_path
-		self.use_oom_shield = use_oom_shield
-		self.memory_max = memory_max
-		self.ngl = ngl
-		self._llm: Optional[Any] = None
-
-	@classmethod
-	def create_be_water(cls, model_name_or_path: str) -> Optional["LlamaCppInferenceProvider"]:
-		import os
-		import shutil
-
-		# AD-049: un perfil anclado a un runtime no-python NO se sirve
-		# por el camino stock. Runtime declarado y ausente → fallo limpio; y si
-		# está presente, este factory no lo sirve (el consumidor debe usar
-		# RuntimeServer, el servidor dedicado del runtime).
-		if os.path.sep not in model_name_or_path:
-			from red_pill.core.model_registry import ModelRegistry
-			from red_pill.core.runtime_registry import RuntimeRegistry
-
-			runtime_id = (ModelRegistry.get_profile(model_name_or_path) or {}).get("runtime")
-			if runtime_id:
-				RuntimeRegistry.require(runtime_id)
-				logger.error(
-					f"[LlamaCppInferenceProvider] '{model_name_or_path}' exige runtime '{runtime_id}' — usa RuntimeServer (servidor dedicado), no el camino stock."
-				)
-				return None
-
-		# 1. Locate runner
-		from red_pill.core.paths import get_workspace_root
-
-		workspace = str(get_workspace_root())
-		runner_path = os.path.join(workspace, "sharing", "3rdparty", "llama_official", "build", "bin", "llama-cli")
-		if not os.path.exists(runner_path):
-			runner_path_opt = shutil.which("llama-cli")
-			if not runner_path_opt:
-				return None
-			runner_path = runner_path_opt
-
-		# 2. Locate model and apply guards
-		model_path = None
-		if os.path.exists(model_name_or_path) and os.path.isfile(model_name_or_path):
-			model_path = os.path.abspath(model_name_or_path)
-		else:
-			# Preset search paths
-			search_paths = [
-				os.path.join(workspace, "models", "gguf", model_name_or_path),
-				os.path.join(workspace, "sharing", "models", "gguf", model_name_or_path),
-				os.path.join(workspace, "sharing", "3rdparty", "BitNet-1.58b", "models", model_name_or_path),
-				os.path.join(workspace, "experimental", "Samantha", model_name_or_path),
-			]
-			for p in search_paths:
-				if os.path.exists(p) and os.path.isfile(p):
-					model_path = os.path.abspath(p)
-					break
-
-		# Guard 1: Verify model existence
-		if not model_path:
-			logger.error(f"[LlamaCppInferenceProvider] Model not found: '{model_name_or_path}'")
-			return None
-
-		# Guard 2: Verify model file size (must be >= 10MB) to prevent corrupt loading
-		try:
-			file_size = os.path.getsize(model_path)
-			if file_size < 10 * 1024 * 1024:
-				logger.error(
-					f"[LlamaCppInferenceProvider] Guard failure: Model file is too small ({file_size / (1024 * 1024):.1f} MB), likely corrupt: {model_path}"
-				)
-				return None
-		except Exception as e:
-			logger.error(f"[LlamaCppInferenceProvider] Guard failure checking file size: {e}")
-			return None
-
-		# Guard 3: Verify extension
-		ext = os.path.splitext(model_path)[1].lower()
-		if ext not in (".gguf", ".bin"):
-			logger.warning(f"[LlamaCppInferenceProvider] Model extension is unusual ({ext}), proceeding with caution: {model_path}")
-
-		# 3. Detect VRAM & NGL
-		ngl = 0
-		try:
-			import torch
-
-			if torch.cuda.is_available():
-				vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
-				if vram_gb > 3.0:
-					ngl = 99
-		except Exception:
-			pass
-
-		# 4. Detect OOM Shield capabilities
-		use_oom_shield = shutil.which("systemd-run") is not None
-		memory_max = "10G"  # Sensible default for 32GB systems, could be dynamic
-
-		logger.info(f"[LlamaCppInferenceProvider] Guard success. Loaded model from: {model_path}")
-		return cls(runner_path=runner_path, model_path=model_path, use_oom_shield=use_oom_shield, memory_max=memory_max, ngl=ngl)
-
-	def generate(self, prompt: str, **kwargs) -> str:
-		if kwargs.get("backtrack_mode") and kwargs["backtrack_mode"] != "none":
-			return self.generate_with_backtrack(prompt, **kwargs)
-
-		import os
-		import subprocess
-
-		import torch
-
-		max_tokens = kwargs.get("max_tokens", 256)
-		temp = kwargs.get("temperature", 0.1)
-
-		# Dynamically calculate minimal context size if not explicitly set to prevent VRAM wastage/OOM
-		if "ctx_size" not in kwargs:
-			# Estimate prompt length by words with safety factor of 2 (to cover BPE tokens)
-			prompt_tokens_est = len(prompt.split()) * 2
-			# Add max_tokens plus a small padding
-			required_tokens = prompt_tokens_est + max_tokens + 16
-			# Find the nearest power of 2 starting at 32
-			ctx_size = 32
-			while ctx_size < required_tokens:
-				ctx_size *= 2
-		else:
-			ctx_size = kwargs["ctx_size"]
-
-		chat_prompt = f"<|user|>\n{prompt}\n<|assistant|>\n"
-
-		# Hardware selection override
-		device = kwargs.get("device", "cuda" if torch.cuda.is_available() else "cpu").lower()
-		ngl = self.ngl
-		runner_path = self.runner_path
-		env = os.environ.copy()
-
-		if device in ("vulkan", "igpu"):
-			# Resolve Vulkan runner
-			from red_pill.core.paths import get_workspace_root
-
-			workspace = str(get_workspace_root())
-			vulkan_runner = os.path.join(workspace, "sharing", "3rdparty", "BitNet-1.58b", "build_vulkan", "bin", "llama-cli")
-			if os.path.exists(vulkan_runner):
-				runner_path = vulkan_runner
-			ngl = kwargs.get("ngl", 99)  # Offload all layers to iGPU
-			# Cap context size to avoid OutOfDeviceMemory on iGPU
-			if "ctx_size" not in kwargs:
-				ctx_size = min(ctx_size, 2048)
-			# Set Vulkan AMD Mesa RADV driver automatically if available
-			if os.path.exists("/usr/share/vulkan/icd.d/radeon_icd.json"):
-				env["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/radeon_icd.json"
-
-		cmd = []
-		if self.use_oom_shield:
-			cmd.extend(["systemd-run", "--user", "--scope", "-p", f"MemoryMax={self.memory_max}"])
-
-		cmd.extend(
-			[
-				str(runner_path),
-				"-m",
-				str(self.model_path),
-				"-p",
-				chat_prompt,
-				"-n",
-				str(max_tokens),
-				"-c",
-				str(ctx_size),
-				"-ngl",
-				str(ngl),
-				"--temp",
-				str(temp),
-				"--simple-io",  # Prevent interactive hang
-			]
-		)
-
-		# Clean LD_LIBRARY_PATH for Vulkan/Native clashes
-		if "LD_LIBRARY_PATH" in env:
-			paths = env["LD_LIBRARY_PATH"].split(":")
-			clean_paths = [p for p in paths if "BitNet" not in p and "ollama" not in p]
-			env["LD_LIBRARY_PATH"] = ":".join(clean_paths)
-
-		try:
-			result = subprocess.run(cmd, capture_output=True, text=True, timeout=1200, env=env)
-			output = result.stdout
-
-			if "<|assistant|>" in output:
-				return output.split("<|assistant|>")[-1].strip()
-			elif "Assistant:" in output:
-				return output.split("Assistant:")[-1].strip()
-
-			lines = [line.strip() for line in output.split("\n") if line.strip()]
-			return lines[-1] if lines else ""
-		except subprocess.TimeoutExpired:
-			return "Error: Local Inference timed out."
-		except Exception as e:
-			return f"Error: Local subprocess failed: {e}"
-
-	def generate_with_backtrack(self, prompt: str, **kwargs) -> str:
-		"""
-		Generates text using the python-native llama_cpp.Llama
-		with token-by-token backtracking and automatic KV-cache recycling.
-		"""
-		import numpy as np
-		from llama_cpp import Llama, llama_get_logits
-
-		max_tokens = kwargs.get("max_tokens", 256)
-		temp = kwargs.get("temperature", 0.7)
-		mode = kwargs.get("backtrack_mode", "confidence")
-		conf_thresh = kwargs.get("conf_thresh", 0.05)
-		lookahead_thresh = kwargs.get("lookahead_thresh", 0.02)
-		entropy_thresh = kwargs.get("entropy_thresh", 4.0)
-		max_backtracks = kwargs.get("max_backtracks", 15)
-
-		if not hasattr(self, "_llm") or self._llm is None:
-			self._llm = Llama(model_path=self.model_path, n_ctx=kwargs.get("ctx_size", 1024), n_gpu_layers=self.ngl, verbose=False)
-
-		llm = self._llm
-		prompt_tokens = llm.tokenize(prompt.encode("utf-8"))
-		current_tokens = list(prompt_tokens)
-		generated: List[int] = []
-
-		blacklist_by_depth: Dict[int, set[int]] = {}
-		depth = 0
-		backtrack_count = 0
-
-		llm.reset()
-		llm.eval(current_tokens)
-		vocab_size = llm.n_vocab()
-
-		while len(generated) < max_tokens:
-			logits_ptr = llama_get_logits(llm.ctx)
-			logits = np.copy(np.ctypeslib.as_array(logits_ptr, shape=(vocab_size,)))
-			curr_blacklist = blacklist_by_depth.get(depth, set())
-
-			if curr_blacklist:
-				for token_id in curr_blacklist:
-					logits[token_id] = -float("Inf")
-
-			if temp <= 0.0:
-				next_token = int(np.argmax(logits))
-				prob = 1.0
-				probs = np.zeros(vocab_size)
-				probs[next_token] = 1.0
-			else:
-				exp_logits = np.exp(logits - np.max(logits))
-				probs = exp_logits / np.sum(exp_logits)
-
-				top_k = kwargs.get("top_k", 40)
-				if top_k > 0:
-					top_k_indices = np.argpartition(probs, -top_k)[-top_k:]
-					min_top_prob = np.min(probs[top_k_indices])
-					probs[probs < min_top_prob] = 0.0
-					probs /= np.sum(probs)
-
-				top_p = kwargs.get("top_p", 0.9)
-				if top_p < 1.0:
-					sorted_indices = np.argsort(probs)[::-1]
-					sorted_probs = probs[sorted_indices]
-					cumulative_probs = np.cumsum(sorted_probs)
-					indices_to_remove = cumulative_probs > top_p
-					indices_to_remove[1:] = indices_to_remove[:-1].copy()
-					indices_to_remove[0] = False
-					probs[sorted_indices[indices_to_remove]] = 0.0
-					probs /= np.sum(probs)
-
-				try:
-					next_token = int(np.random.choice(len(probs), p=probs))
-					prob = probs[next_token]
-				except ValueError:
-					next_token = int(np.argmax(logits))
-					prob = probs[next_token]
-
-			entropy = -np.sum(probs * np.log(probs + 1e-9))
-			trigger_backtrack = False
-
-			if mode == "confidence" and prob < conf_thresh:
-				trigger_backtrack = True
-			elif mode == "entropy" and entropy > entropy_thresh:
-				trigger_backtrack = True
-			elif mode == "lookahead" and len(generated) < max_tokens - 1:
-				llm.eval([next_token])
-				next_logits_ptr = llama_get_logits(llm.ctx)
-				next_logits = np.copy(np.ctypeslib.as_array(next_logits_ptr, shape=(vocab_size,)))
-				exp_logits = np.exp(next_logits - np.max(next_logits))
-				next_probs = exp_logits / np.sum(exp_logits)
-				max_next_prob = np.max(next_probs)
-
-				if max_next_prob < lookahead_thresh:
-					trigger_backtrack = True
-					llm.n_tokens -= 1
-
-			if trigger_backtrack and backtrack_count < max_backtracks:
-				backtrack_count += 1
-				if depth not in blacklist_by_depth:
-					blacklist_by_depth[depth] = set()
-				blacklist_by_depth[depth].add(next_token)
-
-				if len(blacklist_by_depth[depth]) >= 4 and depth > 0:
-					blacklist_by_depth[depth] = set()
-					depth -= 1
-					if generated:
-						generated.pop()
-						current_tokens.pop()
-						llm.n_tokens -= 1
-
-				llm.eval(current_tokens)
-				continue
-
-			generated.append(next_token)
-			current_tokens.append(next_token)
-			depth += 1
-			blacklist_by_depth[depth] = set()
-
-			if mode != "lookahead":
-				llm.eval([next_token])
-
-			if next_token == llm.token_eos():
-				break
-
-		return llm.detokenize(generated).decode("utf-8", errors="ignore").strip()
-
-	def stream(self, prompt: str, **kwargs) -> Iterator[str]:
 		yield self.generate(prompt, **kwargs)
 
 
@@ -857,11 +541,11 @@ class FastFlowLMInferenceProvider(BaseInferenceProvider):
 			yield self.generate(prompt, **kwargs)
 
 
-# Self-registration of default providers
+# Self-registration of default providers (RFC-INFER-001 R3): el provider por
+# defecto es el router local a través de inference_client, nunca un socket de
+# daemon. El alias config `provider_alias: sip` se mantiene en la resolución.
 try:
-	import red_pill.config as cfg
-
-	ProviderRegistry.register_inference_provider("sip", SipInferenceProvider(socket_path=cfg.SIP_SOCKET_PATH), default=True)
+	ProviderRegistry.register_inference_provider("router", RouterInferenceProvider(), default=True)
 except Exception:
 	pass
 
@@ -870,8 +554,6 @@ except Exception:
 # (la guarda de aislamiento lo bloquea, y el proveedor se prueba explícitamente).
 if os.environ.get("REDPILL_TESTING") != "1":
 	try:
-		import red_pill.config as cfg  # noqa: F811
-
 		_flm_url = os.environ.get("FLM_BASE_URL", "http://localhost:52625")
 		_flm_model = os.environ.get("FLM_MODEL", "qwen3:8b")
 		_npu_provider = FastFlowLMInferenceProvider(base_url=_flm_url, model=_flm_model)

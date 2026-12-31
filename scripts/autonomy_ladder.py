@@ -433,10 +433,9 @@ def main() -> int:
 	if args.model:
 		# Target another profile on the same daemon without touching its default.
 		globals()["MODEL"] = args.model
-		import red_pill.config as cfg
-		from red_pill.core.providers import ProviderRegistry, SipInferenceProvider
+		from red_pill.core.providers import ProviderRegistry, RouterInferenceProvider
 
-		ProviderRegistry.register_inference_provider("sip", SipInferenceProvider(socket_path=cfg.SIP_SOCKET_PATH, model=args.model), default=True)
+		ProviderRegistry.register_inference_provider("router", RouterInferenceProvider(model=args.model), default=True)
 
 	wanted = {x.strip().upper() for x in args.only.split(",") if x.strip()}
 	probes = [p for p in PROBES if not wanted or p["id"] in wanted]

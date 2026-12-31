@@ -1,6 +1,6 @@
 """
 LocalBridge — Execution backend using a LOCAL model via red-pill's inference
-providers (SIP / llama.cpp).
+providers (router local).
 
 A GENERATION backend: implements prompt() by calling the configured inference
 provider. It is NOT a tool-using agent — capabilities report mcp_tools=False and
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class LocalBridge(AgentBridge):
-	"""Execution backend: local model (SIP / llama.cpp) via the inference provider."""
+	"""Execution backend: local model via the router inference provider."""
 
 	def __init__(self, provider=None, model_profile: Optional[str] = None):
 		self._provider = provider
@@ -31,9 +31,9 @@ class LocalBridge(AgentBridge):
 			return self._provider
 		from red_pill.core.providers import ProviderRegistry
 
-		prov = ProviderRegistry.get_inference_provider("sip")
+		prov = ProviderRegistry.get_inference_provider("router")
 		if not prov:
-			raise RuntimeError("No local inference provider available (SIP).")
+			raise RuntimeError("No local inference provider available (router).")
 		return prov
 
 	def get_capabilities(self) -> BridgeCapabilities:
@@ -198,6 +198,6 @@ class LocalToolBridge(AgentBridge):
 		try:
 			from red_pill.core.providers import ProviderRegistry
 
-			return ProviderRegistry.get_inference_provider("sip") is not None
+			return ProviderRegistry.get_inference_provider("router") is not None
 		except Exception:
 			return False

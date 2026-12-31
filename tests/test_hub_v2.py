@@ -115,11 +115,11 @@ def _patch_custom(monkeypatch, provider):
 
 
 def _sip_provider(monkeypatch, payload):
-	"""Provider SIP real (isinstance) con `generate` interceptado."""
+	"""Provider router real (isinstance) con `generate` interceptado."""
 	from red_pill.core import providers
-	from red_pill.core.providers import SipInferenceProvider
+	from red_pill.core.providers import RouterInferenceProvider
 
-	provider = SipInferenceProvider(socket_path="/tmp/no.sock")
+	provider = RouterInferenceProvider()
 	calls: list[dict] = []
 
 	def fake_generate(prompt, messages=None, temperature=0.1, **kwargs):
@@ -385,3 +385,36 @@ def test_el_maestro_pide_menos_que_las_partes(monkeypatch):
 	system = provider.generate.call_args.kwargs["messages"][0]["content"]
 	assert "700 caracteres" in system
 	assert "800 caracteres" not in system, "el maestro no debe recibir el target de las partes"
+
+
+
+def test_synthesize_hub_v2_router_provider_resuelve_task_hub_local(monkeypatch):
+	"""Hub real con RouterInferenceProvider: task hub -> model_id local, sin task en router."""
+	from red_pill.core import task_models
+	from red_pill.core.inference_client import InferenceClient, InferenceResponse
+	from red_pill.core.providers import ProviderRegistry, RouterInferenceProvider
+
+	seen = {}
+
+	def fake_chat(self, messages, *, model, **params):
+		seen["model"] = model
+		seen["params"] = params
+		return InferenceResponse(
+			{"choices": [{"message": {"content": json.dumps({"title": "T", "summary": "S", "texture": "", "lang": "es"})}}]}
+		)
+
+	monkeypatch.setattr(InferenceClient, "chat", fake_chat)
+	monkeypatch.setattr(
+		task_models,
+		"resolve_task_conduct",
+		lambda task: {"profile": "k2_horizon_7b", "temperature": 0.1, "max_tokens": 1024, "thinking": "off"},
+	)
+	monkeypatch.setattr(
+		ProviderRegistry,
+		"get_inference_provider",
+		classmethod(lambda cls, name=None: RouterInferenceProvider()),
+	)
+	hub = synthesize_hub_v2(CHUNKS)
+	assert hub["title"] == "T"
+	assert seen["model"] == "k2_horizon_7b"
+	assert "task" not in seen["params"]

@@ -41,6 +41,7 @@ _PROVIDER_FAMILY = {
 	"local": "local",
 	"local-tools": "local",
 	"sip": "local",
+	"router": "local",
 	"direct": "local",
 	"openai": "local",
 	"anthropic": "local",
