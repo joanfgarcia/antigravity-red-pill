@@ -9,8 +9,10 @@
 > genéricos, placement, lease, freeze/restore, sesiones/continuidad y `POST
 > /v1/classify` (Laya como adaptador CPU sustituible). La taxonomía vigente es
 > **motor/runner → gobernador (local-router) → cliente (red-pill)**; el legacy
-> SIP (`redpill-llm.service`/`run_dual_bind.py`) queda como adaptador temporal
-> en retirada tras cero tráfico. Detalle: `docs/TECHNICAL/LOCAL_ROUTER.md`.
+> SIP (`redpill-llm.service`/`run_dual_bind.py`/`setup_background_model.sh`)
+> quedó retirado en F2-d: los runners (llama-server/PolyStrata) son unidades
+> tontas en loopback detrás del router y el único gobernador/listener de
+> contrato es `local-router`. Detalle: `docs/TECHNICAL/LOCAL_ROUTER.md`.
 **Analyst**: The Architect
 **Date**: 2026-09-16
 

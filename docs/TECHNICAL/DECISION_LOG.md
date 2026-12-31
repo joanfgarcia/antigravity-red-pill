@@ -5237,7 +5237,7 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 ## [AD-207] Router local como gobernador único: F2 de RFC-INFER-001
 
 **Date**: 2026-12-31
-**Status**: IMPLEMENTADO en rama `feat/infer-f1-inference-client` (worktree `infer-f1-inference-client`, sin push); F2-a..F2-c/F2-e cerrados con tests; F2-d (ventana de cero tráfico y retirada del legacy) pendiente de acuerdo con el Operador.
+**Status**: IMPLEMENTADO en rama `feat/infer-f1-inference-client` (worktree `infer-f1-inference-client`, sin push); F2-a..F2-e cerrados con tests; F2-d completado en AD-208 (legacy retirado tras integrar en `next` y bench Dokimé 15/15).
 **Context**: el router local (`scripts/local_router.py`) importaba `red_pill.core.kv_freeze`, `red_pill.local_catalog` y `red_pill.core.paths`, no tenía transporte UDS ni CLI propia, y el contrato §4.0.4 D-05/D-08/D-10 (UDS/TCP, placement, sesión/continuidad, `/admin/sessions/drop`) aún no estaba implementado. El dual-bind legacy seguía siendo un segundo gobernador en `:8760`.
 **Decision**:
 1. **Secesión interna**: `local_router/` es el paquete propio del router con `paths.py`, `kv_freeze.py`, `catalog.py`, `router.py`, `cli.py` y `__main__.py`; cero imports `red_pill.*`; `scripts/local_router.py` se retira y el único entrypoint es `python -m local_router`. `python -m local_router --check` arranca con `red_pill` bloqueado y sin `llama_cpp`/`torch`/`/dev/nvidia*`.
@@ -5247,4 +5247,18 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 5. **Sesión/continuidad (D-10)**: cabeceras `X-Inference-Session`/alias legacy y `X-Inference-Continuity: none|session` (default `none`); solo `session` con id congela/restaura; unload/lease no congelan sesiones `none`; `POST /admin/sessions/drop` limpia checkpoints; `/status.sessions` unifica activas y congeladas.
 **Alternatives**: mantener el router en `scripts/` e importar copias de vuelta desde red-pill — rechazado (rompe la auditoría de imports y F3); exponer CLI con lógica propia contra systemd — rechazado (duplicaría la API y abriría un camino no contractual).
 **Rationale / Evidence**: `tests/test_local_router_isolation.py` (AST sin `red_pill`, `--check` con import bloqueado, sin motores/nvidia), `tests/test_local_router_f2.py` (placement, continuidad, drop/restore, UDS y TCP con el mismo resultado, CLI texto/`--json` = API), `tests/test_task_models.py` (matriz de paridad de tareas activas + router sin nombres de dominio). Docs actualizadas: `LOCAL_ROUTER.md`, `LOCAL_CATALOG.md`, `ARCHITECTURE.md`, unidad `deploy/local_router/redpill-local-router.service` (`python -m local_router`).
-**Consequences**: el router ya es independiente de red-pill en código y contrato; el legacy SIP sigue vivo en `:8760` y `run_dual_bind.py` hasta que el Operador acuerde la ventana de cero tráfico para apagarlo y retirarlo (F2-d). No se hace push.
+**Consequences**: el router ya es independiente de red-pill en código y contrato; el legacy SIP se retiró en F2-d (AD-208). No se hace push.
+
+## [AD-208] F2-d: retirada del legacy dual-bind, runner Granite nativo y cierre de F2
+
+**Date**: 2026-12-31
+**Status**: IMPLEMENTADO en `next` (merge local de `feat/infer-f1-inference-client`, sin push); router desplegado y bench Dokimé 15/15; legacy apagado y retirado.
+**Context**: tras integrar F2-a/b/c/e en `next` y verificar el router nuevo con `scripts/bench_suite.py --provider local-router --model puli-1.5-30b-ptq1g` desde Dokimé (15/15 OK), faltaba cerrar F2-d: apagar el daemon dual-bind (`redpill-llm.service`/`run_dual_bind.py`) y retirar su template. El catálogo vivo servía `granite_4_2_8b` a través de ese daemon, así que retirarlo sin sustituto rompía `refine`/`validate`/`conversation`/`edge`.
+**Decision**:
+1. `granite_4_2_8b` pasa a un runner tonto propio (`deploy/local_router/redpill-granite.service`): `llama-server` con `--alias granite_4_2_8b` en `127.0.0.1:8760`, gestionado por el router (unidad `redpill-granite.service` en `local_router.json`).
+2. Se retira `scripts/setup_background_model.sh` y los centinelas/plugins del legacy (`check_sip.py`, `check_sip_provisioning.py` y sus tests); el auto-heal `sip_provisioning` de `rituals.py`/`mcp_server.py` queda como aviso de retirada. En la máquina se para/deshabilita `redpill-llm.service`, se retiran `run_dual_bind.py`/`start.sh` y el socket `red_pill.sock`; ningún gobernador de inferencia fuera del router.
+3. `utils/sip.py` permanece solo como adaptador de entrada legacy que proxy al router; `task_profiles`/prompts siguen en red-pill (D-06).
+**Alternatives**: mantener `redpill-llm.service` como runner de Granite — rechazado (era el gobernador legacy, carga `llama_cpp` in-process y no acepta `stream_options` del arnés); borrar Granite sin sustituto — rechazado (rompe tareas activas).
+**Rationale / Evidence**: bench Dokimé con el router nuevo `15/15 OK` (Puli); suite completa tras la retirada en el worktree; `--check`/auditoría de imports de `local_router` sin `red_pill.*`; router vivo en `next` con UDS+TCP, `classifiers` Laya activo y `classify` real 200; `redpill-llm.service` inactivo y sin listener `:8760` fuera de un runner.
+**Consequences**: un solo gobernador (`local-router`) y `redpill-llm.service`/`run_dual_bind.py` fuera de la máquina; las unidades de modelo son runners tontos en loopback. F2 se cierra; queda F3 (extraer el router a repo propio y borrar código muerto de inferencia/`llama_cpp` en red-pill). Sin push.
+
