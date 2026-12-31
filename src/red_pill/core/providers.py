@@ -199,7 +199,8 @@ class RouterInferenceProvider(BaseInferenceProvider):
 
 	def health(self, timeout: float = 2.0) -> bool:
 		try:
-			return self._get_client().healthz(timeout=timeout).get("status") == "ok"
+			data = self._get_client().healthz(timeout=timeout)
+			return isinstance(data, dict) and data.get("status") == "ok"
 		except Exception:
 			return False
 

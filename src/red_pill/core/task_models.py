@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, cast
 
 from red_pill.core.inference_client import InferenceClient, InferenceError, InferenceResponse
 from red_pill.core.inference_metrics import record_call
@@ -212,7 +212,7 @@ def task_chat(
 		record_call(task_id, chosen, (time.monotonic() - t0) * 1000.0, error=str(getattr(exc, "code", "") or type(exc).__name__))
 		raise
 	record_call(task_id, chosen, (time.monotonic() - t0) * 1000.0)
-	return response
+	return cast(InferenceResponse, response)
 
 
 def task_generate(
