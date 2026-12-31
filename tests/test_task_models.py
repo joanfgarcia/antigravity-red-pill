@@ -138,3 +138,40 @@ def test_task_chat_sin_model_id_falla_antes_de_red():
 		with pytest.raises(InferenceError) as exc:
 			task_chat(FakeClient(), "desconocida", [{"role": "user", "content": "x"}])
 	assert exc.value.code == "invalid_request"
+
+
+def test_paridad_f2_tareas_activas_y_router_sin_nombres_dominio():
+	from pathlib import Path
+	from unittest.mock import patch
+
+	from red_pill.core.task_models import resolve_task_plan
+
+	# Matriz congelada del §4.0.3/§4.0.5 F2 (task -> model_id, thinking).
+	expected = {
+		"annotate": ("k2_horizon_7b", "off"),
+		"distill": ("bonsai_25_27b_distill", "off"),
+		"titles": ("bonsai_2_9b", "off"),
+		"hub": ("k2_horizon_7b", "off"),
+		"minion_tool": ("k2_horizon_7b", "off"),
+		"refine": ("granite_4_2_8b", "off"),
+		"validate": ("granite_4_2_8b", "off"),
+		"conversation": ("granite_4_2_8b", "low"),
+		"distill_low": ("granite_4_2_8b", "low"),
+	}
+	for task, (model_id, thinking) in expected.items():
+		with patch(
+			"red_pill.core.task_models.resolve_task_conduct",
+			return_value={"profile": model_id, "thinking": thinking, "temperature": 0.1, "max_tokens": 128},
+		):
+			plan = resolve_task_plan(task)
+		assert plan["model"] == model_id, task
+		assert plan["thinking"] == thinking, task
+		assert "task" not in plan or plan["task"] == task
+
+	root = Path(__file__).resolve().parents[1] / "local_router"
+	for path in root.rglob("*.py"):
+		if "__pycache__" in path.parts:
+			continue
+		text = path.read_text(encoding="utf-8")
+		for word in ("annotate", "distill", "titles", "minion_tool", "distill_low"):
+			assert word not in text, f"nombre de tarea de dominio {word!r} en {path.name}"

@@ -9,7 +9,7 @@
 
 `GET http://127.0.0.1:8780/v1/model-catalog`
 
-El router (`scripts/local_router.py`) lo sirve en vivo: el `status`/`active` de
+El router (`local_router/router.py`, `python -m local_router`) lo sirve en vivo: el `status`/`active` de
 cada modelo refleja qué unidad está escuchando. El builder puro vive en
 `src/red_pill/local_catalog.py` (`build_local_catalog`). Los datos de entrada son
 `~/.config/red-pill/local_router.json` (modelos, contextos, puertos y `card`) y

@@ -14,7 +14,7 @@ import json
 import httpx
 import pytest
 
-from scripts.local_router import (
+from local_router.router import (
 	BackendUnavailable,
 	LocalRouter,
 	ModelBusy,
@@ -417,7 +417,7 @@ def test_unload_refuses_when_busy_unless_force():
 def test_admin_unload_endpoint():
 	from starlette.testclient import TestClient
 
-	from scripts.local_router import build_app
+	from local_router.router import build_app
 
 	cfg = make_cfg()
 	state = {"unit1.service": True, "unit2.service": True}
@@ -443,7 +443,7 @@ def test_admin_unload_endpoint():
 def test_admin_load_endpoint_starts_model():
 	from starlette.testclient import TestClient
 
-	from scripts.local_router import build_app
+	from local_router.router import build_app
 
 	cfg = make_cfg()
 	state = {"unit1.service": False, "unit2.service": False}
@@ -475,7 +475,7 @@ def test_admin_load_endpoint_starts_model():
 def test_admin_load_unknown_model_is_400():
 	from starlette.testclient import TestClient
 
-	from scripts.local_router import build_app
+	from local_router.router import build_app
 
 	cfg = make_cfg()
 

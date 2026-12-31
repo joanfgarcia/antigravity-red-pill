@@ -16,8 +16,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-import red_pill.core.kv_freeze as kv
-from scripts.local_router import (
+import local_router.kv_freeze as kv
+from local_router.router import (
 	LocalRouter,
 	ModelSpec,
 	RouterConfig,
@@ -520,7 +520,7 @@ def test_admin_freeze_restore_endpoints_with_lease_guard(tmp_path):
 		assert no_session.status_code == 200
 		assert no_session.json()["ok"] is False
 		assert no_session.json()["freeze"]["reason"] == "no_active_session"
-		r = c.post("/v1/chat/completions", json=_body("admin"), headers={"X-RedPill-Session-Id": "opencode:admin"})
+		r = c.post("/v1/chat/completions", json=_body("admin"), headers={"X-RedPill-Session-Id": "opencode:admin", "X-Inference-Continuity": "session"})
 		assert r.status_code == 200
 		lease = c.post("/admin/lease", json={"owner": "job:media"}).json()
 		assert c.post("/admin/freeze", json={}).status_code == 409

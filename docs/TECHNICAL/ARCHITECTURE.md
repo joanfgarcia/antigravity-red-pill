@@ -1,5 +1,16 @@
 **Subject**: Red Pill Protocol (Sovereign Edition)
 **System Version**: v8.8.0 (Los relojes de actividad frenan el olvido en ausencia y el router local congela la conversación)
+
+> **Inferencia local (RFC-INFER-001, F2)**: el gobernador único es
+> `local-router` (`local_router/`, `python -m local_router`), que expone el
+> contrato §4.0.4 por UDS y TCP y no importa `red_pill.*`. Red-pill es cliente
+> puro vía `red_pill.core.inference_client`: resuelve `task → model_id` y
+> conduce la petición (D-06/D-08); el router posee catálogo, perfiles/runtimes
+> genéricos, placement, lease, freeze/restore, sesiones/continuidad y `POST
+> /v1/classify` (Laya como adaptador CPU sustituible). La taxonomía vigente es
+> **motor/runner → gobernador (local-router) → cliente (red-pill)**; el legacy
+> SIP (`redpill-llm.service`/`run_dual_bind.py`) queda como adaptador temporal
+> en retirada tras cero tráfico. Detalle: `docs/TECHNICAL/LOCAL_ROUTER.md`.
 **Analyst**: The Architect
 **Date**: 2026-09-16
 

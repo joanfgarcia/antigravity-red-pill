@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Router local de modelos (S-06, PoC).
+"""Router local de modelos (RFC-INFER-001 F2; sucesor de S-06).
 
 Un endpoint OpenAI-compatible estable (127.0.0.1:8780 por defecto) delante de
 las unidades systemd de PolyStrata. El cliente elige modelo por `model`; el
@@ -22,6 +22,8 @@ import contextlib
 import json
 import logging
 import os
+import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -36,11 +38,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from red_pill.core.kv_freeze import (
+from local_router.catalog import build_local_catalog
+from local_router.kv_freeze import (
 	MANIFEST_SCHEMA,
 	FreezeError,
 	FreezeRefused,
 	PolyStrataHibernateAdapter,
+	clean_session_id,
 	decrypt_file,
 	discard_frozen,
 	encrypt_file,
@@ -56,11 +60,10 @@ from red_pill.core.kv_freeze import (
 	verify_manifest,
 	write_manifest,
 )
-from red_pill.core.kv_freeze import (
+from local_router.kv_freeze import (
 	session_ref as kv_session_ref,
 )
-from red_pill.core.paths import get_config_dir, get_data_dir
-from red_pill.local_catalog import build_local_catalog
+from local_router.paths import default_runtime_socket, get_config_dir, get_data_dir
 
 LOG = logging.getLogger("redpill.local_router")
 DEFAULT_CONFIG = get_config_dir() / "local_router.json"
@@ -142,6 +145,12 @@ class SessionRefused(RouterError):
 	type = "server_error"
 
 
+class PlacementUnavailable(RouterError):
+	status = 503
+	code = "placement_unavailable"
+	type = "server_error"
+
+
 class SessionNotFound(RouterError):
 	status = 404
 	code = "session_not_found"
@@ -186,6 +195,9 @@ class ModelSpec:
 	# Motor real detrás de la unidad: el adaptador de freeze solo soporta
 	# `strata-poly` en F1; otro motor degrada a replay (D-04).
 	engine: str = "strata-poly"
+	# Dispositivos donde el mismo modelo puede correr (D-08): p. ej. ("gpu",)
+	# o ("gpu", "cpu"). El router decide placement y nunca cambia de modelo.
+	devices: tuple[str, ...] = ("gpu",)
 
 	@property
 	def v1(self) -> str:
@@ -364,6 +376,8 @@ class RouterConfig:
 	freeze_save_on_turn: bool = False
 	freeze_queue_timeout_s: float = 0.0
 	classifiers: dict[str, ClassifierSpec] = field(default_factory=dict)
+	# Socket UDS del router (D-05). Vacío = solo TCP (tests/hermético).
+	socket: str = ""
 
 
 def load_config(path: Path) -> RouterConfig:
@@ -401,6 +415,13 @@ def load_config(path: Path) -> RouterConfig:
 		inject = item.get("inject") or {}
 		if not isinstance(inject, dict):
 			raise SystemExit(f"{path}: modelo {mid}: `inject` debe ser un objeto")
+		raw_devices = item.get("devices")
+		if raw_devices is None:
+			devices = ("gpu",)
+		elif isinstance(raw_devices, list) and raw_devices and all(d in ("gpu", "cpu") for d in raw_devices):
+			devices = tuple(dict.fromkeys(str(d) for d in raw_devices))
+		else:
+			raise SystemExit(f"{path}: modelo {mid}: `devices` debe ser lista no vacía de gpu|cpu")
 		models[mid] = ModelSpec(
 			id=mid,
 			unit=unit,
@@ -411,6 +432,7 @@ def load_config(path: Path) -> RouterConfig:
 			card=card,
 			inject=inject,
 			engine=str(item.get("engine") or "strata-poly"),
+			devices=devices,
 		)
 
 	default = str(raw.get("default_model") or next(iter(models)))
@@ -449,6 +471,14 @@ def load_config(path: Path) -> RouterConfig:
 	freeze_save_on_turn = bool(freeze_raw.get("save_on_turn", False))
 	freeze_key_file_raw = freeze_raw.get("key_file")
 	freeze_key_file = str(Path(os.path.expanduser(str(freeze_key_file_raw)))) if freeze_key_file_raw else ""
+
+	socket_raw = raw.get("socket")
+	if socket_raw is None and isinstance(listen, dict):
+		socket_raw = listen.get("socket")
+	if socket_raw is False or socket_raw == "":
+		socket_path = ""
+	else:
+		socket_path = str(Path(os.path.expanduser(str(socket_raw)))) if socket_raw else default_runtime_socket()
 
 	classifiers_raw = raw.get("classifiers") or {}
 	if not isinstance(classifiers_raw, dict):
@@ -493,6 +523,7 @@ def load_config(path: Path) -> RouterConfig:
 		freeze_save_on_turn=freeze_save_on_turn,
 		freeze_queue_timeout_s=freeze_queue_timeout_s,
 		classifiers=classifiers,
+		socket=socket_path,
 	)
 
 
@@ -594,6 +625,18 @@ def default_stats() -> dict[str, int] | None:
 	return out or None
 
 
+def default_device_available(device: str) -> bool:
+	"""Disponibilidad genérica de un device sin abrir ``/dev/nvidia*``."""
+	if device == "cpu":
+		return True
+	if device == "gpu":
+		return Path("/proc/driver/nvidia").exists() or shutil.which("nvidia-smi") is not None
+	return False
+
+
+PlacementFn = Callable[[str], bool]
+
+
 class LocalRouter:
 	def __init__(
 		self,
@@ -607,6 +650,7 @@ class LocalRouter:
 		journal_path: Path | None = None,
 		now: Callable[[], float] | None = None,
 		classify_adapters: dict[str, ClassifierAdapter] | None = None,
+		device_available: PlacementFn | None = None,
 	):
 		self.cfg = cfg
 		self._classify_adapters: dict[str, ClassifierAdapter] = {"laya": LayaClassifierAdapter()}
@@ -622,6 +666,7 @@ class LocalRouter:
 		self._stats = stats or default_stats
 		self._unit_state = unit_state or systemctl_user_state
 		self._now = now or time.time
+		self._device_available = device_available or default_device_available
 		if journal_path is None and cfg.config_path:
 			journal_path = Path(cfg.config_path).with_name("local_router_lease.json")
 		self._journal_path = journal_path
@@ -995,13 +1040,14 @@ class LocalRouter:
 		body: dict[str, Any],
 		session_id: str | None,
 		priority: str = "interactive",
+		continuity: str = "session",
 	) -> dict[str, Any] | None:
 		spec = self.cfg.models.get(model_id)
 		if spec is None:
 			return None
 		messages = body.get("messages") if isinstance(body, dict) else None
 		ref = kv_session_ref(spec, session_id=session_id, messages=messages)
-		ref = {**ref, "last_seen": self._now(), "priority": priority}
+		ref = {**ref, "last_seen": self._now(), "priority": priority, "continuity": continuity}
 		self._active_session[model_id] = ref
 		hist = self._session_history.setdefault(model_id, {})
 		hist[ref["key"]] = ref
@@ -1061,6 +1107,13 @@ class LocalRouter:
 					reason="no_active_session",
 					detail="sin petición de chat previa en el router",
 					model_id=model_id,
+				)
+			if ref.get("continuity", "session") != "session":
+				return self._freeze_fallback(
+					reason="continuity_none",
+					detail="la sesión es one-shot (continuity=none)",
+					model_id=model_id,
+					session_id=ref.get("session_id"),
 				)
 			try:
 				priority = normalize_priority(ref.get("priority"), default="interactive")
@@ -1211,6 +1264,7 @@ class LocalRouter:
 				"updated_at": created_at,
 				"last_used_at": created_at,
 				"priority": priority,
+				"continuity": ref.get("continuity", "session"),
 				"generation": self._generation,
 				"encryption": encryption,
 				"owner": owner,
@@ -1435,6 +1489,7 @@ class LocalRouter:
 			"blob_file": manifest.get("blob_file"),
 			"manifest_file": manifest_path.name,
 			"priority": manifest.get("priority") or "interactive",
+			"continuity": manifest.get("continuity") or "session",
 			"last_seen": self._now(),
 		}
 		self._loaded_session[model_id] = loaded
@@ -1947,7 +2002,78 @@ class LocalRouter:
 				"last_admission": self._last_admission,
 			},
 			"classifiers": self._classifiers_public(),
+			"sessions": self._sessions_public(),
 		}
+
+	def _sessions_public(self) -> list[dict[str, Any]]:
+		"""Vista unificada de sesiones activas y congeladas (D-10)."""
+		out: list[dict[str, Any]] = []
+		seen: set[tuple[str, str]] = set()
+		for item in self._paused_sessions():
+			sid = str(item.get("session_id") or "")
+			mid = str(item.get("model_id") or "")
+			seen.add((sid, mid))
+			out.append(
+				{
+					**item,
+					"continuity": item.get("continuity") or "session",
+					"state": "frozen",
+					"last_seen": item.get("last_seen") or item.get("last_used_at") or item.get("updated_at"),
+				}
+			)
+		for mid, ref in self._active_session.items():
+			sid = str(ref.get("session_id") or "")
+			if (sid, mid) in seen:
+				continue
+			seen.add((sid, mid))
+			out.append(
+				{
+					"session_id": sid,
+					"model_id": mid,
+					"continuity": ref.get("continuity", "session"),
+					"bytes": int(ref.get("bytes") or 0),
+					"last_seen": ref.get("last_seen"),
+					"priority": ref.get("priority") or "interactive",
+					"active": self.active_model == mid and bool((self._loaded_session.get(mid) or {}).get("key") == ref.get("key")),
+					"state": "resident" if self.active_model == mid else "paused",
+					"flavor": ref.get("flavor"),
+				}
+			)
+		return out
+
+	def drop_session(self, session_id: str) -> dict[str, Any]:
+		"""Borra checkpoints y referencias en memoria de una sesión (D-10)."""
+		sid = clean_session_id(session_id)
+		if not sid:
+			raise InvalidRequest("session_id debe ser texto no vacío")
+		removed: list[str] = []
+		if self._freeze_dir is not None and self._freeze_dir.is_dir():
+			for path in sorted(self._freeze_dir.glob("kv_*.json")):
+				try:
+					manifest = read_manifest(path)
+				except FreezeError:
+					continue
+				if manifest.get("session_id") != sid:
+					continue
+				blob_name = manifest.get("blob_file")
+				blob_path = self._freeze_dir / str(blob_name) if isinstance(blob_name, str) and blob_name else None
+				discard_frozen(path, blob_path)
+				removed.append(path.name)
+		for mid in list(self._active_session):
+			if self._active_session[mid].get("session_id") == sid:
+				self._active_session.pop(mid, None)
+		for mid in list(self._loaded_session):
+			if self._loaded_session[mid].get("session_id") == sid:
+				self._loaded_session.pop(mid, None)
+				self._session_dirty.pop(mid, None)
+		for mid, hist in list(self._session_history.items()):
+			for key in [k for k, v in hist.items() if v.get("session_id") == sid]:
+				hist.pop(key, None)
+		for mid in list(self._pending_restore):
+			if self._pending_restore[mid].get("session_id") == sid:
+				self._pending_restore.pop(mid, None)
+		LOG.info("session drop %s: %d checkpoint(s)", sid, len(removed))
+		return {"ok": True, "session_id": sid, "dropped": len(removed), "removed": removed}
 
 	def _classifiers_public(self) -> dict[str, Any]:
 		out: dict[str, Any] = {}
@@ -2270,7 +2396,84 @@ class LocalRouter:
 			"freeze": freeze_summary,
 		}
 
+	# ── placement (D-08) ────────────────────────────────────────────────
+
+	CHAT_FORBIDDEN_DOMAIN_FIELDS = frozenset({"task", "profile", "lane", "priority"})
+	PLACEMENT_DEFAULT = {"device": "any", "mode": "prefer", "wait_timeout_s": 0.0}
+
+	def _validate_placement(self, raw: Any) -> dict[str, Any]:
+		if raw is None:
+			return dict(self.PLACEMENT_DEFAULT)
+		if not isinstance(raw, dict):
+			raise InvalidRequest("placement debe ser un objeto")
+		unknown = set(raw) - {"device", "mode", "wait_timeout_s"}
+		if unknown:
+			raise InvalidRequest(f"placement tiene campos desconocidos: {sorted(unknown)}")
+		device = raw.get("device", "any")
+		mode = raw.get("mode", "prefer")
+		wait = raw.get("wait_timeout_s", 0)
+		if device not in ("gpu", "cpu", "any"):
+			raise InvalidRequest(f"placement.device inválido: {device!r}")
+		if mode not in ("require", "prefer"):
+			raise InvalidRequest(f"placement.mode inválido: {mode!r}")
+		if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
+			raise InvalidRequest("placement.wait_timeout_s debe ser número >= 0")
+		return {"device": device, "mode": mode, "wait_timeout_s": float(wait)}
+
+	async def resolve_placement(self, model_id: str, raw: Any = None) -> str:
+		spec = self.cfg.models.get(model_id)
+		if spec is None:
+			raise UnknownModel(f"modelo desconocido: {model_id}")
+		p = self._validate_placement(raw)
+		requested = str(p["device"])
+		mode = str(p["mode"])
+		supported = list(spec.devices)
+		if requested == "any":
+			candidates = supported
+		elif requested not in supported:
+			if mode == "require":
+				candidates = []
+			else:
+				candidates = supported
+		elif mode == "require":
+			candidates = [requested]
+		else:
+			candidates = [requested] + [d for d in supported if d != requested]
+
+		def pick() -> str | None:
+			for dev in candidates:
+				if self._device_available(dev):
+					return dev
+			return None
+
+		chosen = pick()
+		if chosen is not None:
+			return chosen
+		wait = float(p["wait_timeout_s"])
+		if wait <= 0:
+			raise PlacementUnavailable(
+				f"device {requested!r} no disponible para {model_id} (soportados: {supported})"
+			)
+		deadline = time.monotonic() + wait
+		while time.monotonic() < deadline:
+			await asyncio.sleep(0.05)
+			chosen = pick()
+			if chosen is not None:
+				return chosen
+		raise LoadTimeout(f"device {requested!r} no disponible para {model_id} tras {wait:.2f}s")
+
 	# ── proxy ───────────────────────────────────────────────────────────
+
+	_SESSION_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:[^\s]+$")
+
+	def _validate_session(self, session_id: str | None, continuity: str) -> str:
+		if continuity not in ("none", "session"):
+			raise InvalidRequest(f"continuity inválida: {continuity!r} (none|session)")
+		if session_id is not None:
+			sid = clean_session_id(session_id)
+			if not sid or not self._SESSION_RE.match(sid):
+				raise InvalidRequest(f"session_id debe ser namespaced (p. ej. 'opencode:ses_...'): {session_id!r}")
+		return continuity
 
 	async def proxy_chat(
 		self,
@@ -2278,15 +2481,26 @@ class LocalRouter:
 		*,
 		session_id: str | None = None,
 		priority: str | None = None,
+		continuity: str | None = None,
+		placement: dict[str, Any] | None = None,
 	) -> Response:
 		model_id = str(body.get("model") or self.cfg.default_model)
+		forbidden = set(body) & self.CHAT_FORBIDDEN_DOMAIN_FIELDS
+		if forbidden:
+			raise InvalidRequest(f"campos de dominio no permitidos en el router: {', '.join(sorted(forbidden))}")
+		effective_continuity = self._validate_session(session_id, continuity or "session")
+		raw_placement = placement if placement is not None else body.get("placement")
+		device = await self.resolve_placement(model_id, raw_placement)
 		prio = self._parse_priority(priority, default="interactive")
 		if self._freeze_enabled and self._freeze_queue_timeout_s > 0 and self.lease is not None:
 			await self._wait_for_gpu(prio, session_id)
 		spec = await self.ensure_model(model_id)
 		ref: dict[str, Any] | None = None
 		if self._freeze_enabled:
-			ref = self._record_session(model_id, body, session_id, priority=prio)
+			ref = self._record_session(
+				model_id, body, session_id if effective_continuity == "session" else None,
+				priority=prio, continuity=effective_continuity,
+			)
 			if model_id in self._pending_restore:
 				pending = self._pending_restore[model_id]
 				matches_pending = (
@@ -2304,6 +2518,7 @@ class LocalRouter:
 
 		# Variantes por petición (`inject`): el router rellena lo que el cliente
 		# no trae; lo que el cliente manda siempre gana.
+		body = {k: v for k, v in body.items() if k != "placement"}
 		if spec.inject:
 			body = {**spec.inject, **body}
 		# Varias entradas pueden compartir proceso: el backend conoce su
@@ -2355,7 +2570,12 @@ class LocalRouter:
 						relay(),
 						status_code=upstream.status_code,
 						media_type=upstream.headers.get("content-type", "text/event-stream"),
-						headers={"x-local-router-model": model_id},
+						headers={
+							"x-local-router-model": model_id,
+							"X-Inference-Model": model_id,
+							"X-Inference-Device": device,
+							"X-Inference-Continuity": effective_continuity,
+						},
 					)
 			else:
 				resp = await self._client.post(url, json=body)
@@ -2363,7 +2583,12 @@ class LocalRouter:
 					resp.content,
 					status_code=resp.status_code,
 					media_type=resp.headers.get("content-type", "application/json"),
-					headers={"x-local-router-model": model_id},
+					headers={
+						"x-local-router-model": model_id,
+						"X-Inference-Model": model_id,
+						"X-Inference-Device": device,
+						"X-Inference-Continuity": effective_continuity,
+					},
 				)
 		finally:
 			if not handed_off:
@@ -2388,6 +2613,7 @@ def build_app(
 	journal_path: Path | None = None,
 	now: Callable[[], float] | None = None,
 	classify_adapters: dict[str, ClassifierAdapter] | None = None,
+	device_available: PlacementFn | None = None,
 ) -> Starlette:
 	router = LocalRouter(
 		cfg,
@@ -2399,6 +2625,7 @@ def build_app(
 		journal_path=journal_path,
 		now=now,
 		classify_adapters=classify_adapters,
+		device_available=device_available,
 	)
 	owns_client = client is None
 
@@ -2577,6 +2804,18 @@ def build_app(
 			summary = await router._restore_pending_for(model_id, reason="admin")
 		return JSONResponse({"ok": bool((summary or {}).get("ok")), "restore": summary, "model": spec.id})
 
+	async def admin_session_drop(request: Request) -> Response:
+		payload, error = await _json_object(request)
+		if error is not None:
+			return error
+		session_id = payload.get("session_id")
+		if not isinstance(session_id, str) or not session_id.strip():
+			return error_response(InvalidRequest('el body debe incluir {"session_id": "<texto>"}'))
+		try:
+			return JSONResponse(router.drop_session(session_id))
+		except RouterError as exc:
+			return error_response(exc)
+
 	async def admin_freeze_gc(request: Request) -> Response:
 		if not router._freeze_enabled:
 			return error_response(InvalidRequest("freeze no está habilitado en el router"))
@@ -2591,9 +2830,18 @@ def build_app(
 		if not isinstance(body, dict):
 			return error_response(InvalidRequest("el body debe ser un objeto JSON"))
 		try:
-			session_id = request.headers.get("x-redpill-session-id")
+			session_id = request.headers.get("x-inference-session") or request.headers.get("x-redpill-session-id")
+			continuity = request.headers.get("x-inference-continuity")
+			effective_continuity = continuity if continuity is not None else "none"
+			if effective_continuity == "session" and not session_id:
+				raise InvalidRequest("continuity=session requiere X-Inference-Session")
 			priority = request.headers.get("x-redpill-priority")
-			return await router.proxy_chat(body, session_id=session_id, priority=priority)
+			return await router.proxy_chat(
+				body,
+				session_id=session_id,
+				priority=priority,
+				continuity=effective_continuity,
+			)
 		except RouterError as exc:
 			LOG.info("chat %s -> %d %s", body.get("model"), exc.status, exc.code)
 			return error_response(exc)
@@ -2658,6 +2906,7 @@ def build_app(
 			Route("/admin/freeze", admin_freeze, methods=["POST"]),
 			Route("/admin/freeze/gc", admin_freeze_gc, methods=["POST"]),
 			Route("/admin/restore", admin_restore, methods=["POST"]),
+			Route("/admin/sessions/drop", admin_session_drop, methods=["POST"]),
 			Route("/admin/unload", admin_unload, methods=["POST"]),
 			Route("/admin/load", admin_load, methods=["POST"]),
 			Route("/v1/chat/completions", chat, methods=["POST"]),
@@ -2665,6 +2914,54 @@ def build_app(
 		],
 		lifespan=lifespan,
 	)
+
+
+# ── servidor (TCP + UDS) ────────────────────────────────────────────────────
+
+
+def _make_sockets(cfg: RouterConfig) -> list[Any]:
+	"""Crea los sockets de escucha del router: UDS (si `cfg.socket`) + TCP."""
+	import socket as _socket
+
+	sockets: list[Any] = []
+	if cfg.socket:
+		path = Path(cfg.socket)
+		path.parent.mkdir(parents=True, exist_ok=True)
+		with contextlib.suppress(FileNotFoundError):
+			path.unlink()
+		sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+		sock.bind(str(path))
+		with contextlib.suppress(OSError):
+			os.chmod(path, 0o600)
+		sockets.append(sock)
+	if cfg.host:
+		family = _socket.AF_INET6 if ":" in cfg.host else _socket.AF_INET
+		tcp = _socket.socket(family, _socket.SOCK_STREAM)
+		tcp.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+		tcp.bind((cfg.host, int(cfg.port)))
+		sockets.append(tcp)
+	return sockets
+
+
+def serve(cfg: RouterConfig, app: Any) -> None:
+	"""Sirve la app por los transportes configurados (D-05)."""
+	LOG.info(
+		"router en %s%s · modelos: %s",
+		f"http://{cfg.host}:{cfg.port}" if cfg.host else "",
+		f" + uds {cfg.socket}" if cfg.socket else "",
+		", ".join(cfg.models),
+	)
+	sockets = _make_sockets(cfg)
+	try:
+		server = uvicorn.Server(uvicorn.Config(app, log_level="info"))
+		asyncio.run(server.serve(sockets=sockets))
+	finally:
+		for sock in sockets:
+			with contextlib.suppress(OSError):
+				sock.close()
+		if cfg.socket:
+			with contextlib.suppress(OSError):
+				Path(cfg.socket).unlink()
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
@@ -2692,6 +2989,7 @@ def main(argv: list[str] | None = None) -> int:
 			json.dumps(
 				{
 					"listen": f"{cfg.host}:{cfg.port}",
+					"socket": cfg.socket or None,
 					"default_model": cfg.default_model,
 					"models": {
 						mid: {"unit": spec.unit, "port": spec.port, "context": spec.context}
@@ -2704,13 +3002,7 @@ def main(argv: list[str] | None = None) -> int:
 		)
 		return 0
 
-	LOG.info(
-		"router en http://%s:%d · modelos: %s",
-		cfg.host,
-		cfg.port,
-		", ".join(cfg.models),
-	)
-	uvicorn.run(build_app(cfg), host=cfg.host, port=cfg.port, log_level="info")
+	serve(cfg, build_app(cfg))
 	return 0
 
 

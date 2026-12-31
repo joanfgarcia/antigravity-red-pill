@@ -179,7 +179,7 @@ def test_sin_effort_ni_razonamiento():
 def test_model_catalog_endpoint_del_router():
 	from starlette.testclient import TestClient
 
-	from scripts.local_router import build_app
+	from local_router.router import build_app
 
 	cfg = load_config_from_dict(RAW_CFG)
 
@@ -202,7 +202,7 @@ def load_config_from_dict(raw):
 	import tempfile
 	from pathlib import Path
 
-	from scripts.local_router import load_config
+	from local_router.router import load_config
 
 	with tempfile.TemporaryDirectory() as td:
 		path = Path(td) / "local_router.json"
@@ -211,7 +211,7 @@ def load_config_from_dict(raw):
 
 
 def test_router_adopta_modelo_y_lo_marca_loaded():
-	from scripts.local_router import LocalRouter
+	from local_router.router import LocalRouter
 
 	cfg = load_config_from_dict(RAW_CFG)
 

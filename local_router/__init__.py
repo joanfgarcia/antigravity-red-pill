@@ -1,9 +1,8 @@
 """Local inference governor (RFC-INFER-001).
 
-The module lives in its own top-level package so F2 can move governance out of
-``red_pill`` without importing red-pill code. During F0/R0 the legacy entrypoint
-is still ``scripts/local_router.py``; the client-facing contract lives in
-``local_router.contract``.
+The module lives in its own top-level package and does not import red-pill
+code. Entrypoint: ``python -m local_router``; the client-facing contract lives
+in ``local_router.contract``.
 """
 
 from __future__ import annotations

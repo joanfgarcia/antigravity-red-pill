@@ -1,5 +1,5 @@
 [Unit]
-Description=Red Pill local model router (S-06 PoC, 127.0.0.1:8780)
+Description=Red Pill local model router (RFC-INFER-001; UDS + 127.0.0.1:8780)
 Documentation=file:///home/joan/Documents/IA/Aleth_Core/planner/design/strata_polystrata/S-06_CONTRATO_ROUTER.md
 After=network-online.target
 Wants=network-online.target
@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Documents/IA/sharing
-ExecStart=%h/Documents/IA/sharing/.venv/bin/python %h/Documents/IA/sharing/scripts/local_router.py --config %h/.config/red-pill/local_router.json
+ExecStart=%h/Documents/IA/sharing/.venv/bin/python -m local_router --config %h/.config/red-pill/local_router.json
 Environment=PYTHONUNBUFFERED=1
 # El router no carga pesos: solo proxya. Las unidades de los modelos son las
 # que tienen MemoryHigh/MemoryMax.

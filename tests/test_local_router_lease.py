@@ -13,7 +13,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from scripts.local_router import (
+from local_router.router import (
 	LeaseHeld,
 	LeaseInvalid,
 	LocalRouter,
@@ -24,7 +24,7 @@ from scripts.local_router import (
 
 
 def make_cfg(*, lease_ttl_s: float = 60.0):
-	from scripts.local_router import ModelSpec, RouterConfig
+	from local_router.router import ModelSpec, RouterConfig
 
 	models = {
 		"m1": ModelSpec("m1", "unit1.service", 9001, 1024),

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from scripts.local_router import (
+from local_router.router import (
 	ClassifierAdapter,
 	ClassifierSpec,
 	ClassifyAdapterError,
@@ -303,7 +303,7 @@ class _FakeLayaSocket:
 
 
 def _laya_cfg(sock: str, timeout_ms=300):
-	from scripts.local_router import LayaClassifierAdapter
+	from local_router.router import LayaClassifierAdapter
 
 	cfg = make_cfg(
 		classifiers={

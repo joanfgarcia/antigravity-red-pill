@@ -17,10 +17,11 @@ en la GPU a la vez.
 ## Topología
 
 ```
-OpenCode / Pi
-      │  http://127.0.0.1:<router-port>/v1
+OpenCode / Pi / red-pill (inference_client)
+      │  UDS $XDG_RUNTIME_DIR/red-pill/local_router.sock (default)
+      │  o http://127.0.0.1:<router-port>/v1 (TCP opcional)
       ▼
- redpill-local-router
+ redpill-local-router  (python -m local_router)
       │  systemctl --user start/stop
       ├── <unidad-modelo-A>  → 127.0.0.1:<puerto-A>
       └── <unidad-modelo-B>  → 127.0.0.1:<puerto-B>
@@ -29,6 +30,28 @@ OpenCode / Pi
 - Un modelo/flavor = una unidad + config + puerto.
 - El router no arranca nada al inicio: adopta el modelo que ya esté escuchando.
 - `GET /v1/models` publica el catálogo; `GET /status` el modelo activo.
+- **Gobernador único (RFC-INFER-001 F2)**: el paquete `local_router/` no importa
+  `red_pill.*`; posee config/paths, `kv_freeze`, catálogo, placement, sesión y
+  CLI. `python -m local_router --check` valida la config sin cargar motores ni
+  pesos. El TCP y el UDS exponen el mismo contrato.
+
+## CLI del router
+
+```bash
+python -m local_router.cli status [--json]
+python -m local_router.cli models|catalog [--json]
+python -m local_router.cli load <model-id> [--lease-id ID]
+python -m local_router.cli unload [--force] [--lease-id ID]
+python -m local_router.cli sessions [--json]
+python -m local_router.cli session drop <session-id>
+python -m local_router.cli classify <clf-id> <texto> [--labels a,b] [--timeout-ms N]
+python -m local_router.cli lease acquire <owner> | renew <id> | release <id>
+```
+
+Es una fachada fina de la misma API (`--url`/`--socket`; por defecto
+`REDPILL_ROUTER_SOCKET`/`REDPILL_ROUTER_URL` o el UDS XDG). `--json` imprime el
+JSON exacto de la API. red-pill habla la API con `inference_client`, nunca
+ejecuta este CLI como subprocess (D-06).
 
 ## Cliente red-pill (RFC-INFER-001 R2/R3/R4)
 
@@ -102,9 +125,12 @@ registro por `model_id` cubre la atribución del lado router (F1 #5).
 
 | Pieza | Ruta |
 |---|---|
-| Router | `scripts/local_router.py` |
-| Adaptador KV | `src/red_pill/core/kv_freeze.py` |
-| Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py`, `tests/test_local_router_freeze_f2.py` |
+| Router | `local_router/router.py` (`python -m local_router`) |
+| Config/paths propios | `local_router/paths.py` |
+| Adaptador KV | `local_router/kv_freeze.py` (copia propia del router) |
+| Catálogo estándar | `local_router/catalog.py` |
+| CLI | `local_router/cli.py` (`python -m local_router.cli`) |
+| Tests | `tests/test_local_router.py`, `tests/test_local_router_lease.py`, `tests/test_local_router_gpu_drivers.py`, `tests/test_local_router_freeze.py`, `tests/test_local_router_freeze_f2.py`, `tests/test_local_router_classify.py`, `tests/test_local_router_f2.py`, `tests/test_local_router_isolation.py` |
 | Config local | `~/.config/red-pill/local_router.json` (**no se versiona**) |
 | Unidad de ejemplo | `deploy/local_router/redpill-local-router.service` |
 
@@ -116,6 +142,7 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
 ```json
 {
   "listen": {"host": "127.0.0.1", "port": 8780},
+  "socket": "$XDG_RUNTIME_DIR/red-pill/local_router.sock",
   "default_model": "<model-id>",
   "idle_timeout_s": 30,
   "load_timeout_s": 240,
@@ -140,11 +167,22 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
       "display_name": "<nombre legible>",
       "card": {"capabilities": {"tools": true}, "flavor": {"kv": "dense"}},
       "inject": {"reasoning_budget_tokens": 1536},
+      "devices": ["gpu", "cpu"],
       "engine": "strata-poly"
     }
   }
 }
 ```
+
+- `socket` (opcional; default `$XDG_RUNTIME_DIR/red-pill/local_router.sock`) es
+  el UDS del router; `""` o `false` lo desactiva. `listen` TCP es opcional pero
+  ambos exponen el mismo contrato.
+- `devices` (opcional; default `["gpu"]`) declara dónde puede correr ese mismo
+  modelo para `placement` (`gpu|cpu`). El router nunca cambia de modelo por
+  placement: `require` falla con `503 placement_unavailable` si el device no
+  está; `prefer` puede usar otro device del mismo modelo y lo declara en
+  `X-Inference-Device`. `wait_timeout_s=0` falla inmediato; `>0` agota en
+  `504 load_timeout`.
 
 - `model_name` es el id que devuelve el backend en `/v1/models`. Los **flavors**
   y las variantes de un mismo modelo comparten `model_name`; el `id` del flavor
@@ -186,7 +224,13 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   (`queue_timeout_s`, `queue`, `last_admission`).
 - `POST /v1/chat/completions` — proxy OpenAI; `stream=true` pasa el SSE tal cual.
   Con lease activo responde `409 lease_held` (`Retry-After`), nunca corta la
-  generación del job.
+  generación del job. Acepta `placement` opcional y cabeceras
+  `X-Inference-Session` (alias legacy `X-RedPill-Session-Id`) y
+  `X-Inference-Continuity: none|session` (default `none`; solo `session` con id
+  participa en freeze/restore). Responde con `X-Inference-Model`,
+  `X-Inference-Device` y `X-Inference-Continuity`; un one-shot `none` nunca
+  escribe checkpoints. Rechaza campos de dominio `task`/`profile`/`lane`/
+  `priority` con `400 invalid_request`.
 - `POST /admin/lease` — pide el lease exclusivo de GPU:
   `{"owner": "<texto>", "purpose"?: "...", "ttl_s"?: 60}`. Devuelve `lease_id`,
   `fence`, `expires_at`, `previous_model`; si ya hay un lease activo →
@@ -220,6 +264,10 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   "fallback_replay"}}` con el modelo igualmente cargado.
 - `POST /admin/freeze/gc` — ejecuta limpieza de temporales/TTL/LRU/presupuesto
   y devuelve `{ok, gc, paused_sessions, freeze}`.
+- `POST /admin/sessions/drop` — `{"session_id": "<namespaced>"}` borra los
+  checkpoints y referencias en memoria de esa sesión y devuelve
+  `{ok, session_id, dropped, removed}`. `GET /status` publica `sessions`
+  (id/modelo/continuidad/bytes/`last_seen`/estado) además de `paused_sessions`.
 
 ## Cómo se usa
 

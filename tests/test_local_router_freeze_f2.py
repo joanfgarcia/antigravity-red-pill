@@ -19,8 +19,8 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-import red_pill.core.kv_freeze as kv
-from scripts.local_router import (
+import local_router.kv_freeze as kv
+from local_router.router import (
 	InvalidRequest,
 	LeaseHeld,
 	LocalRouter,
@@ -685,7 +685,7 @@ def test_admin_restore_por_session_id_y_gc_endpoint(tmp_path):
 			resp = http.post(
 				"/v1/chat/completions",
 				json=_body(text),
-				headers={"X-RedPill-Session-Id": sid},
+				headers={"X-RedPill-Session-Id": sid, "X-Inference-Continuity": "session"},
 			)
 			assert resp.status_code == 200
 		status = http.get("/status").json()
