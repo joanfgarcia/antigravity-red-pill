@@ -2,7 +2,7 @@
 
 ### 🔁 Inferencia — continuidad KV automática para clientes sin cabeceras (2027-01-01)
 
-- **[FIX] `local_router` deriva `prefix:<hash>` y `continuity=session` por defecto** cuando el cliente no envía `X-Inference-Session`/`X-Inference-Continuity` (caso de opencode con `baseURL=/v1`). Antes cada turno era one-shot y el modelo re-prefill-eaba el prompt completo (~107k tokens, ~150 s); ahora cada conversación conserva su KV entre turnos. `continuity=none` explícito sigue siendo one-shot y `XDG`/`session` sin id sigue dando `400`. Config viva con `freeze.save_on_turn=true`. AD-209. Tests nuevos en `tests/test_local_router_f2.py` (18 passed).
+- **[FIX] `local_router` deriva `prefix:<hash>` y `continuity=session` por defecto** cuando el cliente no envía `X-Inference-Session`/`X-Inference-Continuity` (caso de opencode con `baseURL=/v1`). Antes cada turno era one-shot y el modelo re-prefill-eaba el prompt completo (~107k tokens, ~150 s); ahora cada conversación conserva su KV entre turnos. `continuity=none` explícito sigue siendo one-shot y `XDG`/`session` sin id sigue dando `400`. `freeze.save_on_turn` se mantiene en `false` (freeze solo en unload/swap/switch, sin escrituras por turno). AD-209. Tests nuevos en `tests/test_local_router_f2.py` (18 passed).
 
 ### 🔌 Inferencia — RFC-INFER-001 F1/F2: cliente único y `local-router` como gobernador (2026-12-31)
 

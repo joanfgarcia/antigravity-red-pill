@@ -5257,7 +5257,7 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 **Decision**:
 1. En `POST /v1/chat/completions`, si no viene `X-Inference-Continuity`, el default pasa a `session`; si tampoco hay `X-Inference-Session`, el router deriva `prefix:<hash>` con `conversation_prefix_hash` (prefijo estable hasta el primer mensaje `user`) y lo usa como sesión, por lo que los turnos siguientes comparten clave y KV.
 2. `X-Inference-Continuity: none` explícito sigue siendo one-shot sin checkpoints; `session` explícito sin `X-Inference-Session` sigue siendo `400`.
-3. Config viva con `freeze.save_on_turn: true` (backup `.bak-auto-session-20270101`) para asegurar el checkpoint al terminar turno además de en unload/swap.
+3. `freeze.save_on_turn` queda en `false` en la config viva (backup `.bak-auto-session-20270101`): la continuidad entre turnos la da el KV vivo del runner; el freeze solo se hace en unload/swap/switch para no escribir ~0,5–1 GB por turno en sesiones grandes.
 **Alternatives**: exigir cabeceras al cliente (opencode las ignora) / dejar el one-shot por defecto — rechazados: obligaban a re-prefill completo por turno.
 **Rationale / Evidence**: tests `test_sin_cabeceras_auto_sesion_por_prefijo` y `test_turnos_misma_conversacion_misma_sesion_prefijo` en `tests/test_local_router_f2.py`; suite F2 18 passed; router reiniciado (active) con `redpill-local-router.service`.
 **Consequences**: la continuidad KV deja de ser opt-in para clientes OpenAI estándar; sesiones headerless aparecen en `/status` como `prefix:…` y se congelan/restauran como cualquier otra.
