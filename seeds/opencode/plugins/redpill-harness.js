@@ -96,6 +96,12 @@ function hookCall(route, body) {
 	});
 }
 
+/** Nonce estable por sesión: mantiene el prompt idéntico entre turnos para que el
+ *  KV-cache del modelo pueda reutilizar el prefijo (antes cambiaba cada petición). */
+function sessionNonce(sid) {
+	return crypto.createHash("sha256").update(`redpill_data:${sid}`).digest("hex").slice(0, 8);
+}
+
 /** Bloque del kernel → texto inyectable. Lo no confiable va como DATOS, cercado. */
 function renderBlock(block, nonce) {
 	if (!block || typeof block.text !== "string" || !block.text) return "";
@@ -196,10 +202,27 @@ export default {
 			if (!Array.isArray(event?.system)) return;
 			const st = sessions.get(sid);
 			if (!st) return;
-			const nonce = crypto.randomBytes(4).toString("hex");
+			const nonce = sessionNonce(sid);
 			const texts = st.blocks.map((b) => renderBlock(b, nonce)).filter(Boolean);
-			if (texts.length) {
-				event.system.push({ type: "text", text: texts.join("\n\n") });
+			if (!texts.length) return;
+			const text = texts.join("\n\n");
+			// Contexto efímero AL FINAL de la conversación (no en el system prompt):
+			// así el prefijo estable —system + historial— se mantiene byte a byte
+			// entre turnos y el KV-cache del modelo se reutiliza (AD-210).
+			if (Array.isArray(event?.messages) && event.messages.length) {
+				const sample = event.messages[event.messages.length - 1];
+				let content;
+				if (typeof sample?.content === "string") content = text;
+				else if (Array.isArray(sample?.content)) content = [{ type: "text", text }];
+				else content = text;
+				event.messages.push({
+					id: `ctx_${sid}_${crypto.randomBytes(6).toString("hex")}`,
+					role: "system",
+					content,
+					metadata: {},
+				});
+			} else if (Array.isArray(event?.system)) {
+				event.system.push({ type: "text", text });
 			}
 		});
 

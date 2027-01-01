@@ -5249,6 +5249,19 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 **Rationale / Evidence**: `tests/test_local_router_isolation.py` (AST sin `red_pill`, `--check` con import bloqueado, sin motores/nvidia), `tests/test_local_router_f2.py` (placement, continuidad, drop/restore, UDS y TCP con el mismo resultado, CLI texto/`--json` = API), `tests/test_task_models.py` (matriz de paridad de tareas activas + router sin nombres de dominio). Docs actualizadas: `LOCAL_ROUTER.md`, `LOCAL_CATALOG.md`, `ARCHITECTURE.md`, unidad `deploy/local_router/redpill-local-router.service` (`python -m local_router`).
 **Consequences**: el router ya es independiente de red-pill en código y contrato; el legacy SIP se retiró en F2-d (AD-208). No se hace push.
 
+## [AD-210] KV-cache roto por contexto efímero inyectado en el system prompt (opencode harness)
+
+**Date**: 2027-01-01
+**Status**: IMPLEMENTADO en `next`.
+**Context**: aun con `local_router` en `continuity=session` y el runner reutilizando prefijo (verificado a 60k tokens), la sesión opencode contra NemoChonk re-prefill-eaba ~96k tokens (~130 s) en cada turno. Diff de peticiones consecutivas (`PREFIXDIFF`) mostró divergencia en el mensaje `system`: (1) el sobre `<redpill_data id="<nonce>">` de `redpill-harness` usaba un nonce aleatorio nuevo en cada petición; (2) el bloque efímero de telemetría (`Ahora: … · turno anterior: … · OPEN LOOPS …`) cambiaba cada turno. Ambos se añadían al final de `event.system`, antes del historial → invalidaban todo el prefijo KV desde ahí.
+**Decision**:
+1. Nonce estable por sesión (`sha256("redpill_data:<session-id>")[:8]`) en `seeds/opencode/plugins/redpill-harness.js`, `seeds/pi/extensions/red-pill-context.ts` y `seeds/settings/hooks/redpill_harness.py` (mismo nonce en todos los turnos del hilo, sigue siendo impredecible para contenido de terceros sin el session-id).
+2. El contexto efímero de `redpill-harness` (opencode) se añade como mensaje `role=system` **al final de `event.messages`**, no al `system` prompt: el prefijo system+historial queda byte a byte estable y el bloque volátil solo invalida su propia cola. El servidor PolyStrata acepta un mensaje `system` final (verificado).
+3. El contexto completo (`BUNKER_CONTEXT`) sigue inyectándose igual; solo cambia su posición y el nonce.
+**Alternatives**: dejar el nonce aleatorio y aceptar el miss (130 s/turno) / mover el bloque a un tool o quitar la telemetría (peor UX y más coste).
+**Rationale / Evidence**: sesión de prueba `ses_perfdiag001` con el plugin instalado: turnos consecutivos pasan de 20 s a 3–4 s con `cache.read=11766/11817`; `node --check` OK; `34 passed` en `test_local_router_f2.py`, `test_local_router_isolation.py` y `test_claude_harness_hook.py`.
+**Consequences**: el KV-cache del runner se reutiliza entre turnos de opencode mientras el system prompt y el historial no cambien; los bloques efímeros al final no invalidan el prefijo. Si opencode cambia su `system`/`tools` el prefijo sí se invalida (fuera de control del harness).
+
 ## [AD-209] Continuidad KV automática por prefijo para clientes headerless (opencode /v1)
 
 **Date**: 2027-01-01

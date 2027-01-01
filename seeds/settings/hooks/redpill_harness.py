@@ -31,6 +31,7 @@ es la red de seguridad del ancla en modo hook, no el camino normal.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -157,13 +158,18 @@ def render_block(block: dict, nonce: str) -> str:
 	return text
 
 
-def render(blocks: list) -> str:
+def session_nonce(session_id: str) -> str:
+	"""Nonce estable por sesión (KV-cache): no cambia entre turnos del mismo hilo."""
+	return hashlib.sha256(f"redpill_data:{session_id}".encode()).hexdigest()[:8]
+
+
+def render(blocks: list, session_id: str = "") -> str:
 	"""Bloques en orden (identidad primero) hasta el techo; nunca se corta uno a medias.
 
 	Cortar por caracteres podría partir un sobre ``redpill_data`` y dejar datos de
 	terceros fuera de su cerca: se descarta el bloque entero y se dice.
 	"""
-	nonce = secrets.token_hex(4)
+	nonce = session_nonce(session_id) if session_id else secrets.token_hex(4)
 	kept: list[str] = []
 	used = 0
 	dropped = 0
@@ -250,7 +256,7 @@ def on_session_start(session_id: str, state: dict, payload: dict) -> str:
 		return _safety_net(state)
 	blocks = _apply(state, res)
 	state["delivery"] = None  # el ack es del turno, no del arranque
-	return render([b for b in blocks if isinstance(b, dict) and b.get("kind") in SESSION_START_KINDS])
+	return render([b for b in blocks if isinstance(b, dict) and b.get("kind") in SESSION_START_KINDS], session_id)
 
 
 def on_prompt(session_id: str, state: dict, payload: dict) -> str:
@@ -261,7 +267,7 @@ def on_prompt(session_id: str, state: dict, payload: dict) -> str:
 	res = hook_call("/hook/context", _context_body(session_id, state, payload, need, reason))
 	if res is None:
 		return _safety_net(state)
-	return render(_apply(state, res))
+	return render(_apply(state, res), session_id)
 
 
 def _last_response(payload: dict) -> str:

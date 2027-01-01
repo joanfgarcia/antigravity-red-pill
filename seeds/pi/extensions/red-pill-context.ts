@@ -77,6 +77,10 @@ function hookCall(route: string, body: unknown): Promise<any | null> {
 	});
 }
 
+function sessionNonce(sid: string): string {
+	return crypto.createHash("sha256").update(`redpill_data:${sid}`).digest("hex").slice(0, 8);
+}
+
 function renderBlock(block: any, nonce?: string): string {
 	if (!block || typeof block.text !== "string" || !block.text) return "";
 	if (block.trusted === false) {
@@ -168,7 +172,7 @@ export default function (pi: any) {
 		const sid = sidOf(ctx);
 		const st = sessions.get(sid);
 		if (!st) return;
-		const nonce = crypto.randomBytes(4).toString("hex");
+		const nonce = sessionNonce(sid);
 		const texts = st.blocks.map((b: any) => renderBlock(b, nonce)).filter(Boolean);
 		if (!texts.length) return;
 		// Contrato REAL del hook: devolver `{ messages }`, no `{ message }`.
