@@ -5249,6 +5249,19 @@ Lo que **no** queda medido: cuánto del 80,6 % publicado era el tope. Para saber
 **Rationale / Evidence**: `tests/test_local_router_isolation.py` (AST sin `red_pill`, `--check` con import bloqueado, sin motores/nvidia), `tests/test_local_router_f2.py` (placement, continuidad, drop/restore, UDS y TCP con el mismo resultado, CLI texto/`--json` = API), `tests/test_task_models.py` (matriz de paridad de tareas activas + router sin nombres de dominio). Docs actualizadas: `LOCAL_ROUTER.md`, `LOCAL_CATALOG.md`, `ARCHITECTURE.md`, unidad `deploy/local_router/redpill-local-router.service` (`python -m local_router`).
 **Consequences**: el router ya es independiente de red-pill en código y contrato; el legacy SIP se retiró en F2-d (AD-208). No se hace push.
 
+## [AD-209] Continuidad KV automática por prefijo para clientes headerless (opencode /v1)
+
+**Date**: 2027-01-01
+**Status**: IMPLEMENTADO en `next`.
+**Context**: una sesión de opencode con el modelo NemoChonk por `baseURL http://127.0.0.1:8780/v1` re-prefill-eaba ~107k tokens en cada turno (~150 s a ~700 tok/s) porque el endpoint HTTP ponía `continuity=none` por defecto cuando no llegaban `X-Inference-Session`/`X-Inference-Continuity`; el router no congelaba/restauraba KV y el motor releía el prompt entero. El runner sí reutiliza prefijo (verificado con `cached_tokens` en llamadas directas).
+**Decision**:
+1. En `POST /v1/chat/completions`, si no viene `X-Inference-Continuity`, el default pasa a `session`; si tampoco hay `X-Inference-Session`, el router deriva `prefix:<hash>` con `conversation_prefix_hash` (prefijo estable hasta el primer mensaje `user`) y lo usa como sesión, por lo que los turnos siguientes comparten clave y KV.
+2. `X-Inference-Continuity: none` explícito sigue siendo one-shot sin checkpoints; `session` explícito sin `X-Inference-Session` sigue siendo `400`.
+3. Config viva con `freeze.save_on_turn: true` (backup `.bak-auto-session-20270101`) para asegurar el checkpoint al terminar turno además de en unload/swap.
+**Alternatives**: exigir cabeceras al cliente (opencode las ignora) / dejar el one-shot por defecto — rechazados: obligaban a re-prefill completo por turno.
+**Rationale / Evidence**: tests `test_sin_cabeceras_auto_sesion_por_prefijo` y `test_turnos_misma_conversacion_misma_sesion_prefijo` en `tests/test_local_router_f2.py`; suite F2 18 passed; router reiniciado (active) con `redpill-local-router.service`.
+**Consequences**: la continuidad KV deja de ser opt-in para clientes OpenAI estándar; sesiones headerless aparecen en `/status` como `prefix:…` y se congelan/restauran como cualquier otra.
+
 ## [AD-208] F2-d: retirada del legacy dual-bind, runner Granite nativo y cierre de F2
 
 **Date**: 2026-12-31

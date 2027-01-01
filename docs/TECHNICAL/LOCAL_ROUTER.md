@@ -232,11 +232,14 @@ probados. En el repo solo vive el código y la unidad de ejemplo.
   Con lease activo responde `409 lease_held` (`Retry-After`), nunca corta la
   generación del job. Acepta `placement` opcional y cabeceras
   `X-Inference-Session` (alias legacy `X-RedPill-Session-Id`) y
-  `X-Inference-Continuity: none|session` (default `none`; solo `session` con id
-  participa en freeze/restore). Responde con `X-Inference-Model`,
-  `X-Inference-Device` y `X-Inference-Continuity`; un one-shot `none` nunca
-  escribe checkpoints. Rechaza campos de dominio `task`/`profile`/`lane`/
-  `priority` con `400 invalid_request`.
+  `X-Inference-Continuity: none|session` (default `session`; si el cliente no
+  manda cabeceras como opencode con `baseURL=/v1`, el router deriva
+  `prefix:<hash>` del prefijo estable hasta el primer `user`, de modo que cada
+  conversación conserva su KV entre turnos; `continuity=session` explícito sin
+  `X-Inference-Session` sigue siendo `400`; `none` explícito es one-shot y
+  nunca escribe checkpoints). Responde con `X-Inference-Model`,
+  `X-Inference-Device` y `X-Inference-Continuity`; rechaza campos de dominio
+  `task`/`profile`/`lane`/`priority` con `400 invalid_request`.
 - `POST /admin/lease` — pide el lease exclusivo de GPU:
   `{"owner": "<texto>", "purpose"?: "...", "ttl_s"?: 60}`. Devuelve `lease_id`,
   `fence`, `expires_at`, `previous_model`; si ya hay un lease activo →

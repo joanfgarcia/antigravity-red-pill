@@ -225,12 +225,45 @@ def test_continuity_none_no_escribe_checkpoints(tmp_path):
 def test_unload_por_lease_no_congela_sesion_none(tmp_path):
 	cfg = _cfg(tmp_path)
 	with TestClient(_app(cfg)) as http:
-		assert http.post("/v1/chat/completions", json=_body("none")).status_code == 200
+		r = http.post(
+			"/v1/chat/completions",
+			json=_body("none"),
+			headers={"X-Inference-Continuity": "none"},
+		)
+		assert r.status_code == 200
 		lease = http.post("/admin/lease", json={"owner": "job:x", "purpose": "test"}).json()
 		un = http.post("/admin/unload", json={"lease_id": lease["lease_id"]})
 		assert un.status_code == 200
 		freeze_dir = tmp_path / "freeze"
 		assert not freeze_dir.exists() or not list(freeze_dir.glob("kv_*.json"))
+
+
+def test_sin_cabeceras_auto_sesion_por_prefijo(tmp_path):
+	"""Cliente headerless (opencode /v1): continuidad=session con sesión prefix:… ."""
+	cfg = _cfg(tmp_path)
+	with TestClient(_app(cfg, client=_freeze_client(tmp_path / "freeze"))) as http:
+		r = http.post("/v1/chat/completions", json=_body("sin cabeceras"))
+		assert r.status_code == 200
+		assert r.headers["x-inference-continuity"] == "session"
+		status = http.get("/status").json()
+		auto = [s for s in status["sessions"] if s["session_id"].startswith("prefix:")]
+		assert auto, "debe registrar la sesión derivada del prefijo"
+		un = http.post("/admin/unload", json={})
+		assert un.status_code == 200
+		assert list((tmp_path / "freeze").glob("kv_*.json")), "debe congelar la sesión automática"
+
+
+def test_turnos_misma_conversacion_misma_sesion_prefijo(tmp_path):
+	cfg = _cfg(tmp_path)
+	msgs1 = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hola"}]
+	msgs2 = msgs1 + [{"role": "assistant", "content": "oi"}, {"role": "user", "content": "otra"}]
+	with TestClient(_app(cfg)) as http:
+		r1 = http.post("/v1/chat/completions", json={"messages": msgs1, "model": "m1"})
+		r2 = http.post("/v1/chat/completions", json={"messages": msgs2, "model": "m1"})
+		assert r1.status_code == 200 and r2.status_code == 200
+		sessions = http.get("/status").json()["sessions"]
+		prefix_sessions = [s for s in sessions if s["session_id"].startswith("prefix:")]
+		assert len(prefix_sessions) == 1, "los turnos de la misma conversación comparten sesión"
 
 
 def test_continuity_session_congela_en_unload_y_session_drop_limpia(tmp_path):

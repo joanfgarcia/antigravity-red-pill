@@ -45,6 +45,7 @@ from local_router.kv_freeze import (
 	FreezeRefused,
 	PolyStrataHibernateAdapter,
 	clean_session_id,
+	conversation_prefix_hash,
 	decrypt_file,
 	discard_frozen,
 	encrypt_file,
@@ -2832,7 +2833,22 @@ def build_app(
 		try:
 			session_id = request.headers.get("x-inference-session") or request.headers.get("x-redpill-session-id")
 			continuity = request.headers.get("x-inference-continuity")
-			effective_continuity = continuity if continuity is not None else "none"
+			if continuity is None:
+				# Cliente sin cabecera (p. ej. opencode con baseURL /v1): la
+				# continuidad es propiedad de la conversación, no un permiso.
+				# Derivamos la sesión del prefijo estable (hasta el primer user)
+				# para reutilizar KV en los turnos siguientes.
+				effective_continuity = "session"
+				if not session_id:
+					messages = body.get("messages")
+					if isinstance(messages, list) and messages:
+						session_id = f"prefix:{conversation_prefix_hash(messages)[:16]}"
+					else:
+						effective_continuity = "none"
+			elif continuity == "session" and not session_id:
+				raise InvalidRequest("continuity=session requiere X-Inference-Session")
+			else:
+				effective_continuity = continuity
 			if effective_continuity == "session" and not session_id:
 				raise InvalidRequest("continuity=session requiere X-Inference-Session")
 			priority = request.headers.get("x-redpill-priority")

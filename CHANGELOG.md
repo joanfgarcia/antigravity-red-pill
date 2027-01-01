@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### 🔁 Inferencia — continuidad KV automática para clientes sin cabeceras (2027-01-01)
+
+- **[FIX] `local_router` deriva `prefix:<hash>` y `continuity=session` por defecto** cuando el cliente no envía `X-Inference-Session`/`X-Inference-Continuity` (caso de opencode con `baseURL=/v1`). Antes cada turno era one-shot y el modelo re-prefill-eaba el prompt completo (~107k tokens, ~150 s); ahora cada conversación conserva su KV entre turnos. `continuity=none` explícito sigue siendo one-shot y `XDG`/`session` sin id sigue dando `400`. Config viva con `freeze.save_on_turn=true`. AD-209. Tests nuevos en `tests/test_local_router_f2.py` (18 passed).
+
 ### 🔌 Inferencia — RFC-INFER-001 F1/F2: cliente único y `local-router` como gobernador (2026-12-31)
 
 - **[NEW] Cliente de inferencia único en red-pill (`src/red_pill/core/inference_client.py`, `task_models.py`, `inference_metrics.py`).** F1 del RFC: todo consumidor (providers, edge engine, workers, minions, memento, distiller, jobs, etc.) habla con `local-router` a través del cliente HTTP/UDS en lugar de crear clientes HTTP propios o invocar el CLI; `task_profiles`/prompts/`task→model` siguen en red-pill (D-06). Telemetría de tareas en `inference_metrics.py`.
